@@ -513,6 +513,16 @@ public actor SessionCoordinator {
     /// cancel them: abandoning the race only fires after their budget expires, so without this
     /// handle the delayed `voice.speak` would still run ~600 ms later (L-R5-3).
     private var pendingTerminalCleanups: [Task<Void, Never>] = []
+    /// The closing notice being said, to be cut by whatever cuts the turn. Apart from the cleanups: stopping quietly
+    /// waits for those, and never for words.
+    private var noticeSpeech: Task<Void, Never>?
+    /// How long a closing notice may take to be said. It only ends a voice that never answers: letting go of the screen
+    /// has its own, far shorter budget (`terminalCleanupTimeout`).
+    static let noticeLimit: Duration = .seconds(15)
+    /// The turn whose work has returned: its alarm, already on its way, finds nothing left to cut.
+    private var returnedTurnGeneration: UInt64?
+    /// The turn that had already told how it ended when its time ran out: nothing of the limit is told to anybody.
+    private var overAtTheLimitGeneration: UInt64?
 
     private var interruptedResetTask: Task<Void, Never>?
     /// The words the pill shows now, so the first-Esc hint can put them back when its window closes.
@@ -1187,7 +1197,8 @@ public actor SessionCoordinator {
                 await showEscapeAgainHint()
                 return
             }
-            guard isInterruptibleState else { return }
+            // The closing notice is said with the request over, whatever the state shows.
+            guard isInterruptibleState || noticeSpeech != nil else { return }
             await interrupt(source: source)
             return
         }
@@ -2656,51 +2667,11 @@ public actor SessionCoordinator {
             if tornDownGeneration != generation { launchDetachedTeardownIfActive(generation: generation) }
         }
 
+        // Said before the stop microphone closes, so that "pare" reaches the notice as it reaches any reply.
+        let hitTheLimit = expiredTurnGenerations.contains(generation) && activeTurnGeneration == generation
+        if hitTheLimit { await endAtTheTimeLimit(transcript, turnID: turnID, generation: generation) }
         await endListeningForStop(of: generation, leavingItFor: .nextRequest)
-
-        if expiredTurnGenerations.contains(generation), activeTurnGeneration == generation {
-            activeTurnTask?.cancel()
-            // Publish the final state and timing marker FIRST, without waiting for cleanup
-            // (L-R4-2): a non-cooperative observer/voice must not hold the deadline hostage.
-            // The terminal notice and observer teardown then run concurrently in a detached
-            // task bounded by `terminalCleanupTimeout` (<= 100 ms); past the budget the task is
-            // abandoned. The cleanup token fences any late completion from a newer turn.
-            let isUnaddressed = nobodyWaits(for: transcript)
-            if !isUnaddressed {
-                await dependencies.eventBus.publish(.assistantSpeech(Self.timeLimitNotice))
-            }
-            if !finishedTurnIDs.contains(turnID) {
-                await emitTiming(stage: .turnFinished, turnID: turnID, detail: "limit")
-            }
-            if state != .interrupted, !isUnaddressed {
-                await transition(to: .idle, detail: nil, expectedGeneration: generation)
-            }
-            // Detached cleanup (L-R5-3): observer teardown and the terminal notice run
-            // CONCURRENTLY under the 100 ms budget, each abandoned after it. The token fences
-            // late steps: a new turn / interrupt bumps it and cancels the cleanup task, so a
-            // notice left pending behind a slow teardown never speaks into the next turn.
-            let text = Self.timeLimitNotice
-            let speak = configuration.speakReplies && !configuration.silentMode && !isUnaddressed
-            let locale = configuration.defaultLocale
-            if speak {
-                let token = nextTerminalCleanupToken()
-                let observer = dependencies.observer
-                let voice = dependencies.voice
-                let budget = configuration.terminalCleanupTimeout
-                trackTerminalCleanup(Task.detached(priority: .userInitiated) { [weak self] in
-                    guard let self else { return }
-                    await self.runBoundedTerminalCleanup(
-                        token: token,
-                        budget: budget,
-                        teardown: { await observer.endActiveObservation() },
-                        speaksNotice: (text, voice: voice, locale: locale)
-                    )
-                })
-            } else {
-                launchDetachedObserverTeardown(token: nextTerminalCleanupToken())
-            }
-            return
-        }
+        if hitTheLimit { return }
 
         if !finishedTurnIDs.contains(turnID), activeTurnGeneration == generation {
             let detail = Task.isCancelled ? "cancelled" : "completed"
@@ -2708,10 +2679,71 @@ public actor SessionCoordinator {
         }
     }
 
+    /// The one ending of a turn at its time limit, whether its alarm saw the time pass or the turn itself did. The pill
+    /// says so, then the voice, and the turn stays open until the words are over: what follows a turn silences it.
+    private func endAtTheTimeLimit(_ transcript: Transcript, turnID: UUID, generation: UInt64) async {
+        activeTurnTask?.cancel()
+        // Letting go of the screen is not waited for, so a slow observer holds nothing back.
+        if tornDownGeneration != generation { launchDetachedObserverTeardown(token: nextTerminalCleanupToken()) }
+        // Nobody is told of words in doubt that the model never took, nor of a limit after the turn told how it ended.
+        let isNobodys = nobodyWaits(for: transcript)
+        let tells = !isNobodys && overAtTheLimitGeneration != generation
+        if tells { await dependencies.eventBus.publish(.assistantSpeech(Self.timeLimitNotice)) }
+        if !finishedTurnIDs.contains(turnID) {
+            await emitTiming(stage: .turnFinished, turnID: turnID, detail: "limit")
+        }
+        if tells {
+            await drawing?.value
+            guard activeTurnGeneration == generation else { return }
+            await dependencies.overlay.show(state: .error, detail: Self.timeLimitNotice)
+            if configuration.speakReplies, !configuration.silentMode, activeTurnGeneration == generation {
+                await sayNotice(Self.timeLimitNotice)
+            }
+        }
+        if state != .interrupted, !isNobodys {
+            await transition(to: .idle, detail: nil, expectedGeneration: generation)
+        }
+    }
+
+    /// Says a closing notice for a turn that was cancelled at its limit, so in a task of its own. Returns when the words
+    /// are over, when a newer request or an interruption cuts them, or after `noticeLimit`.
+    private func sayNotice(_ text: String) async {
+        let (over, end) = AsyncStream.makeStream(of: Void.self)
+        let voice = dependencies.voice
+        let locale = configuration.defaultLocale
+        let speech = Task {
+            // Told apart from the voice: one that never answers a cut must not keep the turn.
+            await withTaskCancellationHandler {
+                if !Task.isCancelled { try? await voice.speak(text, voice: nil, locale: locale) }
+                end.finish()
+            } onCancel: {
+                end.finish()
+            }
+        }
+        let clock = timeSource
+        let deadline = clock.now().advanced(by: Self.noticeLimit)
+        let tooLong = Task {
+            if (try? await clock.sleep(deadline)) != nil { speech.cancel() }
+        }
+        noticeSpeech = speech
+        speakingNow = text
+        // The turn is already cancelled, and could not wait here by itself.
+        await Task { for await _ in over {} }.value
+        tooLong.cancel()
+        if noticeSpeech == speech { noticeSpeech = nil }
+        if speakingNow == text { speakingNow = nil }
+    }
+
     private func expireTurnForTimeLimit(turnID: UUID, generation: UInt64) {
         guard activeTurnID == turnID,
               activeTurnGeneration == generation,
+              returnedTurnGeneration != generation,
               activeTurnTask != nil else { return }
+        // Read as the time runs out, and only then: the work cancelled here marks the turn over too, and may do so
+        // before its ending runs.
+        if !expiredTurnGenerations.contains(generation), finishedTurnIDs.contains(turnID) {
+            overAtTheLimitGeneration = generation
+        }
         expiredTurnGenerations.insert(generation)
         activeTurnTask?.cancel()
     }
@@ -2726,13 +2758,8 @@ public actor SessionCoordinator {
     }
 
     /// The turn saw that its time is up before the alarm set for it ran, as on a busy computer or one just woken. It
-    /// writes so on the pill and rings that alarm itself, so the limit has one ending, which says it and lets go once.
-    private func reachTimeLimit(generation: UInt64) async {
-        if let request = turnRequest, !nobodyWaits(for: request.transcript) {
-            await drawing?.value
-            guard canContinueGeneration(generation) else { return }
-            await dependencies.overlay.show(state: .error, detail: Self.timeLimitNotice)
-        }
+    /// rings that alarm itself, so the limit has one ending (`endAtTheTimeLimit`).
+    private func reachTimeLimit(generation: UInt64) {
         guard let activeTurnID else { return }
         expireTurnForTimeLimit(turnID: activeTurnID, generation: generation)
     }
@@ -2751,6 +2778,7 @@ public actor SessionCoordinator {
         whichOne: ItemAnswered? = nil,
         pausesPlayer: Bool = false
     ) async {
+        defer { returnedTurnGeneration = generation }
         let turnDeadline = timeSource.now().advanced(by: configuration.turnTimeLimit)
         endPhrase()
         var executedSteps = 0
@@ -4947,7 +4975,7 @@ public actor SessionCoordinator {
         var ends = EndCheck.Watch(request: transcript.text, copiesBefore: dependencies.clipboardChanges?(), after: turnEarlier.last, system: system)
 
         while let stream = currentStream, !Task.isCancelled, activeTurnGeneration == generation {
-            if timeSource.now() >= turnDeadline { return await reachTimeLimit(generation: generation) }
+            if timeSource.now() >= turnDeadline { return reachTimeLimit(generation: generation) }
             if executedSteps >= configuration.maxStepsPerTurn {
                 await handleTurnLimitReached(message: appText("Atingi o limite de passos deste turno.", "I reached the step limit for this request."), generation: generation)
                 return
@@ -5903,7 +5931,7 @@ public actor SessionCoordinator {
                 await handleTurnLimitReached(message: appText("Atingi o limite de passos deste turno.", "I reached the step limit for this request."), generation: generation)
                 return
             }
-            if timeSource.now() >= turnDeadline { return await reachTimeLimit(generation: generation) }
+            if timeSource.now() >= turnDeadline { return reachTimeLimit(generation: generation) }
 
             // Waiting and waiting is no plan (`WaitingAnswers`): the turn ends and says so.
             var waitedEnough = false
@@ -6432,7 +6460,7 @@ public actor SessionCoordinator {
         }
 
         if timeSource.now() >= turnDeadline {
-            await reachTimeLimit(generation: generation)
+            reachTimeLimit(generation: generation)
             return .stopTurnInterrupted
         }
 
@@ -10369,6 +10397,7 @@ public actor SessionCoordinator {
         let pending = pendingTerminalCleanups
         pendingTerminalCleanups.removeAll()
         for task in pending { task.cancel() }
+        noticeSpeech?.cancel()
     }
 
     /// Whether `generation` may still produce effects (speech, transitions, teardown)
@@ -10402,8 +10431,7 @@ public actor SessionCoordinator {
             await self.runBoundedTerminalCleanup(
                 token: token,
                 budget: budget,
-                teardown: { await observer.endActiveObservation() },
-                speaksNotice: nil
+                teardown: { await observer.endActiveObservation() }
             )
         })
     }
@@ -10411,34 +10439,17 @@ public actor SessionCoordinator {
     private func runBoundedTerminalCleanup(
         token: UInt64,
         budget: Duration,
-        teardown: @escaping @Sendable () async -> Void,
-        speaksNotice: (text: String, voice: any VoiceIO, locale: String)?
+        teardown: @escaping @Sendable () async -> Void
     ) async {
         // Actor-isolated fence: a cleanup superseded by a newer token before it even starts
         // is dropped, and a completion that wakes after a newer cleanup was minted is ignored.
-        // The operation itself only touches the injected observer/voice ports, never state.
+        // The operation itself only touches the injected observer port, never state.
         guard terminalCleanupToken == token, !Task.isCancelled else { return }
         let (stream, continuation) = AsyncStream.makeStream(of: Bool.self)
         let cleanupClock = timeSource
         let cleanupDeadline = cleanupClock.now().advanced(by: budget)
         let work = Task.detached(priority: .userInitiated) {
-            // Teardown and terminal notice run CONCURRENTLY in a task group, never
-            // sequentially: a slow, non-cooperative teardown must not delay (or, once the
-            // token is fenced off, resurrect) the spoken notice (L-R5-3).
-            await withTaskGroup(of: Void.self) { group in
-                group.addTask { await teardown() }
-                if let speaksNotice {
-                    group.addTask {
-                        // Cancellation fence before touching the shared voice port:
-                        // a cleanup invalidated while this group was starting must
-                        // never speak into a newer turn (L-R6-2).
-                        guard !Task.isCancelled else { return }
-                        try? await speaksNotice.voice.speak(
-                            speaksNotice.text, voice: nil, locale: speaksNotice.locale
-                        )
-                    }
-                }
-            }
+            await teardown()
             continuation.yield(true)
         }
         let timer = Task.detached(priority: .userInitiated) {

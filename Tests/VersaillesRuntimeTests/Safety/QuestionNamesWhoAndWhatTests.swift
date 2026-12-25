@@ -119,6 +119,114 @@ struct QuestionNamesWhoAndWhatTests {
             $0.nodes.insert(StepScreen.text("title", "Papo — 3 não lidas", at: 330, 5), at: 0)
         }
         #expect(await Self.drawn(titled) == Self.toLivia)
+        #expect(await Self.drawn(Self.chat(title: "Lívia — Papo", header: StepScreen.text("title", "Lívia — Papo", at: 330, 5))) == Self.toLivia)
+    }
+
+    private static let toNobodyOnThePage = localizedText(
+        "Enviar “oi” em Safari (site.example)? Não consegui ler para quem.", "Send “oi” in Safari (site.example)? I couldn't read who gets it.")
+
+    /// The row that is open may be a mention, or a message found by a search: it has the name of who wrote, and the group is what is open.
+    @Test("nor when the row that is open is of what they wrote")
+    func mention() async {
+        func screen(_ header: Node?, open: Int? = 1, writer: Node = StepScreen.text("m1", "Rui Costa", at: 330, 100)) -> StepScreen {
+            Self.chat(rows: ["Bia", "Rui Costa"], open: open, header: header, messages: []).with {
+                $0.nodes += [writer, StepScreen.text("m2", "Vem amanhã?", at: 330, 130)]
+            }
+        }
+        for header in [Self.heading("Obra Centro"), StepScreen.button("header", "Obra Centro", at: 320, 10), StepScreen.text("header", "Obra Centro", at: 320, 10)] {
+            for open in [1, nil] as [Int?] { #expect(await Self.drawn(screen(header, open: open)) == Self.toNobodyKnown, "\(header.role) \(open ?? -1)") }
+            // The title may be of what was searched for.
+            #expect(await Self.drawn(screen(header).with { $0.title = "Rui Costa" }) == Self.toNobodyKnown, "\(header.role), and the title")
+        }
+        // With no name to be read in the header, the first one from the top is of who wrote.
+        for open in [1, nil] as [Int?] {
+            #expect(await Self.drawn(screen(nil, open: open)) == Self.toNobodyKnown, "\(open ?? -1)")
+            for name in [nil, "Detalhes"] {
+                let bar = StepScreen.button("photo", "", at: 330, 2).with { ($0.name, $0.frame.size.height) = (name, 26) }
+                #expect(await Self.drawn(screen(bar, open: open, writer: StepScreen.text("m1", "Rui Costa", at: 330, 36))) == Self.toNobodyKnown, "under \(name ?? "a picture with no name")")
+            }
+        }
+        #expect(await Self.drawn(screen(Self.heading("Rui Costa"))) == localizedText("Enviar “oi” para Rui Costa?", "Send “oi” to Rui Costa?"))
+        // On a page the names of who wrote may be headings, and the one of the group may be none.
+        for header in [StepScreen.text("header", "Obra Centro", at: 320, 90), Self.heading("Obra Centro", at: 320, 90)] {
+            let page = StepScreen.page(screen(header, writer: Self.heading("Rui Costa", "m1", at: 330, 170)).nodes)
+            #expect(await Self.drawn(page) == Self.toNobodyOnThePage, "\(header.raw)")
+        }
+    }
+
+    /// "Ana, Bia e Rui", read with the last message and the hour, starts like the row of Ana.
+    @Test("a group with no name is not the first one of it")
+    func nameless() async {
+        let row = Node(id: "row0", role: .row, raw: "AXRow", name: "Ana, Bia e Rui, Vou sim, 10:32", frame: Rect(x: 0, y: 60, width: 300, height: 50), isSelected: true)
+        let list = StepScreen.group("groups", "AXTable", frame: Rect(x: 0, y: 60, width: 300, height: 500), [row])
+        for header in ["Ana e mais 2", "Ana, Bia e…"] {
+            let screen = Self.chat(rows: [], header: StepScreen.button("header", header, at: 320, 10), messages: []).with {
+                $0.nodes += [list, StepScreen.text("m1", "Ana", at: 330, 100), StepScreen.text("m2", "Vou sim", at: 330, 130)]
+            }
+            #expect(await Self.drawn(screen) == Self.toNobodyKnown, "\(header)")
+        }
+    }
+
+    /// The bar at the top has more names than the one of the conversation: the person's own at the right end, and the pictures of who is in the group.
+    @Test("another name in the bar of the header")
+    func bar() async {
+        let own = StepScreen.button("own", "Rui", at: 700, 10)
+        #expect(await Self.drawn(Self.chat(header: Self.heading("Lívia").with { $0.frame.size.width = 200 }, over: [own])) == Self.toLivia)
+        for open in [0, nil] as [Int?] {
+            #expect(await Self.drawn(Self.chat(open: open, header: StepScreen.button("header", "Obra Centro", at: 320, 10), over: [own])) == Self.toNobodyKnown, "the person's own name")
+            let picture = StepScreen.button("photo", "Rui", at: 320, 10).with { ($0.role, $0.raw) = (.image, "AXImage") }
+            #expect(await Self.drawn(Self.chat(open: open, header: StepScreen.button("header", "Obra Centro", at: 410, 10), over: [picture])) == Self.toNobodyKnown, "a picture")
+            let one = StepScreen.button("photo", "Rui", at: 440, 10)
+            #expect(await Self.drawn(Self.chat(open: open, header: StepScreen.text("header", "Obra Centro", at: 320, 10), over: [one])) == Self.toNobodyKnown, "a picture that opens who it is of")
+        }
+    }
+
+    /// What leads to other pages is over the header, and is no name of it. Anything else there may be the header.
+    @Test("the way around a site is not the header")
+    func navigation() async {
+        func page(_ subrole: String?) -> StepScreen {
+            let ways = StepScreen.group("ways", "AXGroup", subrole: subrole, frame: Rect(x: 0, y: 80, width: 1_000, height: 50), [
+                StepScreen.text("way", "Novidades", at: 400, 95),
+            ])
+            return StepScreen.page([ways] + Self.chat(raw: "AXList", header: Self.heading("Lívia", at: 320, 140), messages: []).nodes)
+        }
+        #expect(await Self.drawn(page("AXLandmarkNavigation")) == localizedText("Enviar “oi” para Lívia em Safari (site.example)?", "Send “oi” to Lívia in Safari (site.example)?"))
+        #expect(await Self.drawn(page(nil)) == Self.toNobodyOnThePage)
+    }
+
+    /// An answer in an e-mail read on a page: the subject is over the messages, and each one starts with who wrote it.
+    @Test("who wrote the last e-mail is not who gets the answer")
+    func mailOnAPage() async {
+        let screen = StepScreen.page([
+            StepScreen.group("list", "AXTable", frame: Rect(x: 0, y: 140, width: 300, height: 500), [Self.row("Rui Costa", 2, isSelected: true)]),
+            Self.heading("Orçamento da obra", "subject", at: 320, 140), Self.heading("Rui Costa", "from", at: 320, 200), StepScreen.text("m", "Segue.", at: 320, 240),
+            StepScreen.box("box", "Corpo da mensagem", "oi", at: 320, 600, width: 500).with { $0.isFocused = true }, StepScreen.button("send", "Enviar", at: 830, 600),
+        ])
+        #expect(await Self.drawn(screen) == Self.toNobodyOnThePage)
+    }
+
+    /// Some pages draw the ones it is for beside the field, which then says that it is empty.
+    @Test("the ones in copy are not all of who gets it")
+    func copyAlone() async {
+        func letter(_ to: String, _ copy: String) -> StepScreen {
+            StepScreen(app: Self.papo, title: "Papo", nodes: [
+                StepScreen.line("to", "Para", to, at: 0, 40), StepScreen.line("cc", "Cc", copy, at: 0, 80), StepScreen.line("subject", "Assunto", "Orçamento", at: 0, 120),
+                StepScreen.box("box", "Mensagem", "Segue.", at: 0, 160, width: 800, height: 300), StepScreen.button("send", "Enviar", at: 0, 500),
+            ])
+        }
+        #expect(await Self.drawn(letter("Ana Lima", "Bia Sá")) == localizedText("Enviar o e-mail “Orçamento” para Ana Lima, Bia Sá?", "Send the email “Orçamento” to Ana Lima, Bia Sá?"))
+        #expect(await Self.drawn(letter("", "Bia Sá")) == localizedText("Enviar o e-mail “Orçamento”? Não consegui ler para quem.", "Send the email “Orçamento”? I couldn't read who gets it."))
+    }
+
+    /// The header, or the row that marks the conversation, may be in what was not read.
+    @Test("a screen that was not read to the end names nobody, by the key as by the button")
+    func cutShort() async {
+        for screen in [Self.chat(), Self.chat(title: "Lívia", header: nil), Self.chat(title: nil, rows: [], header: nil, box: "Mensagem para Lívia")] {
+            let cut = screen.with { ($0.truncated, $0.flows) = (true, [.messaging]) }
+            #expect(await Self.drawn(cut, .pressing("return")) == Self.toNobodyKnown)
+            guard case let .asks(said, drawn) = await cut.answer(.on("send")) else { Issue.record("no question"); continue }
+            #expect(said == drawn && !drawn.contains("Lívia"))
+        }
     }
 
     /// The conversation is still there under it, with its header, its row and its title.
@@ -155,7 +263,7 @@ struct QuestionNamesWhoAndWhatTests {
     @Test("the box says whom it writes to")
     func box() async {
         for (box, name) in [
-            ("Mensagem para Lívia", "Lívia"), ("Digite uma mensagem para Lívia…", "Lívia"), ("Escreva para Lívia Souza", "Lívia Souza"), ("Type a message to Lívia", "Lívia"),
+            ("Mensagem para Lívia", "Lívia"), ("Digite uma mensagem para Lívia…", "Lívia"), ("Enviar mensagem para Lívia Souza", "Lívia Souza"), ("Type a message to Lívia", "Lívia"),
             ("Message #geral", "#geral"), ("Mensagem para #obra-2027", "#obra-2027"), ("Conversar com @lia", "@lia"), ("Digite uma mensagem para o grupo Família do Zé", "Família do Zé"),
             ("Mensagem para +55 11 90000-0000", "+55 11 90000-0000"),
         ] {
@@ -170,6 +278,22 @@ struct QuestionNamesWhoAndWhatTests {
         #expect(await Self.drawn(Self.chat(rows: ["Rui", "Lívia Souza"], header: Self.heading("Lívia Souza"), box: "Mensagem para Lívia"))
             == localizedText("Enviar “oi” para Lívia Souza?", "Send “oi” to Lívia Souza?"))
         #expect(await Self.drawn(Self.chat(box: "Mensagem para Rui")) == Self.toNobodyKnown, "the box and the header say two names")
+    }
+
+    /// What a box is for is said with the same words as whom it writes to, and capital letters make no name of it.
+    @Test("a box that says what to do in it names nobody, and hides nobody")
+    func boxThatTeaches() async {
+        for box in [
+            "Digite Para Conversar", "Type Here to Chat", "Write to Ask AI", "Escreva Para Perguntar", "Digite Uma Mensagem Com Emoji", "Send a Message to Get Started", "Escreva para Perguntar",
+            "Mensagem com Anexo", "Escreva uma mensagem ou @mencione", "Type a message, @mention or #tag", "Digite uma mensagem com #assunto", "Escreva para Lívia",
+        ] {
+            #expect(await Self.drawn(Self.chat(title: nil, rows: [], header: nil, box: box)) == Self.toNobodyKnown, "\(box)")
+            #expect(await Self.drawn(Self.chat(box: box).with { $0.flows = [.messaging] }) == Self.toLivia, "\(box)")
+        }
+        // The header says it too, or somebody of the list is who the box says.
+        #expect(await Self.drawn(Self.chat(title: nil, rows: [], header: Self.heading("Lívia Souza"), box: "Escreva para Lívia Souza"))
+            == localizedText("Enviar “oi” para Lívia Souza?", "Send “oi” to Lívia Souza?"))
+        #expect(await Self.drawn(Self.chat(box: "Escreva para Rui").with { $0.flows = [.messaging] }) == Self.toNobodyKnown, "two names")
     }
 
     /// There anything may be written anywhere: only a heading, or the row that is open, tells the header from a message.

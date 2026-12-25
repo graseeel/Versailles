@@ -302,7 +302,9 @@ struct StepSurroundingsReader {
     }
 
     /// Who receives it: whom the field "Para" says or, in a conversation, the name it has (`ConversationName`). Wrong is worse than none.
+    /// The header, or one more field, may be in what was not read: there nobody is named, by the key as by the button.
     private func recipient(in place: [ScreenElement], from box: ScreenElement?) -> ConversationName.Reading? {
+        guard !snapshot.truncated else { return nil }
         let fields = place.filter { Self.isTextInput($0) && isNamed($0, Self.receivers) }
         guard fields.isEmpty else {
             guard fields.filter({ isNamed($0, Self.mainReceivers) }).count == 1 else { return nil }
@@ -310,6 +312,8 @@ struct StepSurroundingsReader {
             for field in fields {
                 // The ones in copy receive it too: one that cannot be read, and nobody is named.
                 guard let value = receivers(in: field) else { return nil }
+                // Some pages draw the names beside the field, and then the ones in copy are not all.
+                if value.isEmpty, isNamed(field, Self.mainReceivers) { return nil }
                 if !value.isEmpty { names.append(value) }
             }
             let said = names.joined(separator: ", ")

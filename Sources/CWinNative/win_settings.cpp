@@ -1194,12 +1194,15 @@ void stopRecording() {
     g->ordinaryKeySeen = false;
 }
 
+bool ordinaryKeyCurrentlyDown();
+
 void recorded(UINT modifiers, UINT key) {
     const Item* item = itemOf(g->recorder);
     const std::wstring id = item ? item->id : L"";
     const UINT physical = g->physicalPressed;
     const bool isChord = key == 0 && physical && !g->ordinaryKeySeen
-        && (physical & (physical - 1)) != 0; // at least two physical modifiers
+        && (physical & (physical - 1)) != 0 // at least two physical modifiers
+        && !ordinaryKeyCurrentlyDown();
     stopRecording();
     auto value = std::to_wstring(modifiers) + L"," + std::to_wstring(key);
     if (isChord) value += L"," + std::to_wstring(physical);
@@ -1240,6 +1243,14 @@ UINT modifierOf(WPARAM key) {
     }
 }
 
+bool ordinaryKeyCurrentlyDown() {
+    for (int vk = 0x08; vk <= 0xFE; ++vk) {
+        if (modifierOf(static_cast<WPARAM>(vk)) || physicalModifierVk(static_cast<UINT>(vk))) continue;
+        if (GetAsyncKeyState(vk) < 0) return true;
+    }
+    return false;
+}
+
 // What an update waits for has ended. Posted, because the control is still in the middle of it.
 void resume() {
     if (!g->waiting.empty()) PostMessageW(g->main, WM_APP, 0, 0);
@@ -1273,7 +1284,7 @@ bool recording(HWND window, UINT message, WPARAM key, LPARAM how, LRESULT& answe
     case WM_KEYUP: case WM_SYSKEYUP: {
         const UINT physical = physicalModifierOf(key, how);
         if (physical) g->physicalHeld &= ~physical;
-        else if (!modifierOf(key)) g->ordinaryKeySeen = true; // a common key came up without its down: another program has the combination
+        else if (!modifierOf(key) && g->pressed) g->ordinaryKeySeen = true; // a common key came up after modifiers without its down: another program has the combination
         g->held &= ~modifierOf(key);
         // A combination another program has never gets here: only its modifiers do.
         if (modifierOf(key) && !g->held && g->pressed) recorded(g->pressed, 0);

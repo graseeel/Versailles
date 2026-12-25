@@ -437,9 +437,18 @@ final class AccessibilityBus: Sendable {
         for _ in 0..<80 {
             guard let here = current else { return false }
             if here == ancestor { return true }
+            if await isSameCell(here, ancestor) { return true }
             current = await parent(of: here)
         }
         return false
+    }
+
+    /// LibreOffice makes another object for the same cell every time it is asked about one.
+    private func isSameCell(_ one: Accessible, _ other: Accessible) async -> Bool {
+        guard one.program == other.program, await role(of: one) == AccessibleKind.cell, await role(of: other) == AccessibleKind.cell,
+              let table = await parent(of: one), await parent(of: other) == table,
+              let place = await place(of: one, in: table), let otherPlace = await self.place(of: other, in: table) else { return false }
+        return place == otherPlace
     }
 
     /// On a screen that shows everything larger, Chrome counts its page in pixels, and the rest of its window in points, as
@@ -575,9 +584,10 @@ final class AccessibilityBus: Sendable {
         } catch { return .unconfirmed }
     }
 
-    /// Selects a row of a list. Nil when the list lets nobody do it.
+    /// Selects a row of a list. Nil when the list lets nobody do it, and for a cell: marked this way it leaves the keyboard in
+    /// the cell it was, and what is typed next would be written over that one. The click of the mouse takes it along.
     func select(_ object: Accessible) async -> Outcome? {
-        guard let list = await parent(of: object),
+        guard await role(of: object) != AccessibleKind.cell, let list = await parent(of: object),
               let place = try? await ask(object, Interface.accessible, "GetIndexInParent")[0]?.number, place >= 0,
               let offered = try? await ask(list, Interface.accessible, "GetInterfaces")[0],
               offered.list.contains(.text(Interface.selection)) else { return nil }

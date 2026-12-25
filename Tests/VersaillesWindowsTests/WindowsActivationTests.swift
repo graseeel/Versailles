@@ -29,15 +29,24 @@ extension WindowsPillTests {
             host.hideInvocation()
         }
 
-        let notepad = try await WindowsApplicationController().open(application: "Notepad")
-        defer {
-            for window in applicationWindows().filter({ $0.pid == notepad.pid }) {
-                PostMessageW(window.handle, UINT(WM_CLOSE), 0, 0)
-            }
+        // Paint has no text field, so typing from another test cannot leave an unsaved Save modal blocking WM_CLOSE.
+        let apps = WindowsApplicationController()
+        _ = apps.readAgain()
+        func paints() -> [WindowInfo] {
+            applicationWindows().filter { executableStem(ofPath: processExecutablePath(pid: $0.pid) ?? "").lowercased() == "mspaint" }
         }
-        let other = try #require(largestVisibleWindow(pid: notepad.pid))
+        let already = Set(paints().map { handleValue($0.handle) })
+        let paint = try await apps.open(application: "Paint")
+        defer {
+            let opened = paints().filter { !already.contains(handleValue($0.handle)) }.map(\.handle)
+            for window in opened { PostMessageW(window, UINT(WM_CLOSE), 0, 0) }
+            for _ in 0..<200 where opened.contains(where: { IsWindow($0) && IsWindowVisible($0) }) { Sleep(20) }
+        }
+        let other = try #require(largestVisibleWindow(pid: paint.pid))
         try #require(await WindowsApplicationController.bringForward(other.handle))
-        #expect(GetForegroundWindow() == other.handle)
+        let front = try #require(GetForegroundWindow())
+        #expect(GetAncestor(front, UINT(GA_ROOTOWNER)) == GetAncestor(other.handle, UINT(GA_ROOTOWNER)))
+        #expect(front != settings && front != bar)
 
         // A second click on the app icon asks the running process for Settings.
         versailles_win_ui_open_running()
@@ -52,7 +61,7 @@ extension WindowsPillTests {
 
     private func opens(_ className: String) async -> HWND? {
         for _ in 0..<100 {
-            if let window = ownWindow(className) { return window }
+            if let window = ownWindow(className), IsWindowVisible(window) { return window }
             try? await Task.sleep(for: .milliseconds(20))
         }
         return nil

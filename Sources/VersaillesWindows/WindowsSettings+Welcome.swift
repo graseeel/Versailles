@@ -285,7 +285,9 @@ extension WindowsSettings {
         case "welcome.failureLog":
             let on = value == "1"
             defaults.set(on, forKey: FailureLogStore.defaultsKey)
+            privacy.logEnabled = on
             await outside.setFailureLog(on)
+            if !on { await outside.removeTraceLogs() }
             return .shown
         case "welcome.close":
             cancelWelcomeTasks()

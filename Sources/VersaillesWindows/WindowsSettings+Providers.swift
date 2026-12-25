@@ -247,6 +247,7 @@ extension WindowsSettings {
             provider.configuration = loaded ?? .defaults(on: .windows)
         } catch {
             provider.isUnreadable = true
+            await recordSettingsFailure(code: "settings.load")
             return
         }
         hearing.online = provider.hasSavedFile ? WindowsProviderForm.speech(in: provider.configuration) : nil
@@ -971,12 +972,14 @@ extension WindowsSettings {
             hadBefore = before != nil
         } catch {
             provider.isUnreadable = true
+            await recordSettingsFailure(code: "settings.load")
             return unreadableMessage
         }
 
         do {
             try store.save(proposed)
         } catch {
+            await recordSettingsFailure(code: "settings.save")
             return notSaved
         }
 
@@ -992,6 +995,7 @@ extension WindowsSettings {
                 } else {
                     try? FileManager.default.removeItem(at: store.fileURL)
                 }
+                await recordSettingsFailure(code: "settings.save")
                 return text("O Windows não guardou a chave, e nada foi alterado.", "Windows did not store the key, and nothing was changed.")
             }
             do {
@@ -1007,6 +1011,7 @@ extension WindowsSettings {
                 } else {
                     try? FileManager.default.removeItem(at: store.fileURL)
                 }
+                await recordSettingsFailure(code: "settings.save")
                 return text("O Windows não confirmou a chave no Gerenciador de Credenciais. Nada foi alterado; tente salvar de novo.",
                             "Windows could not confirm the key in Credential Manager. Nothing was changed; try saving again.")
             }

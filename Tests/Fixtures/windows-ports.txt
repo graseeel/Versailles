@@ -110,16 +110,11 @@ Transcript.mentionedApplications: A28
 [10a providers and accounts]
 
 [10b voice, permissions and the welcome]
-FailureLogStore.removeAllFiles(): A86
 VoiceInputSettings.reduceNoise: A64
 
 [11 life of the app]
 
 [12 failure log and report]
-FailureLogStore.record(): A86
-FailureReport: A85
-FailureReportRedaction: A87
-FailureReportSending: A85
 TextModelWait: A86
 
 [does not apply]

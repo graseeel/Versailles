@@ -26,8 +26,16 @@ func shownWindows() -> [ShownWindow] {
         _ = DwmGetWindowAttribute(window.handle, DWORD(DWMWA_CLOAKED.rawValue), &cloaked, DWORD(MemoryLayout<DWORD>.size))
         guard cloaked == 0 else { return nil }
         return ShownWindow(handle: window.handle, frame: window.frame, app: window.appRef, kind: windowClass(window.handle),
-                           isSeeThrough: GetWindowLongPtrW(window.handle, GWL_EXSTYLE) & LONG_PTR(WS_EX_LAYERED) != 0)
+                           isSeeThrough: isSeeThrough(style: GetWindowLongPtrW(window.handle, GWL_STYLE),
+                                                      extended: GetWindowLongPtrW(window.handle, GWL_EXSTYLE)))
     }
+}
+
+/// One that draws straight to the screen may leave parts of it clear. A browser draws so too, but has a frame and fills it:
+/// asking what is behind it as well took over a second for each picture.
+func isSeeThrough(style: LONG_PTR, extended: LONG_PTR) -> Bool {
+    extended & LONG_PTR(WS_EX_LAYERED) != 0
+        || extended & LONG_PTR(WS_EX_NOREDIRECTIONBITMAP) != 0 && style & LONG_PTR(WS_THICKFRAME) == 0
 }
 
 /// What is painted over because of whose window it is (`CaptureExclusion`), and the windows whose password fields are still to

@@ -310,6 +310,19 @@ struct WindowsScreenSourceTests {
         #expect(!captureWindowRefused(app: ordinary))
     }
 
+    /// Before and after lists in the same places paint the fields; lists that moved paint the whole window.
+    @Test func fieldsThatMovedBetweenTheListsCoverTheWholeWindow() throws {
+        let source = WindowsScreenSource(outOfReach: { nil })
+        let handle = try #require(HWND(bitPattern: 7))
+        let frame = Rect(x: 10, y: 20, width: 300, height: 200)
+        let here = Rect(x: 20, y: 30, width: 100, height: 20)
+        let there = Rect(x: 20, y: 90, width: 100, height: 20)
+        #expect(source.passwordPaint(before: [handle: [here]], after: [handle: [here]], frames: [handle: frame]) == [here])
+        #expect(source.passwordPaint(before: [handle: [here]], after: [handle: [there]], frames: [handle: frame]) == [frame])
+        #expect(source.passwordPaint(before: [handle: [here]], after: [:], frames: [handle: frame]) == [here])
+        #expect(source.passwordPaint(before: [:], after: [handle: [there]], frames: [handle: frame]) == [there])
+    }
+
     /// "Could not check" is not "no fields": the window is covered whole, and with no safe frame there is no cover.
     @Test func anUncheckedWindowIsCoveredWholeAndWithoutAFrameHasNoCover() {
         let frame = Rect(x: 10, y: 20, width: 300, height: 200)

@@ -61,6 +61,53 @@ struct AnswerLine {
     bool ended;   // by the text itself, not by the width
 };
 
+// One word being heard live, on one line that only ever moves left (LiveWordsLayout).
+struct LiveWord {
+    size_t id = 0;
+    std::wstring text;
+    double x = 0;         // points from the start of the sentence
+    double arrivedAt = 0; // dobra::seconds() when this word arrived or changed
+};
+
+struct LiveWordsState {
+    static constexpr double kGap = 4.0;
+    static constexpr size_t kKept = 26;
+    static constexpr double kNoticeHold = 0.9; // InvocationPanelModel.noticeHold
+
+    std::wstring text;
+    std::vector<LiveWord> words;
+    double shift = 0;
+    double shiftFrom = 0;
+    double shiftAt = 0;
+    double available = 0; // points
+    float scale = 0;
+    bool newest = false;
+    double noticedAt = 0;
+
+    void clear() {
+        text.clear();
+        words.clear();
+        shift = shiftFrom = shiftAt = 0;
+        newest = false;
+    }
+
+    double currentShift(double now, bool reduced) const {
+        const double dur = reduced ? 0.12 : 0.24;
+        const double t = dobra::ease((now - shiftAt) / dur);
+        return shiftFrom + (shift - shiftFrom) * t;
+    }
+
+    bool animating(double now, bool reduced) const {
+        const double shiftDur = reduced ? 0.12 : 0.24;
+        if (std::abs(shift - shiftFrom) > 0.01 && now - shiftAt < shiftDur) return true;
+        if (reduced) return false;
+        for (const LiveWord& w : words) {
+            if (now - w.arrivedAt < 0.16) return true;
+        }
+        return false;
+    }
+};
+
 struct UiEngine {
     // Threading
     HANDLE thread = nullptr;
@@ -160,6 +207,7 @@ struct UiEngine {
     bool invocationHears = false;     // opened to speak or type: it shows the listening, not the pill
     bool invocationListening = false; // the microphone is open for it
     HFONT invocationFont = nullptr;
+    LiveWordsState liveWords;
 
     // Its buttons
     struct ControlState {
@@ -501,12 +549,18 @@ PillLayout computePillLayout(UiEngine* e, Graphics& g, PillFonts& fonts, REAL s)
 
     if (L.message.empty()) {
         static const float widths[] = {162, 230, 190, 168, 0, 190, 220, 232};
-        const REAL title = measureText(g, pillStateTitle(e), fonts.title, 10000).Width;
-        const REAL words = detail.empty() ? title : max(title, measureText(g, detail, fonts.detail, 10000).Width);
-        const bool notice = state == 0 && !e->pillTitle.empty();
-        const REAL least = notice ? 396 : detail.empty() ? widths[state & 7] : 350;
-        L.width = static_cast<int>(min(640 * s, max(least * s, L.textX + words + right + 8 * s)));
-        L.height = static_cast<int>(dobra::kCapsule * s);
+        const bool showsLive = state == 1 && e->liveWords.newest && !e->liveWords.words.empty();
+        if (showsLive) {
+            L.width = static_cast<int>(420 * s);
+            L.height = static_cast<int>(dobra::kCapsule * s);
+        } else {
+            const REAL title = measureText(g, pillStateTitle(e), fonts.title, 10000).Width;
+            const REAL words = detail.empty() ? title : max(title, measureText(g, detail, fonts.detail, 10000).Width);
+            const bool notice = state == 0 && !e->pillTitle.empty();
+            const REAL least = notice ? 396 : detail.empty() ? widths[state & 7] : 350;
+            L.width = static_cast<int>(min(640 * s, max(least * s, L.textX + words + right + 8 * s)));
+            L.height = static_cast<int>(dobra::kCapsule * s);
+        }
     } else {
         if (confirming) L.hint = wideFromUtf8(e->confirmHint.empty() ? e->confirmInvitation : e->confirmHint);
         const REAL line = fonts.title.GetHeight(&g);
@@ -574,6 +628,10 @@ Color drawGlassButton(Graphics& g, const RectF& r, bool primary, bool hovered) {
     return dobra::rgb(!primary ? inks.text : inks.light ? 0xffffff : dobra::kPrimaryButtonText);
 }
 
+// Forward declarations for live words drawn in the listening pill and invocation bar (LiveWordsLine).
+void updateLiveWords(LiveWordsState& live, const std::wstring& incoming, double availablePt, REAL s, double now);
+void drawLiveWords(Graphics& g, LiveWordsState& live, const RectF& area, REAL s, double now);
+
 void drawPillFace(UiEngine* e, Graphics& g, const RectF& card, const PillLayout& L, PillFonts& fonts, REAL s, double now) {
     const int state = e->pillState;
     const dobra::Inks inks = dobra::inks();
@@ -607,6 +665,8 @@ void drawPillFace(UiEngine* e, Graphics& g, const RectF& card, const PillLayout&
         const REAL y = card.Y + (card.Height - L.messageH - L.hintH) / 2;
         drawWrappedText(g, L.message, fonts.title, primary, RectF(textX, y, L.textW, L.messageH + 1));
         if (!L.hint.empty()) drawWrappedText(g, L.hint, fonts.hint, secondary, RectF(textX, y + L.messageH, L.textW, L.hintH + 1));
+    } else if (state == 1 && e->liveWords.newest && !e->liveWords.words.empty()) {
+        drawLiveWords(g, e->liveWords, RectF(textX, card.Y + (card.Height - 28 * s) / 2, L.textW, 28 * s), s, now);
     } else {
         const std::wstring title = pillStateTitle(e), detail = wideFromUtf8(e->pillDetail);
         const REAL titleH = detail.empty() ? card.Height : 20 * s;
@@ -638,6 +698,148 @@ void drawPillFace(UiEngine* e, Graphics& g, const RectF& card, const PillLayout&
         button(L.stopButton, false, 1, L"");
         if (state == 7) button(L.retryButton, false, 4, say(L"Tentar de novo", L"Try Again"));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Live words while speaking (LiveWordsLine, LiveWordsLayout). Lengths in points.
+// ---------------------------------------------------------------------------
+
+struct LiveWordsFont {
+    FontFamily family;
+    Font font;
+    StringFormat format;
+    explicit LiveWordsFont(REAL s)
+        : family(pickFamily(L"Segoe UI Variable Text", L"Segoe UI")), font(&family, 16 * s, FontStyleRegular, UnitPixel),
+          format(StringFormat::GenericTypographic()) {
+        format.SetFormatFlags(format.GetFormatFlags() | StringFormatFlagsMeasureTrailingSpaces | StringFormatFlagsNoWrap);
+    }
+    REAL width(Graphics& g, const std::wstring& word) const {
+        if (word.empty()) return 0;
+        RectF bounds;
+        g.MeasureString(word.c_str(), static_cast<INT>(word.size()), &font, PointF(0, 0), &format, &bounds);
+        return bounds.Width;
+    }
+};
+
+void updateLiveWords(LiveWordsState& live, const std::wstring& incoming, double availablePt, REAL s, double now) {
+    size_t first = 0, last = incoming.size();
+    while (first < last && iswspace(incoming[first])) ++first;
+    while (last > first && iswspace(incoming[last - 1])) --last;
+    const std::wstring trimmed = incoming.substr(first, last - first);
+    if (trimmed.empty()) {
+        live.clear();
+        return;
+    }
+
+    std::vector<std::wstring> spoken;
+    for (size_t i = 0; i < trimmed.size();) {
+        while (i < trimmed.size() && iswspace(trimmed[i])) ++i;
+        const size_t start = i;
+        while (i < trimmed.size() && !iswspace(trimmed[i])) ++i;
+        if (i > start) spoken.push_back(trimmed.substr(start, i - start));
+    }
+    if (spoken.empty()) {
+        live.clear();
+        return;
+    }
+
+    LayeredSurface scratch;
+    if (!scratch.create(8, 8)) return;
+    Graphics g(scratch.memDC);
+    g.SetTextRenderingHint(TextRenderingHintAntiAlias);
+    const LiveWordsFont font(s);
+
+    const bool reduced = dobra::reducedMotion();
+    const double prevShift = live.currentShift(now, reduced);
+    double newShift = live.shift;
+    // Another sentence, not this one rewritten: the line starts over.
+    if (!live.words.empty()) {
+        const size_t lastId = live.words.back().id;
+        if (spoken.size() < lastId + 1 && (spoken.front() != live.words.front().text || spoken.size() * 2 < lastId)) {
+            newShift = 0;
+        }
+    }
+
+    double x = 0;
+    std::vector<LiveWord> placed;
+    placed.reserve(spoken.size());
+    for (size_t i = 0; i < spoken.size(); ++i) {
+        double arrived = now;
+        for (const LiveWord& old : live.words) {
+            if (old.id == i && old.text == spoken[i]) {
+                arrived = old.arrivedAt;
+                break;
+            }
+        }
+        placed.push_back({i, spoken[i], x, reduced ? now - 1 : arrived});
+        x += static_cast<double>(font.width(g, spoken[i]) / s) + LiveWordsState::kGap;
+    }
+    const double end = max(0.0, x - LiveWordsState::kGap);
+    if (availablePt > 0) {
+        newShift = end <= availablePt ? min(newShift, max(0.0, end - availablePt * 0.4)) : max(newShift, end - availablePt);
+    }
+    if (placed.size() > LiveWordsState::kKept) {
+        placed.erase(placed.begin(), placed.end() - LiveWordsState::kKept);
+    }
+
+    live.text = trimmed;
+    live.words = std::move(placed);
+    live.available = availablePt;
+    live.scale = s;
+    if (std::abs(newShift - live.shift) > 0.01) {
+        live.shiftFrom = prevShift;
+        live.shift = newShift;
+        live.shiftAt = now;
+    } else if (newShift == 0 && prevShift != 0) {
+        live.shiftFrom = live.shift = 0;
+        live.shiftAt = now;
+    }
+}
+
+void drawLiveWords(Graphics& g, LiveWordsState& live, const RectF& area, REAL s, double now) {
+    const int w = static_cast<int>(std::ceil(area.Width)), h = static_cast<int>(std::ceil(area.Height));
+    if (w <= 0 || h <= 0 || live.words.empty()) return;
+    const double availablePt = area.Width / s;
+    if (std::abs(availablePt - live.available) > 1.0 || s != live.scale) {
+        updateLiveWords(live, live.text, availablePt, s, now);
+    }
+    const bool reduced = dobra::reducedMotion();
+    const double shift = live.currentShift(now, reduced);
+    const int ink = dobra::inks().text;
+
+    Bitmap strip(w, h, PixelFormat32bppPARGB);
+    {
+        Graphics wg(&strip);
+        wg.SetTextRenderingHint(TextRenderingHintAntiAlias);
+        const LiveWordsFont font(s);
+        const REAL above = (h - font.font.GetHeight(&wg)) / 2;
+        for (const LiveWord& word : live.words) {
+            const REAL x = static_cast<REAL>((word.x - shift) * s);
+            const REAL wordW = font.width(wg, word.text);
+            if (x + wordW < 0 || x > w) continue;
+            const double opacity = reduced ? 1.0 : dobra::ease((now - word.arrivedAt) / 0.14);
+            if (opacity <= 0.01) continue;
+            SolidBrush brush(dobra::rgb(ink, opacity));
+            wg.DrawString(word.text.c_str(), static_cast<INT>(word.text.size()), &font.font, PointF(x, above), &font.format, &brush);
+        }
+    }
+    // Once the line moves left, what leaves fades out at the leading 16% instead of being cut.
+    if (shift > 0.5) {
+        const int fadeCols = max(1, static_cast<int>(std::ceil(w * 0.16)));
+        BitmapData data;
+        Rect all(0, 0, w, h);
+        if (strip.LockBits(&all, ImageLockModeRead | ImageLockModeWrite, PixelFormat32bppPARGB, &data) == Ok) {
+            for (int row = 0; row < h; ++row) {
+                BYTE* part = static_cast<BYTE*>(data.Scan0) + row * data.Stride;
+                for (int col = 0; col < fadeCols && col < w; ++col, part += 4) {
+                    const double kept = (col + 0.5) / fadeCols;
+                    for (int i = 0; i < 4; ++i) part[i] = static_cast<BYTE>(part[i] * kept + 0.5);
+                }
+            }
+            strip.UnlockBits(&data);
+        }
+    }
+    g.DrawImage(&strip, static_cast<INT>(std::floor(area.X + 0.5)), static_cast<INT>(std::floor(area.Y + 0.5)), w, h);
 }
 
 // ---------------------------------------------------------------------------
@@ -957,8 +1159,9 @@ void renderPill(UiEngine* e) {
     }
 
     const int state = e->pillState;
+    const bool fast = !frame.done || (state == 1 && e->liveWords.newest && e->liveWords.animating(now, dobra::reducedMotion()));
     // At rest, what is behind the glass still moves.
-    SetTimer(e->pillHwnd, IDT_PILL_ANIM, !frame.done ? 15 : state >= 1 && state <= 5 && state != 4 ? 33 : 100, nullptr);
+    SetTimer(e->pillHwnd, IDT_PILL_ANIM, fast ? 15 : state >= 1 && state <= 5 && state != 4 ? 33 : 100, nullptr);
 }
 
 // The words on the pill, as the name of its window: a drawing says nothing to whoever does not see it.
@@ -966,6 +1169,8 @@ void namePill(UiEngine* e) {
     std::wstring words;
     if (e->answerVisible) {
         words = e->answerText;
+    } else if (e->pillState == 1 && e->liveWords.newest && !e->liveWords.text.empty()) {
+        words = e->liveWords.text;
     } else if (e->pillState == 4) {
         words = wideFromUtf8(e->confirmSummary);
         const std::string& hint = e->confirmHint.empty() ? e->confirmInvitation : e->confirmHint;
@@ -1029,6 +1234,7 @@ bool closeAnswer(UiEngine* e) {
 void hidePill(UiEngine* e) {
     clearMarks(e);
     stopWaiting(e);
+    if (!e->invocationListening) e->liveWords.clear();
     e->pillVisible.store(false);
     e->pillHoverButton = 0;
     if (closeAnswer(e)) e->answerLeaving = true;
@@ -1042,6 +1248,7 @@ void hidePill(UiEngine* e) {
 void dropPill(UiEngine* e) {
     stopWaiting(e);
     closeAnswer(e);
+    if (!e->invocationListening) e->liveWords.clear();
     KillTimer(e->pillHwnd, IDT_PILL_ANIM);
     ShowWindow(e->pillHwnd, SW_HIDE);
     e->pillVisible.store(false);
@@ -1246,6 +1453,7 @@ void setInputThrough(UiEngine* e, bool through) {
 // ---------------------------------------------------------------------------
 
 void hideInvocationBar(UiEngine* e);
+void nameInvocationBar(UiEngine* e);
 void setInvocationListening(UiEngine* e, bool listening);
 void stopInvocationListening(UiEngine* e);
 
@@ -1256,14 +1464,28 @@ void showState(UiEngine* e, int state, const std::string& title, const std::stri
         if (state <= 1 || state >= 6) {
             // The bar has the pill's place: it says what went wrong, or why nothing was done, until it listens again.
             e->pillState = state;
-            if (state != 0) e->invocationStatusText = state == 1 ? "" : detail;
+            if (state != 0) {
+                e->invocationStatusText = state == 1 ? "" : detail;
+                if (state == 1) {
+                    e->liveWords.noticedAt = 0;
+                } else if (!detail.empty()) {
+                    e->liveWords.newest = false;
+                    e->liveWords.noticedAt = dobra::seconds();
+                }
+            }
             setInvocationListening(e, state == 1);
+            nameInvocationBar(e);
             if (state == 1 && GetWindowTextLengthW(e->invocationEdit) > 0) stopInvocationListening(e); // typed before it opened
             return;
         }
         hideInvocationBar(e);
     }
-    if (state != 1) hideMicrophone(e);
+    if (state != 1) {
+        hideMicrophone(e);
+        e->liveWords.clear();
+    } else if (e->pillState != 1) {
+        e->liveWords.clear();
+    }
     if (state == 0 && holdMs <= 0 && (e->answerVisible || !e->pillVisible.load())) {
         // A written answer outlives its session, and there is no "Pronto" after the bar was closed.
         if (e->answerVisible && !e->answerComplete) hidePill(e);
@@ -1407,12 +1629,26 @@ InvocationLayout computeInvocationLayout(HWND hwnd) {
 LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 void showInvocationBar(UiEngine* e, int focusVoice);
 
+// What the invocation bar says right now, as its window title (for tests and screen readers).
+void nameInvocationBar(UiEngine* e) {
+    if (!e || !e->invocationHwnd) return;
+    std::wstring label = L"Versailles";
+    if (e->invocationListening && e->liveWords.newest && !e->liveWords.text.empty()) {
+        label = e->liveWords.text;
+    } else if (!e->invocationStatusText.empty()) {
+        label = wideFromUtf8(e->invocationStatusText);
+    }
+    SetWindowTextW(e->invocationHwnd, label.c_str());
+}
+
 // The bar listens, or no longer does.
 void setInvocationListening(UiEngine* e, bool listening) {
     e->invocationListening = listening;
+    if (!listening) e->liveWords.clear();
     if (!e->invocationHwnd) return;
     if (listening) SetTimer(e->invocationHwnd, IDT_INVOCATION_VOICE, 33, nullptr);
     else KillTimer(e->invocationHwnd, IDT_INVOCATION_VOICE);
+    nameInvocationBar(e);
     RedrawWindow(e->invocationHwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
 
@@ -1587,6 +1823,8 @@ void showInvocationBar(UiEngine* e, int focusVoice) {
         if (e->invocationHears) {
             // It takes the pill's place.
             e->invocationStatusText.clear();
+            e->liveWords.clear();
+            e->liveWords.noticedAt = 0;
             dropPill(e);
             hideMicrophone(e);
         }
@@ -1629,12 +1867,16 @@ void drawInvocation(UiEngine* e, HWND hwnd, Graphics& g) {
     line.SetFormatFlags(StringFormatFlagsNoWrap);
     line.SetTrimming(StringTrimmingEllipsisCharacter);
     line.SetLineAlignment(StringAlignmentCenter);
-    const std::wstring title = !e->invocationStatusText.empty() ? wideFromUtf8(e->invocationStatusText)
-        : e->invocationListening ? say(L"Ouvindo. Fale ou digite.", L"Listening. Speak or type.")
-        : say(L"Pronto. Fale ou digite.", L"Ready. Speak or type.");
     const REAL width = L.btnVoice.left - 60 * s;
-    g.DrawString(title.c_str(), -1, &fonts.title, RectF(54 * s, 11 * s, width, 21 * s), &line, &primary);
-    g.DrawString(keys::name().c_str(), -1, &fonts.hint, RectF(54 * s, 31 * s, width, 17 * s), &line, &secondary);
+    if (e->invocationListening && e->liveWords.newest && !e->liveWords.words.empty()) {
+        drawLiveWords(g, e->liveWords, RectF(58 * s, 16 * s, max(40.0f * s, L.btnVoice.left - 66 * s), 28 * s), s, dobra::seconds());
+    } else {
+        const std::wstring title = !e->invocationStatusText.empty() ? wideFromUtf8(e->invocationStatusText)
+            : e->invocationListening ? say(L"Ouvindo. Fale ou digite.", L"Listening. Speak or type.")
+            : say(L"Pronto. Fale ou digite.", L"Ready. Speak or type.");
+        g.DrawString(title.c_str(), -1, &fonts.title, RectF(54 * s, 11 * s, width, 21 * s), &line, &primary);
+        g.DrawString(keys::name().c_str(), -1, &fonts.hint, RectF(54 * s, 31 * s, width, 17 * s), &line, &secondary);
+    }
 
     GraphicsPath field;
     roundRectPath(field, RectF(L.field.left + s / 2, L.field.top + s / 2, L.field.right - L.field.left - s, L.field.bottom - L.field.top - s), 14 * s);
@@ -1717,6 +1959,11 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     UiEngine* eng = reinterpret_cast<UiEngine*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (msg == WM_TIMER && wParam == IDT_INVOCATION_VOICE) {
         InvalidateRect(GetDlgItem(hwnd, ID_INV_VOICE), nullptr, FALSE);
+        if (eng && eng->liveWords.newest && eng->liveWords.animating(dobra::seconds(), dobra::reducedMotion())) {
+            const InvocationLayout L = computeInvocationLayout(hwnd);
+            RECT header{S(hwnd, 56), S(hwnd, 12), L.btnVoice.left, S(hwnd, 48)};
+            InvalidateRect(hwnd, &header, FALSE);
+        }
         return 0;
     }
     if (msg == WM_COMMAND && eng) {
@@ -2290,6 +2537,49 @@ void versailles_win_ui_overlay_answer_read(void* handle) {
     postCommand(e, [e] { if (e->answerComplete) hidePill(e); });
 }
 
+void versailles_win_ui_overlay_live_words(void* handle, const char* words_utf8) {
+    UiEngine* e = static_cast<UiEngine*>(handle);
+    if (!e) return;
+    postCommand(e, [e, words = std::string(words_utf8 ? words_utf8 : "")] {
+        const double now = dobra::seconds();
+        const std::wstring wide = wideFromUtf8(words);
+        const bool inBar = e->invocationShown && e->invocationListening;
+        const bool inPill = e->pillVisible.load() && e->pillState == 1 && !e->answerVisible;
+        if (wide.empty()) {
+            e->liveWords.clear();
+            if (inBar) {
+                nameInvocationBar(e);
+                InvalidateRect(e->invocationHwnd, nullptr, FALSE);
+            }
+            if (inPill) {
+                namePill(e);
+                renderPill(e);
+            }
+            return;
+        }
+        HWND target = inBar ? e->invocationHwnd : e->pillHwnd;
+        const REAL s = target ? dpiForWindow(target) / 96.0f : 1.0f;
+        double availablePt = 271.0;
+        if (inBar && e->invocationHwnd) {
+            const InvocationLayout L = computeInvocationLayout(e->invocationHwnd);
+            availablePt = max(40.0, static_cast<double>(L.btnVoice.left) / s - 66.0);
+        }
+        updateLiveWords(e->liveWords, wide, availablePt, s, now);
+        if (e->invocationStatusText.empty() || now - e->liveWords.noticedAt >= LiveWordsState::kNoticeHold) {
+            e->liveWords.newest = true;
+        }
+        if (inBar) {
+            nameInvocationBar(e);
+            const InvocationLayout L = computeInvocationLayout(e->invocationHwnd);
+            RECT header{S(e->invocationHwnd, 56), S(e->invocationHwnd, 12), L.btnVoice.left, S(e->invocationHwnd, 48)};
+            InvalidateRect(e->invocationHwnd, &header, FALSE);
+        } else if (inPill) {
+            namePill(e);
+            renderPill(e);
+        }
+    });
+}
+
 void versailles_win_ui_overlay_set_audio_level(void* handle, float level) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
@@ -2423,6 +2713,11 @@ void versailles_win_ui_invocation_set_status(void* handle, const char* status_ut
     if (!e) return;
     postCommand(e, [e, status = std::string(status_utf8 ? status_utf8 : "")] {
         e->invocationStatusText = status;
+        if (!status.empty()) {
+            e->liveWords.newest = false;
+            e->liveWords.noticedAt = dobra::seconds();
+        }
+        nameInvocationBar(e);
         if (e->invocationHwnd) InvalidateRect(e->invocationHwnd, nullptr, FALSE);
     });
 }

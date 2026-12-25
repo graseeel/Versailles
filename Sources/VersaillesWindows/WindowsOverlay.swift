@@ -238,6 +238,11 @@ public final class WindowsUIHost: @unchecked Sendable {
         withHandle { versailles_win_ui_overlay_answer_read($0) }
     }
 
+    /// Partial or final words being heard right now while listening (invocation bar or listening pill).
+    public func overlayLiveWords(_ words: String) {
+        withHandle { versailles_win_ui_overlay_live_words($0, words) }
+    }
+
     public func overlayHide() {
         withHandle { versailles_win_ui_overlay_hide($0) }
     }
@@ -469,6 +474,12 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
 
     /// A test run writes down what the pill answered.
     func watchAnswers(_ answered: @escaping @Sendable (String) -> Void) { lock.withLock { onAnswer = answered } }
+
+    /// Partial or final words being heard right now while listening: drawn live in the bar or listening pill.
+    public func showLiveWords(_ words: String) {
+        let trimmed = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        host?.overlayLiveWords(trimmed.isEmpty ? "" : Self.drawn(trimmed))
+    }
 
     public func hide() async {
         host?.overlayHide()

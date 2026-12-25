@@ -229,6 +229,8 @@ void versailles_win_ui_overlay_confirm_invitation(void* handle, const char* invi
 void versailles_win_ui_overlay_answer(void* handle, const char* text_utf8, int is_complete);
 // The time to read a whole answer is over.
 void versailles_win_ui_overlay_answer_read(void* handle);
+// Partial or final words being heard right now while listening (bar or pill). NULL or empty clears them.
+void versailles_win_ui_overlay_live_words(void* handle, const char* words_utf8);
 void versailles_win_ui_overlay_hide(void* handle);
 // The agent's own mouse and lookups by point must reach the app under the pill, never the pill's buttons: call it
 // right before each. The pill takes the mouse again 400 ms after the last call. Without a UI it does nothing.

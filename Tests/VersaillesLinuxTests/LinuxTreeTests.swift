@@ -64,6 +64,15 @@ struct LinuxTreeTests {
         #expect(AccessibleAction.index(of: "AXPress", among: ["clipboard.copy", "selection.delete"]) == nil)
         #expect(AccessibleAction.index(of: "AXShowMenu", among: ["press", "showContextMenu"]) == 1)
         #expect(element(node(43, name: "OK", actions: ["click"])).actions == ["AXPress"])
+        let row = element(node(56, name: "Ana", text: "Ana", actions: ["expand or contract", "edit", "activate"]))
+        #expect(row.actions.isEmpty, "opening a row is not what one click on it does")
+        #expect(row.value == nil)
+    }
+
+    @Test("A cell of a sheet, whose name is its place, says what is in it")
+    func sheet() {
+        let cell = element(node(56, name: "B5", text: "30"))
+        #expect((cell.role, cell.title, cell.value) == (.cell, "B5", "30"))
     }
 
     @Test("States and identities as they come over the bus")

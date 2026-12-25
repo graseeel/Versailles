@@ -96,6 +96,8 @@ struct ShellState: Decodable, Sendable {
     /// Some screen shows everything larger, and then not every program counts the same way.
     var isEnlarged: Bool { screens.contains { $0.scale != 1 } }
 
+    func scale(of window: ShellWindow) -> Double { screens.first { $0.rect.contains(window.frame.center) }?.scale ?? 1 }
+
     struct Screen: Decodable, Sendable {
         var frame: [Double]
         var primary: Bool

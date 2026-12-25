@@ -9,7 +9,7 @@ final class AccessibilityBus: Sendable {
         static let accessible = "org.a11y.atspi.Accessible", component = "org.a11y.atspi.Component", text = "org.a11y.atspi.Text"
         static let editable = "org.a11y.atspi.EditableText", action = "org.a11y.atspi.Action", value = "org.a11y.atspi.Value"
         static let selection = "org.a11y.atspi.Selection", collection = "org.a11y.atspi.Collection"
-        static let registry = "org.a11y.atspi.Registry"
+        static let table = "org.a11y.atspi.Table", registry = "org.a11y.atspi.Registry"
     }
 
     /// The coordinates of the object's own window: on Wayland no program knows where its window is on the screen.
@@ -200,7 +200,9 @@ final class AccessibilityBus: Sendable {
     /// Reads a window level by level.
     /// - Parameter maxInPage: how many elements of web pages, apart from the limit of the others.
     /// - Parameter isEnlarged: some screen shows everything larger; see `scale(ofPage:in:)`.
-    func tree(from root: Accessible, maxElements: Int, maxInPage: Int? = nil, maxDepth: Int, includeOffscreen: Bool, isEnlarged: Bool) async -> Tree {
+    /// - Parameter onlyPlaces: neither what the elements say nor the cells of the long lists and of the sheets.
+    func tree(from root: Accessible, maxElements: Int, maxInPage: Int? = nil, maxDepth: Int, includeOffscreen: Bool, isEnlarged: Bool,
+              onlyPlaces: Bool = false) async -> Tree {
         guard let first = await outline(root, parent: nil, depth: 0) else { return Tree() }
         var tree = Tree()
         // The scale of the page each is in, nil outside of pages.
@@ -209,7 +211,7 @@ final class AccessibilityBus: Sendable {
         let area = first.extents
         while !level.isEmpty, nodes[level[0]].depth < maxDepth {
             var next: [Int] = []
-            let families = await together(level.filter { mayHaveChildren(nodes[$0]) }) { [nodes] in ($0, await self.children(of: nodes[$0].object)) }
+            let families = await together(level) { [nodes] in ($0, await self.contents(of: nodes[$0], in: area, withCells: !onlyPlaces)) }
             let asked = families.flatMap { parent, children in children.map { (parent, $0) } }
             let depth = nodes[level[0]].depth + 1
             for start in stride(from: 0, to: asked.count, by: Self.atOnce) {
@@ -234,13 +236,71 @@ final class AccessibilityBus: Sendable {
             }
             level = next
         }
-        let filled = await together(nodes) { await self.filled($0) }
+        let filled = onlyPlaces ? nodes : await together(nodes) { await self.filled($0) }
         return Tree(nodes: Self.inReadingOrder(filled), truncated: tree.truncated, leftOutOffscreen: tree.leftOutOffscreen)
     }
 
-    /// ponytail: a spreadsheet says it has millions of cells and is read as one element; its visible cells need the table
-    /// interface (`GetAccessibleAt`), to add when somebody works in one.
-    private func mayHaveChildren(_ node: AccessibleNode) -> Bool { !node.states.contains(.managesDescendants) || node.role != 55 && node.role != 92 }
+    private func contents(of node: AccessibleNode, in area: Rect?, withCells: Bool) async -> [Accessible] {
+        guard node.states.contains(.managesDescendants), node.role == 55 || node.role == 92 else { return await children(of: node.object) }
+        return withCells ? await cellsShown(in: node, area: area) : []
+    }
+
+    /// The cells that show of a list of GTK 3 or of a sheet. It may say it has millions, so they are not gone through: the
+    /// table tells what is at a point, and from that corner the rows and the columns that show are asked for by number.
+    private func cellsShown(in table: AccessibleNode, area: Rect?) async -> [Accessible] {
+        guard table.offers(Interface.table), let all = table.extents, let shown = area.map({ all.intersection($0) }) ?? all else { return [] }
+        var corner: (row: Int32, column: Int32)?
+        // The names of the columns may be above the first one.
+        for step in 0..<8 where corner == nil {
+            let point = Point(x: shown.minX + 5, y: shown.minY + 5 + Double(step) * 8)
+            if let found = await object(at: point, in: table.object), await role(of: found) == AccessibleKind.cell { corner = await place(of: found, in: table.object) }
+        }
+        guard let corner else { return [] }
+        func showing(_ atOnce: Int32, _ place: @escaping @Sendable (Int32) -> (Int32, Int32)) async -> [Int32] {
+            var found: [Int32] = []
+            for start in stride(from: Int32(0), to: 200, by: Int(atOnce)) {
+                let places = await together(Array(start..<start + atOnce)) { step -> (Int32, Rect)? in
+                    guard let cell = await self.cell(place(step), of: table.object), let extents = await self.extents(of: cell) else { return nil }
+                    return (step, extents)
+                }
+                // What was hidden by a filter has no size.
+                let inside = places.compactMap { $0 }.filter { $0.1.size.width > 0 && $0.1.size.height > 0 && $0.1.intersection(shown) != nil }
+                found += inside.map(\.0)
+                if inside.last?.0 != start + atOnce - 1 { break }
+            }
+            return found
+        }
+        async let down = showing(40) { (corner.row + $0, corner.column) }
+        async let across = showing(20) { (corner.row, corner.column + $0) }
+        let (rows, columns) = await (down, across)
+        var cells: [(place: (Int32, Int32), cell: Accessible)] = []
+        for start in stride(from: 0, to: columns.count, by: 6) {
+            let places = columns[start..<min(columns.count, start + 6)].flatMap { column in rows.map { (corner.row + $0, corner.column + column) } }
+            // Most of a sheet is empty, and would leave no room for the rest.
+            let full = await together(places) { place -> ((Int32, Int32), Accessible)? in
+                guard let cell = await self.cell(place, of: table.object), await self.text(of: cell, limit: 1) != "" else { return nil }
+                return (place, cell)
+            }.compactMap { $0 }
+            if full.isEmpty { break }
+            cells += full.map { (place: $0.0, cell: $0.1) }
+        }
+        cells.sort { $0.place < $1.place }
+        // The one in use matters even when it is empty: it is where the keyboard writes.
+        let used = Accessible(try? await ask(table.object, Interface.selection, "GetSelectedChild", [.int(0)])[0])
+        return cells.map(\.cell) + (used.map { used in cells.contains { $0.cell == used } ? [] : [used] } ?? [])
+    }
+
+    private func place(of cell: Accessible, in table: Accessible) async -> (row: Int32, column: Int32)? {
+        guard let index = try? await ask(cell, Interface.accessible, "GetIndexInParent")[0]?.number, index >= 0 else { return nil }
+        async let row = ask(table, Interface.table, "GetRowAtIndex", [.int(Int32(index))])[0]?.number
+        async let column = ask(table, Interface.table, "GetColumnAtIndex", [.int(Int32(index))])[0]?.number
+        guard let row = try? await row, let column = try? await column, row >= 0, column >= 0 else { return nil }
+        return (Int32(row), Int32(column))
+    }
+
+    private func cell(_ place: (Int32, Int32), of table: Accessible) async -> Accessible? {
+        Accessible(try? await ask(table, Interface.table, "GetAccessibleAt", [.int(place.0), .int(place.1)])[0])
+    }
 
     private func isOffscreen(_ node: AccessibleNode, in area: Rect?) -> Bool {
         guard node.states.contains(.showing) else { return true }
@@ -284,6 +344,12 @@ final class AccessibilityBus: Sendable {
 
     func programs() async -> [Accessible] {
         await children(of: Accessible(program: Interface.registry, path: "/org/a11y/atspi/accessible/root"))
+    }
+
+    /// What a program is made with.
+    private func toolkit(of object: Accessible) async -> String {
+        let program = Accessible(program: object.program, path: "/org/a11y/atspi/accessible/root")
+        return await property(program, "org.a11y.atspi.Application", "ToolkitName")?.text ?? ""
     }
 
     func process(of object: Accessible) async -> Int32? {
@@ -384,9 +450,14 @@ final class AccessibilityBus: Sendable {
     }
 
     /// What is at a point of a window, the innermost.
-    func object(at point: Point, in window: Accessible, isEnlarged: Bool) async -> Accessible? {
+    /// - Parameter scale: of the screen the window is on.
+    func object(at point: Point, in window: Accessible, scale: Double) async -> Accessible? {
+        // Firefox tells every place in points, but takes the one it is asked about in pixels.
+        if scale != 1, await toolkit(of: window) == "Gecko" {
+            return await object(at: Point(x: point.x * scale, y: point.y * scale), in: window)
+        }
         let found = await object(at: point, in: window)
-        guard isEnlarged, let found, let page = await page(around: found), page.scale != 1 else { return found }
+        guard scale != 1, let found, let page = await page(around: found), page.scale != 1 else { return found }
         return await object(at: Point(x: point.x * page.scale, y: point.y * page.scale), in: page.object) ?? page.object
     }
 
@@ -425,8 +496,9 @@ final class AccessibilityBus: Sendable {
 
     /// The password fields that show in a window.
     func secrets(in window: Accessible, isEnlarged: Bool) async -> [Rect] {
-        // Firefox, Chrome and GTK 3 look for them by themselves, all at once.
-        if let answer = try? await ask(window, Interface.collection, "GetMatches", Self.passwordFields, timeout: .seconds(2)) {
+        // Firefox and Chrome look for them by themselves, all at once, however long the page. The others are not asked to:
+        // LibreOffice goes through every cell of a sheet, millions of them, and answers nobody for as long.
+        if ["Gecko", "Chromium"].contains(await toolkit(of: window)), let answer = try? await ask(window, Interface.collection, "GetMatches", Self.passwordFields, timeout: .seconds(2)) {
             let objects = (answer[0]?.list ?? []).compactMap(Accessible.init)
             return await together(objects) { object -> Rect? in
                 async let extents = self.extents(of: object)
@@ -435,7 +507,7 @@ final class AccessibilityBus: Sendable {
                 return await extents?.divided(by: scale)
             }.compactMap { $0 }
         }
-        let tree = await tree(from: window, maxElements: 1500, maxDepth: 60, includeOffscreen: false, isEnlarged: isEnlarged)
+        let tree = await tree(from: window, maxElements: 1500, maxDepth: 60, includeOffscreen: false, isEnlarged: isEnlarged, onlyPlaces: true)
         return tree.nodes.indices.filter { tree.nodes[$0].isSecret }.compactMap { Self.cover($0, in: tree.nodes) }
     }
 

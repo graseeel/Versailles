@@ -84,7 +84,7 @@ struct AccessibleKind: Equatable, Sendable {
         (self.rawRole, self.role, self.subrole) = (rawRole, role, subrole)
     }
 
-    static let application = 75, frame = 23, window = 69, webDocument = 95, passwordText = 40, menuBar = 34, terminal = 60
+    static let application = 75, frame = 23, window = 69, webDocument = 95, passwordText = 40, menuBar = 34, terminal = 60, cell = 56
     /// Roles whose words are only in their text, not in their name.
     static let wordsInText: Set<Int> = [29, 73, 81, 83, 85, 109, 116, 122, 123, 32, 56, 88, 105, 108]
     static let withRange: Set<Int> = [42, 48, 51, 52, 103]
@@ -141,12 +141,14 @@ struct AccessibleKind: Equatable, Sendable {
 enum AccessibleAction {
     private static let presses: Set<String> = [
         "click", "press", "activate", "jump", "toggle", "check", "uncheck", "select", "open", "dodefault", "push", "switch",
-        "expand or contract", "default.activate", "expand", "collapse", "follow",
+        "default.activate", "expand", "collapse", "follow",
     ]
     private static let menus: Set<String> = ["menu.popup", "showcontextmenu", "show menu", "showmenu", "popup", "context menu"]
 
     /// The place of the action behind one of the Mac's names, or nil when the element has none.
     static func index(of name: String, among actions: [String]) -> Int? {
+        // What GTK 3 offers for the cells of a list opens them, as two clicks do; one click selects.
+        if actions.contains("expand or contract") { return nil }
         let wanted = name == "AXPress" ? presses : name == "AXShowMenu" ? menus : []
         return actions.firstIndex { wanted.contains($0.lowercased()) }
     }
@@ -184,7 +186,7 @@ struct AccessibleNode: Sendable {
         if range != nil, [.slider, .textField].contains(kind.role) || kind.rawRole == "AXIncrementor" { names += ["AXIncrement", "AXDecrement"] }
         if states.contains(.focusable) { names.append("AXFocus") }
         let value: String? = isSecret ? nil : isToggle ? (states.contains(.checked) ? "1" : "0")
-            : isField ? text : range.map { String($0[0]) }
+            : isField ? text : role == AccessibleKind.cell && title != words ? words : range.map { String($0[0]) }
         var element = ScreenElement(
             id: object.id, role: kind.role, rawRole: kind.rawRole, subrole: kind.subrole, title: title, label: nil, value: value,
             placeholder: placeholder, help: description.isEmpty || description == title ? nil : description, frame: frame,

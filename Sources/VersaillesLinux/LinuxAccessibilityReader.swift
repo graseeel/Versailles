@@ -163,7 +163,7 @@ public final class LinuxAccessibilityReader: AccessibilityReader, @unchecked Sen
     public func element(at point: Point) async throws -> ScreenElement? {
         let state = try await shell.state()
         guard let window = state.window(at: point), !isOwn(window), let root = await bus.window(for: window) else { return nil }
-        guard let object = await bus.object(at: window.layout(root: root.extents).inWindow(point), in: root.object, isEnlarged: state.isEnlarged) else { return nil }
+        guard let object = await bus.object(at: window.layout(root: root.extents).inWindow(point), in: root.object, scale: state.scale(of: window)) else { return nil }
         lock.withLock { homes[root.object] = window.id }
         return await element(object, in: state)
     }
@@ -191,7 +191,7 @@ public final class LinuxAccessibilityReader: AccessibilityReader, @unchecked Sen
               let state = try? await shell.state(), let home = await window(of: object, in: state) else { return live }
         func isOwn(_ dx: Double, _ dy: Double) async -> Bool {
             let point = home.layout.inWindow(Point(x: frame.center.x + dx, y: frame.center.y + dy))
-            guard let hit = await bus.object(at: point, in: home.object, isEnlarged: state.isEnlarged) else { return false }
+            guard let hit = await bus.object(at: point, in: home.object, scale: state.scale(of: home.window)) else { return false }
             return await bus.isInside(hit, of: object)
         }
         if await isOwn(0, 0) { return live }

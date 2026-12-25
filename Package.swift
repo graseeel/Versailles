@@ -105,6 +105,7 @@ let sharedTests: [String] = [
     "VersaillesMacTests/Audio/PlayedSpeechTests.swift",
     "VersaillesMacTests/Audio/SoundOfTheNameTests.swift",
     "VersaillesMacTests/Audio/VoiceEvidenceTests.swift",
+    "VersaillesMacTests/Overlay/ReadingTimeTests.swift",
     "VersaillesMacTests/Speech/Parakeet/LowLastWordTests.swift",
     "VersaillesMacTests/Speech/Parakeet/ParakeetPartialTests.swift",
     "VersaillesMacTests/Speech/Parakeet/ParakeetPauseTests.swift",

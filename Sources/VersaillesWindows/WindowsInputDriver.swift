@@ -157,15 +157,16 @@ final class WindowsUserActivityHub: @unchecked Sendable {
 /// `SendInput`-marked events), so `userActivity` only reports the person's
 /// input.
 public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
+    /// Spells "VERSAILL" little-endian.
+    public static let defaultAgentTag = UInt(truncatingIfNeeded: 0x5645_5253_4149_4C4C)
     /// Marker written into `dwExtraInfo` of every INPUT this driver sends.
-    /// Default spells "VERSAILL" little-endian.
     public let agentTag: UInt
 
     private let hub: WindowsUserActivityHub
     /// Runs before a volume key: the volume may be lowered while the person speaks.
     private let beforeVolumeKey: @Sendable () async -> Void
 
-    public init(agentTag: UInt = UInt(truncatingIfNeeded: 0x5645_5253_4149_4C4C),
+    public init(agentTag: UInt = defaultAgentTag,
                 beforeVolumeKey: @escaping @Sendable () async -> Void = {}) {
         self.beforeVolumeKey = beforeVolumeKey
         self.agentTag = agentTag

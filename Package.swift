@@ -48,6 +48,7 @@ var targets: [Target] = [
 // One file a line, in alphabetical order.
 let sharedVoice: [String] = [
     "VersaillesMac/AppShell/HeardVoice.swift",
+    "VersaillesMac/AppShell/ShortcutHold.swift",
     "VersaillesMac/Audio/ListeningVolume.swift",
     "VersaillesMac/Audio/SoundOfTheName.swift",
     "VersaillesMac/Speech/PersonalWords.swift",
@@ -63,6 +64,7 @@ let sharedShell: [String] = [
 let shared = sharedVoice + sharedScreen + sharedShell
 // The Mac's tests of those files, which run here too: one copy of each test.
 let sharedTests: [String] = [
+    "VersaillesMacTests/AppShell/HoldToTalkTests.swift",
     "VersaillesMacTests/Audio/SoundOfTheNameTests.swift",
 ]
 // Everything else under Sources or Tests, folder by folder, so that SwiftPM does not warn about each file.

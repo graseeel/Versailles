@@ -48,8 +48,22 @@ public final class WindowsUIHost: @unchecked Sendable {
     /// Invoked on the native UI thread for every shell action.
     public var onAction: (@Sendable (WindowsUIAction) -> Void)?
 
+    /// Called on the thread of the keys. Hand each phase and its time to WindowsHoldToTalk without waiting for the UI.
+    /// With no listener the shortcut simply toggles the bar.
+    public var onShortcut: (@Sendable (ShortcutPhase, UInt64) -> Void)? {
+        get { lock.withLock { shortcutHandler } }
+        set { lock.withLock { shortcutHandler = newValue } }
+    }
+    private var shortcutHandler: (@Sendable (ShortcutPhase, UInt64) -> Void)?
+    private var shortcut: WindowsGlobalShortcut?
+
     /// - Parameter enableShell: with the tray icon. Everything else exists either way.
     public init(enableShell: Bool = false, languages: [String] = Locale.preferredLanguages) {
+        shortcut = WindowsGlobalShortcut { [weak self] _, phase, at in
+            guard let handler = self?.onShortcut else { return false }
+            handler(phase, at)
+            return true
+        }
         let retained = Unmanaged.passRetained(self)
         let portuguese = appText("pt", "en", preferredLanguages: languages) == "pt"
         let started = versailles_win_ui_start(enableShell ? 1 : 0, portuguese ? 1 : 0, Self.actionCallback, retained.toOpaque())
@@ -226,8 +240,9 @@ public final class WindowsUIHost: @unchecked Sendable {
 
     /// The keys that open the bar. False when another program has them: the ones before stay. `name`: what the bar shows.
     func setShortcut(_ shortcut: WindowsShortcut, name: String) -> Bool {
-        guard let handle = lock.withLock({ handle }) else { return false }
-        return versailles_win_ui_set_hotkey(handle, shortcut.modifiers, shortcut.key, name) != 0
+        guard let handle = lock.withLock({ handle }), let listener = self.shortcut else { return false }
+        return versailles_win_ui_set_hotkey(handle, shortcut.modifiers, shortcut.key, name, WindowsGlobalShortcut.callback,
+                                            Unmanaged.passUnretained(listener).toOpaque()) != 0
     }
 }
 

@@ -22,6 +22,7 @@
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <gdiplus.h>
+#include <shobjidl.h>
 
 #include <atomic>
 #include <cmath>
@@ -191,6 +192,15 @@ struct UiEngine {
     std::wstring micText;
     LiveWordsState micWords;
     RECT microphoneScreenRect{}; // with pillRectMutex
+
+    // The `@` list under the bar (AppMentionListView), and the tags in the field.
+    HWND mentionHwnd = nullptr;
+    dobra::Glass mentionGlass;
+    std::vector<std::pair<std::wstring, std::wstring>> mentionRows; // name, path
+    std::vector<std::wstring> mentionTags;                          // each "@Name" tagged, in order
+    std::map<std::wstring, std::unique_ptr<Gdiplus::Bitmap>> mentionIcons;
+    int mentionSelected = 0;
+    bool mentionOpen = false;
 
     // Highlight + pointer state
     HWND highlightHwnd = nullptr;
@@ -2054,8 +2064,295 @@ COLORREF promptColor(COLORREF field) {
     return RGB(part(GetRValue(field)), part(GetGValue(field)), part(GetBValue(field)));
 }
 
+// ---------------------------------------------------------------------------
+// The `@` list under the bar (AppMentionListView): a header and rows of 36 points, as wide as the bar. What it offers
+// and what was tagged are decided in Swift; here it is drawn, and the keys and the pointer are told.
+// ---------------------------------------------------------------------------
+
+std::wstring fieldText(HWND edit) {
+    std::wstring text(static_cast<size_t>(GetWindowTextLengthW(edit)) + 1, L'\0');
+    text.resize(static_cast<size_t>(GetWindowTextW(edit, text.data(), static_cast<int>(text.size()))));
+    return text;
+}
+
+// Only with an `@` in the field, or a list or a tag to take down.
+void tellMentionField(UiEngine* e) {
+    if (!e->invocationEdit || !e->invocationShown) return;
+    const std::wstring text = fieldText(e->invocationEdit);
+    if (text.find(L'@') == std::wstring::npos && !e->mentionOpen && e->mentionTags.empty()) return;
+    DWORD start = 0, end = 0;
+    SendMessageW(e->invocationEdit, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
+    fireAction(e, 25, utf8FromWide(std::to_wstring(end) + L"\t" + text).c_str());
+}
+
+// One per line.
+std::vector<std::wstring> linesOf(const std::wstring& text) {
+    std::vector<std::wstring> lines;
+    for (size_t from = 0; from < text.size();) {
+        const size_t end = min(text.find(L'\n', from), text.size());
+        lines.push_back(text.substr(from, end - from));
+        from = end + 1;
+    }
+    return lines;
+}
+
+void hideMentions(UiEngine* e) {
+    e->mentionOpen = false;
+    e->mentionRows.clear();
+    if (e->mentionHwnd) ShowWindow(e->mentionHwnd, SW_HIDE);
+}
+
+// The icon the shell shows for a program or for an app of the Store.
+std::unique_ptr<Bitmap> appIcon(const std::wstring& path, int size) {
+    std::unique_ptr<Bitmap> icon;
+    const HRESULT started = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    IShellItemImageFactory* factory = nullptr;
+    HBITMAP shown = nullptr;
+    if (SUCCEEDED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&factory)))) {
+        factory->GetImage(SIZE{size, size}, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &shown);
+        factory->Release();
+    }
+    BITMAP bitmap{};
+    if (shown && GetObjectW(shown, sizeof(bitmap), &bitmap) && bitmap.bmWidth > 0 && bitmap.bmHeight > 0) {
+        const int width = bitmap.bmWidth, height = bitmap.bmHeight;
+        BITMAPINFO info{};
+        info.bmiHeader = {sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB, 0, 0, 0, 0, 0};
+        std::vector<uint32_t> pixels(static_cast<size_t>(width) * height);
+        HDC screen = GetDC(nullptr);
+        if (GetDIBits(screen, shown, 0, height, pixels.data(), &info, DIB_RGB_COLORS)) {
+            // An icon with no transparency of its own comes with none at all.
+            bool transparent = false;
+            for (uint32_t pixel : pixels) transparent = transparent || (pixel >> 24) != 0;
+            if (!transparent) for (uint32_t& pixel : pixels) pixel |= 0xff000000u;
+            icon = std::make_unique<Bitmap>(width, height, PixelFormat32bppPARGB);
+            BitmapData data{};
+            const Rect all(0, 0, width, height);
+            if (icon->LockBits(&all, ImageLockModeWrite, PixelFormat32bppPARGB, &data) == Ok) {
+                for (int y = 0; y < height; ++y) {
+                    memcpy(static_cast<BYTE*>(data.Scan0) + static_cast<size_t>(y) * data.Stride, pixels.data() + static_cast<size_t>(y) * width,
+                           static_cast<size_t>(width) * 4);
+                }
+                icon->UnlockBits(&data);
+            }
+        }
+        ReleaseDC(nullptr, screen);
+    }
+    if (shown) DeleteObject(shown);
+    if (SUCCEEDED(started)) CoUninitialize();
+    return icon;
+}
+
+struct MentionLayout { int width, height, header, row, gap, side, margin; };
+
+MentionLayout mentionLayout(UiEngine* e, int width) {
+    const REAL s = dpiForWindow(e->invocationHwnd) / 96.0f;
+    MentionLayout L{width, 0, static_cast<int>(28 * s), static_cast<int>(36 * s), static_cast<int>(2 * s), static_cast<int>(6 * s),
+                    static_cast<int>(30 * s)};
+    L.height = L.header + max(1, static_cast<int>(e->mentionRows.size())) * (L.row + L.gap) + L.side;
+    return L;
+}
+
+// Which row is at a point of the window, shadow included; -1 for none.
+int mentionRowAt(UiEngine* e, LPARAM point) {
+    RECT area{};
+    GetWindowRect(e->mentionHwnd, &area);
+    const REAL s = dpiForWindow(e->invocationHwnd) / 96.0f;
+    const MentionLayout L = mentionLayout(e, area.right - area.left - 2 * static_cast<int>(30 * s));
+    const int x = GET_X_LPARAM(point) - L.margin - L.side, y = GET_Y_LPARAM(point) - L.margin - L.header;
+    if (x < 0 || x >= L.width - 2 * L.side || y < 0) return -1;
+    const int row = y / (L.row + L.gap);
+    return row < static_cast<int>(e->mentionRows.size()) ? row : -1;
+}
+
+void renderMentions(UiEngine* e) {
+    if (!e->mentionHwnd || !e->mentionOpen || !e->invocationShown) return;
+    const REAL s = dpiForWindow(e->invocationHwnd) / 96.0f;
+    RECT bar{};
+    GetWindowRect(e->invocationHwnd, &bar);
+    const MentionLayout L = mentionLayout(e, bar.right - bar.left);
+    LayeredSurface surface;
+    if (!surface.create(L.width + L.margin * 2, L.height + L.margin * 2)) return;
+    const RECT work = activeMonitorWorkArea(e->invocationHwnd);
+    const int x = bar.left;
+    int y = bar.bottom + static_cast<int>(8 * s);
+    if (y + L.height > work.bottom) y = bar.top - static_cast<int>(8 * s) - L.height;
+
+    Graphics g(surface.memDC);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.SetTextRenderingHint(TextRenderingHintAntiAlias);
+    g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+    const RectF card(static_cast<REAL>(L.margin), static_cast<REAL>(L.margin), static_cast<REAL>(L.width), static_cast<REAL>(L.height));
+    e->mentionGlass.draw(g, x - L.margin, y - L.margin, surface.width, surface.height, card, 20 * s, s);
+
+    const bool contrast = liquid::highContrast();
+    const dobra::Inks inks = dobra::inks();
+    const COLORREF prompt = contrast ? GetSysColor(COLOR_WINDOWTEXT) : promptColor(e->invocationField);
+    const SolidBrush text(dobra::rgb(inks.text)), accent(dobra::rgb(inks.accent)), quiet(colorFromRgb(prompt));
+    const FontFamily strong(pickFamily(L"Segoe UI Variable Text Semibold", L"Segoe UI Semibold")),
+        plain(pickFamily(L"Segoe UI Variable Text", L"Segoe UI"));
+    const Font headerFont(&strong, 11 * s, FontStyleRegular, UnitPixel), nameFont(&plain, 14 * s, FontStyleRegular, UnitPixel),
+        markedFont(&strong, 14 * s, FontStyleRegular, UnitPixel);
+    StringFormat line;
+    line.SetFormatFlags(StringFormatFlagsNoWrap);
+    line.SetTrimming(StringTrimmingEllipsisCharacter);
+    line.SetLineAlignment(StringAlignmentCenter);
+
+    g.DrawString(L"@", -1, &headerFont, RectF(card.X + 16 * s, card.Y + 6 * s, 16 * s, 20 * s), &line, &accent);
+    g.DrawString(say(L"Aplicativos", L"Applications"), -1, &headerFont,
+                 RectF(card.X + 31 * s, card.Y + 6 * s, card.Width - 40 * s, 20 * s), &line, &quiet);
+    std::wstring named = say(L"Aplicativos sugeridos", L"Suggested applications");
+    if (e->mentionRows.empty()) {
+        const std::wstring none = say(L"Nenhum aplicativo encontrado", L"No apps found");
+        const RectF row(card.X + L.side, card.Y + L.header, card.Width - 2 * L.side, static_cast<REAL>(L.row));
+        Pen glass(colorFromRgb(prompt), 1.6f * s);
+        glass.SetStartCap(LineCapRound);
+        glass.SetEndCap(LineCapRound);
+        g.DrawEllipse(&glass, row.X + 11 * s, row.Y + 11 * s, 10 * s, 10 * s);
+        g.DrawLine(&glass, row.X + 20 * s, row.Y + 20 * s, row.X + 24 * s, row.Y + 24 * s);
+        g.DrawString(none.c_str(), -1, &nameFont, RectF(row.X + 32 * s, row.Y, row.Width - 40 * s, row.Height), &line, &quiet);
+        named += L": " + none;
+    }
+    for (size_t i = 0; i < e->mentionRows.size(); ++i) {
+        const auto& [name, path] = e->mentionRows[i];
+        const bool marked = static_cast<int>(i) == e->mentionSelected;
+        const RectF row(card.X + L.side, card.Y + L.header + static_cast<REAL>(i) * (L.row + L.gap), card.Width - 2 * L.side,
+                        static_cast<REAL>(L.row));
+        if (marked) {
+            GraphicsPath shape;
+            roundRectPath(shape, row, 11 * s);
+            const SolidBrush fill(contrast ? colorFromRgb(GetSysColor(COLOR_HIGHLIGHT))
+                                  : inks.light ? dobra::rgb(0x1355b8, 0.13) : dobra::rgb(dobra::kAction, 0.19));
+            g.FillPath(&fill, &shape);
+            if (!contrast) {
+                const Pen edge(inks.light ? dobra::rgb(0x1355b8, 0.28) : dobra::rgb(dobra::kAction, 0.38), s);
+                g.DrawPath(&edge, &shape);
+            }
+        }
+        const SolidBrush ink(contrast && marked ? colorFromRgb(GetSysColor(COLOR_HIGHLIGHTTEXT)) : dobra::rgb(inks.text));
+        auto& icon = e->mentionIcons[path];
+        if (!icon) icon = appIcon(path, static_cast<int>(22 * s));
+        if (icon) g.DrawImage(icon.get(), RectF(row.X + 10 * s, row.Y + 7 * s, 22 * s, 22 * s));
+        g.DrawString(name.c_str(), -1, marked ? &markedFont : &nameFont, RectF(row.X + 42 * s, row.Y, row.Width - 72 * s, row.Height), &line, &ink);
+        if (marked) {
+            g.DrawString(L"\u21b5", -1, &headerFont, RectF(row.GetRight() - 26 * s, row.Y, 20 * s, row.Height), &line,
+                         contrast ? &ink : &quiet);
+        }
+        named += (i == 0 ? L": " : L", ") + name;
+    }
+    SetWindowTextW(e->mentionHwnd, named.c_str());
+    presentLayered(e->mentionHwnd, surface, x - L.margin, y - L.margin);
+    SetWindowPos(e->mentionHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
+LRESULT CALLBACK mentionProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    UiEngine* e = g_engine;
+    switch (msg) {
+    case WM_MOUSEACTIVATE:
+        return MA_NOACTIVATE;
+    case WM_SETCURSOR:
+        SetCursor(LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_HAND)));
+        return TRUE;
+    case WM_MOUSEMOVE: {
+        const int row = e && e->mentionOpen ? mentionRowAt(e, lParam) : -1;
+        if (row >= 0 && row != e->mentionSelected) fireAction(e, 26, ("mark\t" + std::to_string(row)).c_str());
+        return 0;
+    }
+    case WM_LBUTTONDOWN: {
+        const int row = e && e->mentionOpen ? mentionRowAt(e, lParam) : -1;
+        if (row >= 0) fireAction(e, 26, ("take\t" + std::to_string(row)).c_str());
+        return 0;
+    }
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+// A tag is one thing, as the pill of the Mac's field: erased whole.
+bool eraseTag(UiEngine* e, HWND edit, bool backwards) {
+    DWORD start = 0, end = 0;
+    SendMessageW(edit, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
+    if (start != end) return false;
+    const std::wstring text = fieldText(edit);
+    for (const std::wstring& tag : e->mentionTags) {
+        if (backwards ? (end >= tag.size() && text.compare(end - tag.size(), tag.size(), tag) == 0)
+                      : (end + tag.size() <= text.size() && text.compare(end, tag.size(), tag) == 0)) {
+            const DWORD from = backwards ? end - static_cast<DWORD>(tag.size()) : end;
+            SendMessageW(edit, EM_SETSEL, from, from + tag.size());
+            SendMessageW(edit, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L""));
+            return true;
+        }
+    }
+    return false;
+}
+
+// The tags marked in the field, over its own text: the pill of the Mac's field, in plain text.
+void paintTags(UiEngine* e, HWND edit) {
+    const std::wstring text = fieldText(edit);
+    HDC hdc = GetDC(edit);
+    const HGDIOBJ oldFont = SelectObject(hdc, reinterpret_cast<HFONT>(SendMessageW(edit, WM_GETFONT, 0, 0)));
+    {
+        Graphics g(hdc);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        const REAL s = dpiForWindow(edit) / 96.0f;
+        const bool light = dobra::inks().light;
+        const SolidBrush fill(light ? dobra::rgb(0x1355b8, 0.16) : dobra::rgb(dobra::kAction, 0.24));
+        const Pen edge(light ? dobra::rgb(0x1355b8, 0.45) : dobra::rgb(dobra::kAction, 0.55), s);
+        size_t from = 0;
+        for (const std::wstring& tag : e->mentionTags) {
+            const size_t at = text.find(tag, from);
+            if (at == std::wstring::npos) continue;
+            from = at + tag.size();
+            std::map<int, RECT> lines;
+            for (size_t i = at; i < from; ++i) {
+                const LRESULT point = SendMessageW(edit, EM_POSFROMCHAR, i, 0);
+                SIZE size{};
+                if (point == -1 || !GetTextExtentPoint32W(hdc, &text[i], 1, &size)) continue;
+                const int x = static_cast<short>(LOWORD(point)), y = static_cast<short>(HIWORD(point));
+                const RECT box{x, y, x + size.cx, y + size.cy};
+                auto [found, fresh] = lines.try_emplace(y, box);
+                if (!fresh) UnionRect(&found->second, &found->second, &box);
+            }
+            for (const auto& [y, box] : lines) {
+                GraphicsPath shape;
+                roundRectPath(shape, RectF(static_cast<REAL>(box.left) - s, static_cast<REAL>(box.top),
+                                           static_cast<REAL>(box.right - box.left) + 2 * s, static_cast<REAL>(box.bottom - box.top) - s), 5 * s);
+                g.FillPath(&fill, &shape);
+                g.DrawPath(&edge, &shape);
+            }
+        }
+    }
+    SelectObject(hdc, oldFont);
+    ReleaseDC(edit, hdc);
+}
+
 LRESULT CALLBACK invocationEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR refData) {
     UiEngine* e = reinterpret_cast<UiEngine*>(refData);
+    // With the `@` list open the keys are its own, as on the Mac.
+    if (msg == WM_KEYDOWN && e && e->mentionOpen) {
+        const bool none = e->mentionRows.empty();
+        const char* key = wParam == VK_UP ? "up" : wParam == VK_DOWN ? "down" : wParam == VK_ESCAPE ? "dismiss"
+            : wParam == VK_RETURN ? (none ? "dismiss" : "take") : wParam == VK_TAB ? (none ? "" : "take") : nullptr;
+        if (key) {
+            if (*key) fireAction(e, 26, key);
+            return 0;
+        }
+    }
+    if (msg == WM_CHAR && wParam == VK_TAB && e && e->mentionOpen) return 0;
+    if (e && !e->mentionTags.empty()) {
+        if (msg == WM_CHAR && wParam == VK_BACK && eraseTag(e, hwnd, true)) return 0;
+        if (msg == WM_KEYDOWN && wParam == VK_DELETE && eraseTag(e, hwnd, false)) return 0;
+        if (msg == WM_PAINT && GetWindowTextLengthW(hwnd) > 0) {
+            const LRESULT result = DefSubclassProc(hwnd, msg, wParam, lParam);
+            paintTags(e, hwnd);
+            return result;
+        }
+    }
+    // The caret moved by itself: another `@`, or none, may be before it now.
+    if (e && (msg == WM_LBUTTONUP || (msg == WM_KEYUP && (wParam == VK_LEFT || wParam == VK_RIGHT || wParam == VK_HOME || wParam == VK_END
+                                                          || (!e->mentionOpen && (wParam == VK_UP || wParam == VK_DOWN)))))) {
+        const LRESULT result = DefSubclassProc(hwnd, msg, wParam, lParam);
+        tellMentionField(e);
+        return result;
+    }
     if (msg == WM_KEYDOWN && e) {
         if (wParam == VK_RETURN) {
             if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) {
@@ -2166,6 +2463,7 @@ void positionInvocationBar(HWND hwnd) {
         place(GetDlgItem(hwnd, ID_INV_VOICE), L.btnVoice);
         place(GetDlgItem(hwnd, ID_INV_CLOSE), L.btnClose);
         place(GetDlgItem(hwnd, ID_INV_SEND), L.btnSend);
+        renderMentions(e); // under the bar, wherever it now is
     }
 }
 
@@ -2213,6 +2511,9 @@ void showInvocationBar(UiEngine* e, int focusVoice) {
 }
 
 void hideInvocationBar(UiEngine* e) {
+    hideMentions(e);
+    e->mentionTags.clear();
+    e->mentionIcons.clear();
     if (e->invocationHwnd) {
         giveFocusBack(e);
         ShowWindow(e->invocationHwnd, SW_HIDE);
@@ -2400,6 +2701,8 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             if (what == EN_CHANGE) {
                 if (GetWindowTextLengthW(eng->invocationEdit) > 0) stopInvocationListening(eng);
                 syncInvocationLayout(eng);
+                tellMentionField(eng);
+                if (!eng->mentionTags.empty()) InvalidateRect(eng->invocationEdit, nullptr, TRUE);
             }
             if (what == EN_CHANGE || what == EN_SETFOCUS || what == EN_KILLFOCUS) {
                 tellField(eng, what == EN_SETFOCUS || (what == EN_CHANGE && GetFocus() == eng->invocationEdit), what == EN_CHANGE);
@@ -2768,6 +3071,10 @@ void registerOverlayClasses() {
     wc.lpfnWndProc = overlayProc;
     wc.lpszClassName = L"VersaillesOverlayFx";
     RegisterClassExW(&wc);
+
+    wc.lpfnWndProc = mentionProc;
+    wc.lpszClassName = L"VersaillesMentions";
+    RegisterClassExW(&wc);
 }
 
 // ---------------------------------------------------------------------------
@@ -2798,6 +3105,12 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
     if (e->pillHwnd) {
         excludeFromCapture(e->pillHwnd);
         ShowWindow(e->pillHwnd, SW_HIDE);
+    }
+
+    e->mentionHwnd = createOverlayWindow(L"VersaillesMentions", mentionProc, 8, 8);
+    if (e->mentionHwnd) {
+        excludeFromCapture(e->mentionHwnd);
+        ShowWindow(e->mentionHwnd, SW_HIDE);
     }
 
     e->microphoneHwnd = createOverlayWindow(L"VersaillesMicrophone", microphoneProc, 8, 8);
@@ -2859,6 +3172,8 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
     }
     if (e->invocationHwnd) DestroyWindow(e->invocationHwnd);
     if (e->invocationGlass) DestroyWindow(e->invocationGlass);
+    if (e->mentionHwnd) DestroyWindow(e->mentionHwnd);
+    e->mentionIcons.clear(); // before GDI+ ends
     if (e->invocationFont) { DeleteObject(e->invocationFont); e->invocationFont = nullptr; }
     if (e->hostHwnd) {
         DestroyWindow(e->hostHwnd);
@@ -3271,6 +3586,40 @@ void versailles_win_ui_invocation_set_status(void* handle, const char* status_ut
             if (e->invocationShown) syncInvocationLayout(e);
             InvalidateRect(e->invocationHwnd, nullptr, FALSE);
         }
+    });
+}
+
+void versailles_win_ui_mention_list(void* handle, const char* tags_utf8, const char* rows_utf8, int selected, int open) {
+    UiEngine* e = static_cast<UiEngine*>(handle);
+    if (!e) return;
+    postCommand(e, [e, tags = std::string(tags_utf8 ? tags_utf8 : ""), rows = std::string(rows_utf8 ? rows_utf8 : ""), selected, open] {
+        e->mentionTags = linesOf(wideFromUtf8(tags));
+        if (e->invocationEdit) InvalidateRect(e->invocationEdit, nullptr, TRUE);
+        if (!open || !e->invocationShown) {
+            hideMentions(e);
+            return;
+        }
+        e->mentionRows.clear();
+        for (const std::wstring& row : linesOf(wideFromUtf8(rows))) {
+            const size_t tab = row.find(L'\t');
+            e->mentionRows.emplace_back(row.substr(0, tab), tab == std::wstring::npos ? L"" : row.substr(tab + 1));
+        }
+        e->mentionSelected = selected;
+        e->mentionOpen = true;
+        renderMentions(e);
+    });
+}
+
+void versailles_win_ui_mention_take(void* handle, const char* text_utf8, int caret, const char* tags_utf8) {
+    UiEngine* e = static_cast<UiEngine*>(handle);
+    if (!e) return;
+    postCommand(e, [e, text = std::string(text_utf8 ? text_utf8 : ""), caret, tags = std::string(tags_utf8 ? tags_utf8 : "")] {
+        if (!e->invocationEdit || !e->invocationShown) return;
+        e->mentionTags = linesOf(wideFromUtf8(tags));
+        SetWindowTextW(e->invocationEdit, wideFromUtf8(text).c_str());
+        SendMessageW(e->invocationEdit, EM_SETSEL, caret, caret);
+        SendMessageW(e->invocationEdit, EM_SCROLLCARET, 0, 0);
+        InvalidateRect(e->invocationEdit, nullptr, TRUE);
     });
 }
 

@@ -228,6 +228,8 @@ int versailles_win_set_output_volume(const char* device_id_utf8, float level);
 //  22 = the Windows clock, zone or regional format changed
 //  23 = the open microphone was closed by its pill: the window ends, nothing is stopped
 //  24 = the field of the invocation bar (payload = "blank", "touched", "left", "written" or "gone"; never what is in it)
+//  25 = what is in the field of the bar, for the `@` list (payload = "caret<TAB>text")
+//  26 = a key or the pointer on the `@` list (payload = "up", "down", "dismiss", "take", "mark<TAB>row" or "take<TAB>row")
 typedef void (*versailles_win_ui_action_callback)(
     int action_id,
     const char* payload_utf8,
@@ -281,6 +283,10 @@ void versailles_win_ui_hide_invocation(void* handle);
 void versailles_win_ui_invocation_set_status(void* handle, const char* status_utf8);
 // Optional hint under the typing field ("Segure <atalho> para falar"). NULL or empty removes it.
 void versailles_win_ui_invocation_set_talk_hint(void* handle, const char* hint_utf8);
+// The `@` list under the bar. `tags`: each "@Name" tagged in the field, one per line. `rows`: "name<TAB>path" per line.
+void versailles_win_ui_mention_list(void* handle, const char* tags_utf8, const char* rows_utf8, int selected, int open);
+// The field after an app was tagged.
+void versailles_win_ui_mention_take(void* handle, const char* text_utf8, int caret, const char* tags_utf8);
 // The theme of the bar, the pill and the answer: 0 = as Windows, 1 = dark, 2 = light.
 void versailles_win_ui_set_theme(void* handle, int theme);
 // -1 = follow Windows (SPI_GETHIGHCONTRAST), 0 = off, 1 = on.

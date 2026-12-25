@@ -77,6 +77,8 @@ extension WindowsSessionAssembly {
         var hearing: Task<Void, Never>?
         /// The recognizer is on this computer, and knows the person's language: it may hear what nobody asked to be heard.
         var hearsHere = false
+        /// The microphone left open after a request, while there is a session.
+        var conversation: OpenConversation?
 
         /// The person may call before the first session is ready, which tells it for sure.
         init(models: WindowsVoiceModels, configurationStore: ConfigurationStore) {
@@ -298,6 +300,7 @@ extension WindowsSessionAssembly {
         before?.cancel()
         noteSession(.stateChanged(.idle))
         let conversation = called.map { openConversation(over: $0, coordinator) }
+        stateLock.withLock { voiceState.conversation = conversation }
         let following = Task { [weak self] in
             for await event in events {
                 self?.noteSession(event)
@@ -340,10 +343,7 @@ extension WindowsSessionAssembly {
                 guard let self, await coordinator.state == .idle, uiOverlay?.hasAnAnswer != true else { return }
                 await overlay.show(state: .interrupted, detail: Self.howToSpeakAgain())
             }),
-            window: {
-                let settings = WakeSettings.load()
-                return settings.followUpEnabled ? settings.listeningDuration : nil
-            },
+            window: { OpenConversation.window(of: .load()) },
             volume: { [volume = voice.volume] in $0 ? volume.listeningBegan() : volume.listeningEnded() })
     }
 
@@ -361,6 +361,9 @@ extension WindowsSessionAssembly {
         recentRequest.forget()
         await leaveConversation()
     }
+
+    /// "Continuar ouvindo depois do pedido", or the name, was turned on or off.
+    func followUpChanged() async { await stateLock.withLock { voiceState.conversation }?.windowChanged() }
 
     /// The microphone does not stay open, or could not: what the pill says then.
     static func howToSpeakAgain(preferredLanguages: [String] = Locale.preferredLanguages) -> String {

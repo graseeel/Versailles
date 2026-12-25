@@ -40,6 +40,10 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     private var conversing = false
     private var asking = false
     private var gaveSoundHint = false
+    /// The microphone there is opened by itself, to go on with the conversation.
+    private var wentOn = false
+    /// How many conversations ended: words said in one of them are no request in the next.
+    private var ended = 0
 
     init(_ base: any WindowsRequestVoice, soundPlaying: @escaping @Sendable () async -> Bool = { false },
          isRequest: @escaping @Sendable (_ words: String, _ soundPlaying: Bool) async -> Bool = { _, _ in true },
@@ -64,7 +68,7 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     func goOn() { lock.withLock { opening = .anybody } }
     func endConversation() {
         lock.withLock {
-            conversing = false
+            (conversing, ended) = (false, ended + 1)
             if opening == .anybody { opening = .answer }
         }
     }
@@ -73,6 +77,8 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
 
     var isConversing: Bool { lock.withLock { conversing } }
     var isOpen: Bool { lock.withLock { open } }
+    /// Open with nobody having asked for it: a request started by the person is not this one.
+    var isWaiting: Bool { lock.withLock { open && wentOn } }
     /// What is heard now, or was when the microphone failed, nobody asked to be heard.
     var hearsAnybody: Bool { lock.withLock { next == .anybody } }
     /// Somebody is in the middle of a sentence.
@@ -112,9 +118,9 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
 
     private func judged(_ heard: Transcript) async -> Transcript? {
         var transcript = heard
-        let (saidFor, answers) = lock.withLock {
+        let (saidFor, answers, conversation) = lock.withLock {
             defer { if heard.isFinal { next = .anybody } }
-            return (next, asking)
+            return (next, asking, ended)
         }
         if saidFor == .request { transcript.origin = .shortcut }
         if heard.isFinal,
@@ -130,7 +136,10 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
         if answers, ConfirmationMatcher.isAnswer(heard.text) { return transcript }
         let playsNow = await soundPlaying()
         let playing = lock.withLock { heardSound } || playsNow
-        guard await isRequest(heard.text, playing) else {
+        let isForIt = await isRequest(heard.text, playing)
+        // The conversation ended meanwhile: what was said in it is let go.
+        guard lock.withLock({ ended == conversation }) else { return nil }
+        guard isForIt else {
             WindowsTrace.log("conversation: not a request, ignored chars=\(heard.text.count) sound=\(playing)")
             if playing { showHint(for: heard.text) }
             return nil
@@ -166,6 +175,7 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
         let (manual, isAsked) = lock.withLock {
             defer { held = false }
             next = opening
+            wentOn = opening == .anybody
             // Opened by nobody else: the session itself, for the answer to what it just asked.
             opening = .answer
             open = true

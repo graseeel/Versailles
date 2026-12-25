@@ -39,6 +39,16 @@ public actor WindowsSettings {
         var sessionPartsChanged: @Sendable () -> Task<Void, Never> = { Task {} }
         /// The person's yes to the notice about their Claude plan.
         var acceptsClaudeRisk: @Sendable () async -> Bool = { false }
+        /// Where the Claude subscription stands: accepted, installed, signed in, ready.
+        var claudeState: @Sendable () async -> ClaudeCodeSubscriptionModel.State = { await ClaudeCodeSubscriptionModel().state() }
+        /// Shows the risk notice again, without accepting or withdrawing anything.
+        var showClaudeNotice: @Sendable () async -> Void = {}
+        /// Withdraws the acceptance: the provider stops at once.
+        var revokeClaudeRisk: @Sendable () async -> Void = { await ClaudeCodeSubscriptionModel().revokeRisk() }
+        /// One short real request through the person's Claude Code; counts toward the plan's usage limit.
+        var testClaude: @Sendable (String) async -> ClaudeCodeSubscriptionModel.TestResult = { model in
+            await ClaudeCodeSubscriptionModel().testConnection(model: model)
+        }
         var setSilent: @Sendable (Bool) async -> Void = { _ in }
         /// Called after "Keep voice always ready" changes so a loaded engine arms or cancels its idle unload.
         var voiceResidencyChanged: @Sendable () -> Void = {}
@@ -163,6 +173,7 @@ public actor WindowsSettings {
             version: Self.installedVersion(),
             sessionPartsChanged: { assembly.sessionPartsChanged() },
             acceptsClaudeRisk: { Self.askAboutClaudeRisk() },
+            showClaudeNotice: { Self.showClaudeNotice() },
             setSilent: { await assembly.setSilentMode($0) },
             voiceResidencyChanged: { assembly.voiceResidencyChanged() },
             setShortcut: { host.setShortcut($0, name: $1) },
@@ -192,6 +203,13 @@ public actor WindowsSettings {
         guard answer == IDYES else { return false }
         consent.accept()
         return true
+    }
+
+    /// The notice again, read-only: looking at it accepts and withdraws nothing.
+    private static func showClaudeNotice() {
+        let text = ClaudeCodeRiskNotice.body()
+        _ = MessageBoxW(nil, wideString(text), wideString(ClaudeCodeRiskNotice.title()),
+                        UINT(MB_OK) | UINT(MB_ICONWARNING) | UINT(MB_SETFOREGROUND) | UINT(MB_TOPMOST))
     }
 
     /// What `scripts/package-windows.ps1` wrote beside the program.

@@ -77,6 +77,8 @@ struct ProviderPageState {
     var localOnly = false
     var localOnlyUnreadable = false
     var onboardingCompleted = false
+    /// Where the Claude subscription stands, checked when its editor opens and after its own actions.
+    var claudeState: ClaudeCodeSubscriptionModel.State?
     var mode: Mode = .list
     /// In-flight network work (connection test or model listing), cancelled on navigation or edits.
     var activeTask: Task<Void, Never>?
@@ -100,9 +102,15 @@ extension WindowsSettings {
         case "provider.edit.otherUse":
             await turnOnOtherUse()
         case "provider.edit.enabled":
-            editCurrent { $0.entry.enabled = value == "1" }
+            await setEditEnabled(value == "1")
+        case "provider.edit.claudeModel":
+            editCurrent { $0.entry.model = value }
         case "provider.edit.model":
             editCurrent { $0.entry.model = value }
+        case "provider.edit.testClaude":
+            await testClaudeConnection()
+        case "provider.edit.claudeNotice":
+            await outside.showClaudeNotice()
         case "provider.edit.key":
             editCurrent { $0.key = value.trimmingCharacters(in: .whitespacesAndNewlines) }
         case "provider.edit.plan":
@@ -133,6 +141,10 @@ extension WindowsSettings {
             editNew { $0.address = value }
         case "provider.new.model":
             editNew { $0.model = value }
+        case "provider.new.claudeModel":
+            editNew { $0.model = value }
+        case "provider.new.claudeNotice":
+            await outside.showClaudeNotice()
         case "provider.new.key":
             let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
             editNew {
@@ -238,6 +250,9 @@ extension WindowsSettings {
         await inspectProviders()
         refreshConnectionStatuses()
         readLocalOnly()
+        if provider.claudeState == nil, provider.configuration.providers.contains(where: { $0.type == .claudeCodeSubscription }) {
+            provider.claudeState = await outside.claudeState()
+        }
         if case var .edit(state) = provider.mode,
            let fresh = provider.configuration.providers.first(where: { $0.id == state.original.id && $0.effectiveKind == state.original.effectiveKind }) {
             let unchanged = !state.hasUnsavedChanges
@@ -399,6 +414,7 @@ extension WindowsSettings {
         provider.notice = nil
         let saved = await hasSavedKey(for: entry)
         provider.mode = .edit(.init(original: entry, entry: entry, hasSavedKey: saved))
+        if entry.type == .claudeCodeSubscription { provider.claudeState = await outside.claudeState() }
         next = entry.secretRef != nil && entry.type != .chatGPTSubscription && entry.type != .claudeCodeSubscription
             ? "provider.edit.key" : "provider.edit.model"
     }
@@ -432,6 +448,10 @@ extension WindowsSettings {
             provider.notice = .init(tone: .bad, message: error)
         } else {
             provider.notice = nil
+            if !enabled, proposed.providers[index].type == .claudeCodeSubscription {
+                await outside.revokeClaudeRisk()
+                provider.claudeState = .riskNotAccepted
+            }
         }
     }
 
@@ -466,6 +486,7 @@ extension WindowsSettings {
             address: preset?.baseURL?.absoluteString ?? "",
             model: preset?.model ?? ""
         ))
+        if kind == .claudeCode { provider.claudeState = await outside.claudeState() }
     }
 
     private func enableGeminiForWriting() async {
@@ -525,6 +546,36 @@ extension WindowsSettings {
 
     // MARK: - Editing an existing provider
 
+    /// Turning the Claude subscription on asks about the risk right away, like the Mac editor.
+    private func setEditEnabled(_ enabled: Bool) async {
+        guard case let .edit(state) = provider.mode else { return }
+        if enabled, state.entry.type == .claudeCodeSubscription, !(await outside.acceptsClaudeRisk()) {
+            editCurrent {
+                $0.feedback = .init(tone: .bad, message: text("Sem aceitar o risco, o provedor continua desligado.", "Without accepting the risk, the provider stays off."))
+            }
+            return
+        }
+        editCurrent { $0.entry.enabled = enabled }
+        if enabled, state.entry.type == .claudeCodeSubscription {
+            provider.claudeState = await outside.claudeState()
+        }
+    }
+
+    private func testClaudeConnection() async {
+        guard case var .edit(state) = provider.mode, !state.testing,
+              state.entry.type == .claudeCodeSubscription else { return }
+        state.testing = true
+        state.feedback = .init(tone: .plain, message: text("Testando…", "Testing…"))
+        provider.mode = .edit(state)
+        let result = await outside.testClaude(state.entry.model)
+        provider.claudeState = result.isSuccess ? .ready : await outside.claudeState()
+        if case var .edit(current) = provider.mode, current.original.id == state.entry.id {
+            current.testing = false
+            current.feedback = .init(tone: result.isSuccess ? .ok : .bad, message: result.message)
+            provider.mode = .edit(current)
+        }
+    }
+
     private func editCurrent(_ change: (inout ProviderPageState.EditState) -> Void) {
         guard case var .edit(state) = provider.mode else { return }
         cancelProviderTask()
@@ -581,6 +632,10 @@ extension WindowsSettings {
             state.original = savedEntry
             state.entry = savedEntry
             state.hasSavedKey = await hasSavedKey(for: savedEntry)
+            if savedEntry.type == .claudeCodeSubscription, !savedEntry.enabled {
+                await outside.revokeClaudeRisk()
+                provider.claudeState = .riskNotAccepted
+            }
             state.modelCatalog = nil
             state.modelListError = nil
         }
@@ -1063,6 +1118,20 @@ extension WindowsSettings {
         return lines
     }
 
+    /// Where the Claude subscription stands, and the notice again. `active` as on the Mac: turned on and risk accepted.
+    private func claudeStateLines(active: Bool, noticeID: String) -> [SettingsLine] {
+        var lines: [SettingsLine] = []
+        if let message = provider.claudeState.flatMap({ ClaudeCodeSubscriptionModel.message(for: $0, preferredLanguages: languages) }) {
+            lines.append(.status(.bad, message))
+        } else if provider.claudeState == .ready {
+            lines.append(.status(.ok, ClaudeCodeLabels.status(.ready, preferredLanguages: languages)))
+        } else {
+            lines.append(.status(.plain, ClaudeCodeLabels.status(nil, preferredLanguages: languages)))
+        }
+        lines.append(.button(noticeID, active ? text("Ver aviso de novo", "View notice again") : text("Ver aviso", "View notice"), .link))
+        return lines
+    }
+
     private var localOnlyLines: [SettingsLine] {
         var lines: [SettingsLine] = [
             .row(text("Usar só o modo local, sem internet", "Use only local mode, no internet")),
@@ -1106,7 +1175,8 @@ extension WindowsSettings {
         let entry = item.provider
         let name = uniqueDisplayName(of: entry)
         let role = item.isPrimary ? text("Principal", "Primary") : text("Reserva \(item.indexInGroup)", "Backup \(item.indexInGroup)")
-        let detail = "\(role) · \(entry.model)"
+        let modelName = entry.type == .claudeCodeSubscription ? ClaudeCodeLabels.model(entry.model) : entry.model
+        let detail = "\(role) · \(modelName)"
         var row: [SettingsLine] = [
             .row(name, detail),
             badge(for: entry),
@@ -1138,6 +1208,10 @@ extension WindowsSettings {
             lines.append(badge(for: entry))
         }
         lines.append(.toggle("provider.edit.enabled", entry.enabled))
+
+        if entry.type == .claudeCodeSubscription {
+            lines += claudeStateLines(active: entry.enabled && provider.claudeState != .riskNotAccepted, noticeID: "provider.edit.claudeNotice")
+        }
 
         if entry.enabled, let issue = provider.issues.first(where: { $0.providerID == entry.id }), let problem = issue.secretAccessProblem {
             lines += [.row(""), .status(.bad, problem.message(preferredLanguages: languages, on: .windows))]
@@ -1202,10 +1276,18 @@ extension WindowsSettings {
             ]
         }
 
-        lines += [
-            .row(text("Modelo", "Model"), state.loadingModels ? text("Carregando modelos…", "Loading models…") : ""),
-            .text("provider.edit.model", value: entry.model, width: 260, hint: text("Nome do modelo", "Model name")),
-        ]
+        if entry.type == .claudeCodeSubscription {
+            lines += [
+                .row(text("Modelo", "Model"), ""),
+                .list("provider.edit.claudeModel", value: entry.model, width: 200,
+                      ClaudeCodeSubscriptionModel.suggestedModels.map { .init(value: $0, title: ClaudeCodeLabels.model($0)) }),
+            ]
+        } else {
+            lines += [
+                .row(text("Modelo", "Model"), state.loadingModels ? text("Carregando modelos…", "Loading models…") : ""),
+                .text("provider.edit.model", value: entry.model, width: 260, hint: text("Nome do modelo", "Model name")),
+            ]
+        }
         if canList {
             lines.append(.button("provider.edit.models",
                                  state.loadingModels ? text("Carregando…", "Loading…") : text("Listar modelos", "List Models"),
@@ -1232,11 +1314,20 @@ extension WindowsSettings {
         if let feedback = state.feedback {
             lines.append(.status(feedback.tone, feedback.message))
         }
-        lines.append(.button(
-            "provider.edit.test",
-            entry.needsPaidTest ? text("Testar localmente", "Test Locally") : text("Testar conexão", "Test connection"),
-            enabled: entry.enabled && !state.testing
-        ))
+        if entry.type == .claudeCodeSubscription {
+            lines.append(.button(
+                "provider.edit.testClaude",
+                text("Testar conexão", "Test connection"),
+                enabled: entry.enabled && !state.testing && provider.claudeState != nil
+            ))
+            lines.append(.note(text("O teste usa o limite do seu plano.", "The test counts toward your plan's usage limit.")))
+        } else {
+            lines.append(.button(
+                "provider.edit.test",
+                entry.needsPaidTest ? text("Testar localmente", "Test Locally") : text("Testar conexão", "Test connection"),
+                enabled: entry.enabled && !state.testing
+            ))
+        }
         lines.append(.button("provider.edit.save", text("Salvar", "Save"), .main, enabled: !state.testing))
 
         if entry.needsPaidTest {
@@ -1391,11 +1482,18 @@ extension WindowsSettings {
             }
         }
 
-        lines += [
-            .row(text("Modelo", "Model"), state.loadingModels ? text("Carregando modelos…", "Loading models…") : ""),
-            .text("provider.new.model", value: state.model, width: 260, hint: text("Nome do modelo", "Model name")),
-        ]
-        if state.kind != .claudeCode {
+        if state.kind == .claudeCode {
+            lines += claudeStateLines(active: false, noticeID: "provider.new.claudeNotice")
+            lines += [
+                .row(text("Modelo", "Model"), ""),
+                .list("provider.new.claudeModel", value: state.model, width: 200,
+                      ClaudeCodeSubscriptionModel.suggestedModels.map { .init(value: $0, title: ClaudeCodeLabels.model($0)) }),
+            ]
+        } else {
+            lines += [
+                .row(text("Modelo", "Model"), state.loadingModels ? text("Carregando modelos…", "Loading models…") : ""),
+                .text("provider.new.model", value: state.model, width: 260, hint: text("Nome do modelo", "Model name")),
+            ]
             lines.append(.button("provider.new.models",
                                  state.loadingModels ? text("Carregando…", "Loading…") : text("Listar modelos", "List Models"),
                                  enabled: !state.loadingModels))
@@ -1442,6 +1540,12 @@ extension WindowsSettings {
     private func badge(for entry: ConfiguredProvider) -> SettingsLine {
         guard entry.enabled else {
             return .status(.plain, text("Desativado", "Disabled"))
+        }
+        if entry.type == .claudeCodeSubscription {
+            if let state = provider.claudeState {
+                return .status(state == .ready ? .ok : .plain, ClaudeCodeLabels.status(state, preferredLanguages: languages))
+            }
+            return .status(.plain, ClaudeCodeLabels.status(nil, preferredLanguages: languages))
         }
         if let issue = provider.issues.first(where: { $0.providerID == entry.id }) {
             if let problem = issue.secretAccessProblem {

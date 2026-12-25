@@ -837,6 +837,75 @@ extension SettingsLine {
         #expect(saved.model == "claude-haiku-5-5")
     }
 
+    @Test func claudeEditorShowsStateModelsAndTestAndTurningOffWithdrawsTheAcceptance() async throws {
+        let asked = Asked()
+        let bench = try Bench(saved: [.claudeCodeSubscription()]) {
+            $0.claudeState = { .notSignedIn }
+            $0.acceptsClaudeRisk = { true }
+            $0.showClaudeNotice = { asked.note("notice") }
+            $0.revokeClaudeRisk = { asked.note("revoke") }
+            $0.testClaude = { model in
+                asked.note("test \(model)")
+                return ClaudeCodeSubscriptionModel.TestResult(isSuccess: true, message: "Conexão funcionando. O Claude respondeu.")
+            }
+        }
+        defer { bench.end() }
+        await bench.settings.show(welcome: false)
+
+        let entry = try #require(try bench.store.load().providers.first { $0.type == .claudeCodeSubscription })
+        await bench.take("provider.edit:\(entry.id.rawValue)\t")
+        var lines = await Self.providerLines(bench)
+        let notSignedIn = try #require(ClaudeCodeSubscriptionModel.message(for: .notSignedIn, preferredLanguages: ["pt-BR"]))
+        #expect(lines.contains(.status(.bad, notSignedIn)))
+        #expect(lines.contains(.list("provider.edit.claudeModel", value: entry.model, width: 200,
+                                     ClaudeCodeSubscriptionModel.suggestedModels.map { .init(value: $0, title: ClaudeCodeLabels.model($0)) })))
+        #expect(lines.contains(.button("provider.edit.claudeNotice", "Ver aviso de novo", .link)))
+        #expect(lines.contains(.note("O teste usa o limite do seu plano.")))
+
+        await bench.take("provider.edit.claudeNotice\t")
+        #expect(asked.take() == ["notice"])
+
+        await bench.take("provider.edit.testClaude\t")
+        #expect(asked.take() == ["test \(entry.model)"])
+        lines = await Self.providerLines(bench)
+        #expect(lines.contains(.status(.ok, "Conexão funcionando. O Claude respondeu.")))
+        #expect(await bench.settings.provider.claudeState == .ready)
+
+        await bench.take("provider.back\t")
+        #expect(await Self.providerLines(bench).contains(.status(.ok, "Pronto")))
+
+        // Off and saved: the acceptance is withdrawn with it.
+        await bench.take("provider.edit:\(entry.id.rawValue)\t", "provider.edit.enabled\t0", "provider.edit.save\t")
+        #expect(asked.take() == ["revoke"])
+        let saved = try #require(try bench.store.load().providers.first { $0.type == .claudeCodeSubscription })
+        #expect(!saved.enabled)
+        #expect(await bench.settings.provider.claudeState == .riskNotAccepted)
+    }
+
+    @Test func claudeNewFormShowsStateAndModelsAndRefusingOffStaysOff() async throws {
+        let asked = Asked()
+        let bench = try Bench(saved: [.jev(), .anthropic()]) {
+            $0.claudeState = { .notInstalled }
+            $0.acceptsClaudeRisk = { false }
+            $0.showClaudeNotice = { asked.note("notice") }
+        }
+        defer { bench.end() }
+        await bench.settings.show(welcome: false)
+        await bench.take("provider.add\t", "provider.addKind:claudeCode\t")
+
+        var lines = await Self.providerLines(bench)
+        let notInstalled = try #require(ClaudeCodeSubscriptionModel.message(for: .notInstalled, preferredLanguages: ["pt-BR"]))
+        #expect(lines.contains(.status(.bad, notInstalled)))
+        #expect(lines.contains(.button("provider.new.claudeNotice", "Ver aviso", .link)))
+        #expect(lines.contains { if case let .list(id, _, _, choices) = $0 { id == "provider.new.claudeModel" && choices.map(\.title) == ["Haiku 5.5", "Sonnet 5.5", "Opus 5.5"] } else { false } })
+
+        await bench.take("provider.new.claudeNotice\t")
+        #expect(asked.take() == ["notice"])
+        #expect(try bench.store.load().providers.map(\.id.rawValue) == ["jev", "anthropic"])
+        lines = await Self.providerLines(bench)
+        #expect(!lines.contains { $0.id == "provider.new.key" || $0.id == "provider.new.models" })
+    }
+
     @Test func addingCompatibleSharedKeyAndPresetProvidersPreservesExistingOnes() async throws {
         let bench = try Bench(saved: [.jev(), .anthropic()])
         defer { bench.end() }

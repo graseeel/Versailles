@@ -942,13 +942,14 @@ extension SearchSites {
 
     /// "Na página", "nesta janela", "in the folder": a place in front, two words at most after the preposition. A shop is
     /// one only when it is this one ("nesta loja"): "tênis na loja da marca" is a search.
-    package static func pointsAtTheScreen(_ words: [String]) -> Bool {
+    package static func pointsAtTheScreen(_ words: [String], on system: HostSystem = .current) -> Bool {
         words.indices.contains { index in
             let before = words[max(0, index - 2)..<index]
             if ["loja", "store", "shop"].contains(words[index]) {
                 return before.last.map(["nesta", "nessa", "this"].contains) == true
             }
-            return placeNouns.contains(words[index]) && before.contains(where: placePrepositions.contains)
+            let isPlace = placeNouns.contains(words[index]) || system == .windows && pcNames.contains(words[index])
+            return isPlace && before.contains(where: placePrepositions.contains)
         } || pointsAtTheirOwn(joiningEmail(words))
     }
 
@@ -1039,6 +1040,8 @@ extension SearchSites {
         "conversation", "chat", "message", "messages", "inbox", "tab", "tabs", "list", "computer", "text", "spreadsheet",
         "history", "bookmarks",
     ]
+    /// On Windows, the other names "this computer" goes by there, as "no Mac" above.
+    private static let pcNames: Set<String> = ["pc", "windows"]
     /// Things people look for with their eyes.
     private static let thingNouns: Set<String> = [
         "botao", "botoes", "link", "links", "icone", "opcao", "opcoes", "foto", "fotos", "imagem", "contato", "contatos",

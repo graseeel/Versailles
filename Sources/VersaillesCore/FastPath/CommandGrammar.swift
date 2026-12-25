@@ -542,6 +542,16 @@ public struct CommandGrammar: Sendable {
         ["on", "my", "mac"], ["on", "the", "mac"], ["on", "this", "mac"], ["on", "my", "computer"],
     ]
 
+    /// The same on Windows, by what a person there also calls the machine and its system. Not on a Mac, where "no Windows"
+    /// may ask for a virtual machine. The longer of two endings comes first, so that "aqui" goes with the rest.
+    private static let thisPCTails: [[String]] = [
+        ["aqui", "no", "meu", "pc"], ["no", "meu", "pc"], ["aqui", "no", "pc"], ["no", "pc"], ["neste", "pc"], ["nesse", "pc"], ["do", "meu", "pc"],
+        ["aqui", "no", "meu", "computador"], ["aqui", "no", "computador"], ["neste", "computador"], ["nesse", "computador"],
+        ["do", "meu", "computador"], ["no", "meu", "windows"], ["no", "windows"],
+        ["on", "my", "pc"], ["on", "the", "pc"], ["on", "this", "pc"], ["on", "the", "computer"], ["on", "this", "computer"],
+        ["on", "my", "windows"], ["on", "windows"],
+    ]
+
     #if os(Windows)
     /// Endings that ask for the site, not for an app of that name: "abre o Gmail no navegador".
     private static let inBrowserTails: [[String]] = [
@@ -550,8 +560,9 @@ public struct CommandGrammar: Sendable {
     ]
     #endif
 
-    static func strippingThisComputer(_ rest: [String]) -> [String] {
-        for tail in thisComputerTails where rest.count > tail.count && Array(rest.suffix(tail.count)) == tail {
+    static func strippingThisComputer(_ rest: [String], on system: HostSystem = .current) -> [String] {
+        let tails = system == .windows ? thisPCTails + thisComputerTails : thisComputerTails
+        for tail in tails where rest.count > tail.count && Array(rest.suffix(tail.count)) == tail {
             return Array(rest.dropLast(tail.count))
         }
         return rest

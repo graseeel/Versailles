@@ -119,6 +119,9 @@ extension SettingsLine {
             "tts.model": { $0.speechReply?.model ?? "" },
             "tts.voice": { $0.speechReply?.options["voice"] ?? "" },
             "speech.language": { SpeechLanguage.current(in: $0.defaults).rawValue },
+            "wake.enabled": { WakeSettings.load(from: $0.defaults).isEnabled ? "1" : "0" },
+            "wake.phrases": { WakeSettings.load(from: $0.defaults).phrases.joined(separator: ", ") },
+            "wake.sensitivity": { WakeSettings.load(from: $0.defaults).sensitivity.rawValue },
             "followUp.enabled": { WakeSettings.load(from: $0.defaults).followUpEnabled ? "1" : "0" },
             "followUp.seconds": { String(WakeSettings.load(from: $0.defaults).followUpSeconds) },
             "sound.lowers": { ListeningVolume.rule(defaults: $0.defaults)() ? "1" : "0" },
@@ -470,6 +473,29 @@ extension SettingsLine {
         await bench.take("words\t")
         #expect(PersonalWords.load(from: bench.defaults).isEmpty)
         #expect(await bench.settings.lines.count == before)
+    }
+
+    @Test func theWakeChoicesAreSavedAndReachTheAssembly() async throws {
+        let changed = Asked()
+        let bench = try Bench(languages: ["pt-BR"]) {
+            $0.wakeChanged = { settings in
+                changed.note("\(settings.isEnabled)|\(settings.phrases.joined(separator: ","))|\(settings.sensitivity.rawValue)|\(settings.followUpEnabled)")
+            }
+        }
+        defer { bench.end() }
+        WakeSettings(isEnabled: false, phrases: ["Versailles"], preferredLanguages: ["pt-BR"]).save(to: bench.defaults)
+        await bench.take("wake.enabled\t1", "wake.phrases\tVersailles, Oi Versailles", "wake.sensitivity\tlenient", "followUp.enabled\t0")
+        let saved = WakeSettings.load(from: bench.defaults)
+        #expect(saved.isEnabled && saved.phrases == ["Versailles", "Oi Versailles"])
+        #expect(saved.sensitivity == .lenient && !saved.followUpEnabled)
+        #expect(changed.take() == [
+            "true|Versailles|balanced|true",
+            "true|Versailles,Oi Versailles|balanced|true",
+            "true|Versailles,Oi Versailles|lenient|true",
+            "true|Versailles,Oi Versailles|lenient|false",
+        ])
+        await bench.take("wake.phrases\toi")
+        #expect(WakeSettings.load(from: bench.defaults).phrases == ["Versailles", "Oi Versailles"], "an invalid phrase changes nothing")
     }
 
     @Test func onlyWhatTheSessionIsBuiltWithBuildsItAgain() async throws {

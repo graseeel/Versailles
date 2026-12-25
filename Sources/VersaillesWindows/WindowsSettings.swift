@@ -56,6 +56,8 @@ public actor WindowsSettings {
         var setSilent: @Sendable (Bool) async -> Void = { _ in }
         /// Called after "Keep voice always ready" changes so a loaded engine arms or cancels its idle unload.
         var voiceResidencyChanged: @Sendable () -> Void = {}
+        /// The wake switch, phrases or tolerance changed; the new values are already saved.
+        var wakeChanged: @Sendable (WakeSettings) -> Void = { _ in }
         /// False when another program has it: the one before stays.
         var setShortcut: @Sendable (WindowsShortcut, _ name: String) -> Bool = { _, _ in true }
         /// How loud it is now, from 0 to 100, for the `.level` of the page. Any thread, many times a second.
@@ -180,6 +182,7 @@ public actor WindowsSettings {
             showClaudeNotice: { Self.showClaudeNotice() },
             setSilent: { await assembly.setSilentMode($0) },
             voiceResidencyChanged: { assembly.voiceResidencyChanged() },
+            wakeChanged: { assembly.applyWake($0) },
             setShortcut: { host.setShortcut($0, name: $1) },
             openURL: { Self.openInBrowser($0) },
             test: { await ProviderConnectionTester(secretStore: assembly.secrets, transport: transport).test($0) },

@@ -35,17 +35,17 @@ enum MediaCommands {
     ]
 
     /// The intent the whole utterance asks for, or nil.
-    static func intent(words input: [String]) -> ScreenIntent? {
+    static func intent(words input: [String], on system: HostSystem = .current) -> ScreenIntent? {
         let words = trimmingSoftTail(expandingFullScreen(input))
         guard !words.isEmpty else { return nil }
         // "só mais 10 segundos" and "just 10 more seconds" ask somebody to wait.
-        return order(words) ?? (["so", "just"].contains(input.first) ? nil : bareSkip(words, isRough: withoutRoughly(input) != input) ?? bareCaptions(words))
+        return order(words, system) ?? (["so", "just"].contains(input.first) ? nil : bareSkip(words, isRough: withoutRoughly(input) != input) ?? bareCaptions(words))
     }
 
     /// The same, for what has a word of its own at the start.
-    private static func order(_ words: [String]) -> ScreenIntent? {
+    private static func order(_ words: [String], _ system: HostSystem) -> ScreenIntent? {
         if let intent = continuousScroll(words) ?? fullScreen(words) ?? captions(words) ?? leaveMedia(words) ?? media(words)
-            ?? volume(words) ?? track(words) ?? seekTo(words) ?? skip(words) ?? seek(words) { return intent }
+            ?? volume(words, system) ?? track(words) ?? seekTo(words) ?? skip(words) ?? seek(words) { return intent }
         return again(words)
     }
 
@@ -68,11 +68,11 @@ enum MediaCommands {
     /// Whether speech starts with a screen command ("tela cheia, rola pra baixo"): such speech is for the
     /// assistant in an open session, even if the rest is another command. A time with no verb counts only when it is
     /// all that was said: "mais 10 segundos de paciência" starts with none.
-    static func startsWithIntent(words: [String]) -> Bool {
+    static func startsWithIntent(words: [String], on system: HostSystem = .current) -> Bool {
         guard words.count >= 1 else { return false }
-        return intent(words: words) != nil || (1...min(words.count, 8)).contains {
+        return intent(words: words, on: system) != nil || (1...min(words.count, 8)).contains {
             let start = trimmingSoftTail(expandingFullScreen(Array(words.prefix($0))))
-            return !start.isEmpty && order(start) != nil
+            return !start.isEmpty && order(start, system) != nil
         }
     }
 
@@ -335,9 +335,14 @@ enum MediaCommands {
     ]
     private static let belonging: Set<String> = ["do", "da", "no", "na", "de", "of", "on"]
 
+    /// What "o volume do …" may name: this computer, and on Windows also by "PC" and by the system's own name.
+    private static func volumeOwners(on system: HostSystem) -> Set<String> {
+        system == .windows ? ["mac", "computador", "pc", "windows"] : ["mac", "computador"]
+    }
+
     /// "aumenta o volume", "abaixa um pouco o som do vídeo", "volume up", "muta": the system's own keys. "muta a
     /// conversa" and "muta o microfone" are about something else, and are no match.
-    private static func volume(_ words: [String]) -> ScreenIntent? {
+    private static func volume(_ words: [String], _ system: HostSystem) -> ScreenIntent? {
         if words == ["muta"] || words == ["mute"] || words == ["mutar"] { return .mute }
         let muteObjects = volumeNouns.union(mediaNouns).union(determiners).union(belonging).union(["isso", "it"])
         if let verb = words.first, ["muta", "mute", "mutar"].contains(verb), words.count >= 2,
@@ -377,7 +382,7 @@ enum MediaCommands {
             after.removeFirst()
             if after.starts(with: ["por", "cento"]) { after.removeFirst(2) } else if ["percent", "porcento"].contains(after.first) { after.removeFirst() }
         }
-        guard only(after, determiners.union(volumeAmounts).union(belonging).union(mediaNouns).union(["mac", "computador"]))
+        guard only(after, determiners.union(volumeAmounts).union(belonging).union(mediaNouns).union(volumeOwners(on: system)))
         else { return nil }
         let size = asked ?? (["pouco", "pouquinho", "bit", "little"].contains(where: rest.contains) ? 1
             : ["muito", "bastante", "bem", "lot"].contains(where: rest.contains) ? 4 : 2)

@@ -58,7 +58,7 @@ extension WindowsPillTests {
     @Test func theShortcutPressedWhileAnotherIsRecordedIsAnAnswer() throws {
         let settings = HiddenSettings([.window(title: "Janela de teste"), .page(.shortcut, title: "Atalho"), .row("Trocar"), .recorder("record", "Gravar", recording: "Pressione")])
         defer { settings.host.stop() }
-        func press() { SendMessageW(ownWindow("VersaillesUIHost"), UINT(WM_HOTKEY), 0, 32 << 16 | 3) }
+        func press() { SendMessageW(ownWindow("VersaillesKeys"), UINT(WM_HOTKEY), 0, 32 << 16 | 3) }
         press()
         #expect(settings.heard() == ["hotkey"])
         try settings.click("Gravar")

@@ -58,7 +58,7 @@ extension WindowsPillTests {
         let bar = HiddenBar()
         defer { bar.host.stop() }
         func choose(_ item: Int32) -> [WindowsUIAction] {
-            SendMessageW(ownWindow("VersaillesUIHost"), UINT(WM_COMMAND), WPARAM(item), 0)
+            SendMessageW(ownWindow("VersaillesTray"), UINT(WM_COMMAND), WPARAM(item), 0)
             return bar.heard()
         }
         #expect(choose(1002) == [.hotkeyPressed])

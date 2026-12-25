@@ -278,7 +278,7 @@ extension WindowsSettings {
             await handleWelcomeSkip()
             return .shown
         case "welcome.demo":
-            runWelcomeDemoWithoutSpeaking()
+            await runWelcomeDemoWithoutSpeaking()
             return .shown
         case "welcome.history":
             PrivacySettings(useBrowserHistory: value == "1").save(to: defaults)
@@ -291,6 +291,7 @@ extension WindowsSettings {
             if !on { await outside.removeTraceLogs() }
             return .shown
         case "welcome.close":
+            await endSpokenTest()
             cancelWelcomeTasks()
             outside.close()
             return .quiet
@@ -366,7 +367,7 @@ extension WindowsSettings {
                 return
             }
             welcomeState.showingDemo = true
-            beginSpokenTestIfAvailable()
+            await beginSpokenTestIfAvailable()
             return
         case .shortcutAndDemo:
             guard welcomeState.state.demoCompleted else { return }
@@ -459,13 +460,16 @@ extension WindowsSettings {
 
     // MARK: - Step 6: Calculator test (without speaking and spoken)
 
-    private func runWelcomeDemoWithoutSpeaking() {
+    private func runWelcomeDemoWithoutSpeaking() async {
         guard !welcomeState.demoRunning else { return }
         guard shortcut.inForce != nil else {
             welcomeState.noticeTone = .bad
             welcomeState.notice = DemoFailurePresentation.missingShortcut
             return
         }
+        await outside.cancelSpokenTestListening()
+        welcomeState.spokenPressedAt = nil
+        if case .listening = welcomeState.spokenPhase { welcomeState.spokenPhase = .waiting }
         welcomeState.notice = nil
         welcomeState.demoRunning = true
         welcomeState.demoTask = Task { [weak self] in
@@ -509,9 +513,9 @@ extension WindowsSettings {
         showChanges()
     }
 
-    private func beginSpokenTestIfAvailable() {
+    private func beginSpokenTestIfAvailable() async {
         guard canTestBySpeaking, !welcomeState.state.demoCompleted else {
-            Task { await endSpokenTest() }
+            await endSpokenTest()
             return
         }
         welcomeState.spokenPrepareTask?.cancel()
@@ -569,6 +573,11 @@ extension WindowsSettings {
             showChanges()
             let problem = await outside.beginSpokenTestListening { [turns] words in
                 turns.yield { await $0.heardSpokenWords(words) }
+            }
+            guard welcome, welcomeState.state.currentStep == .shortcutAndDemo, welcomeState.showingDemo,
+                  !welcomeState.state.demoCompleted else {
+                await outside.cancelSpokenTestListening()
+                return
             }
             if let problem {
                 welcomeState.spokenPhase = .problem(problem)

@@ -110,8 +110,14 @@ extension WindowsSessionAssembly {
     /// Starts listening for step 6's spoken Calculator test without sending anything to a decision model or log.
     func beginSpokenTestListening(onWords: @escaping @Sendable (String) -> Void) async -> String? {
         await cancelSpokenTestListening()
+        let generation = stateLock.withLock { () -> UInt64 in
+            voiceState.spokenTestGeneration &+= 1
+            return voiceState.spokenTestGeneration
+        }
         await ensureSession()
+        guard stateLock.withLock({ voiceState.spokenTestGeneration == generation }) else { return nil }
         if let trouble = await whyItCannotHear() { return trouble.why }
+        guard stateLock.withLock({ voiceState.spokenTestGeneration == generation }) else { return nil }
         guard let speechToText = stateLock.withLock({ voiceState.speechToText }) else {
             return VoiceProblem.noVoiceChosen.message()
         }
@@ -122,13 +128,26 @@ extension WindowsSessionAssembly {
             releasedAt: { [tail] in tail.releasedAt }
         ))
         let capture = SpokenTestCapture(pipeline: pipeline)
-        stateLock.withLock { voiceState.spokenTestCapture = capture }
+        let registered = stateLock.withLock { () -> Bool in
+            guard voiceState.spokenTestGeneration == generation else { return false }
+            voiceState.spokenTestCapture = capture
+            return true
+        }
+        guard registered else { return nil }
         do {
             try await capture.start(locale: Self.speechLocale(), onWords: onWords)
+            let stillCurrent = stateLock.withLock { voiceState.spokenTestGeneration == generation && voiceState.spokenTestCapture === capture }
+            guard stillCurrent else {
+                await capture.cancel()
+                await voiceTestListens(false)
+                return nil
+            }
             await voiceTestListens(true)
             return nil
         } catch {
-            stateLock.withLock { voiceState.spokenTestCapture = nil }
+            stateLock.withLock {
+                if voiceState.spokenTestCapture === capture { voiceState.spokenTestCapture = nil }
+            }
             await voiceTestListens(false)
             return VoiceProblem.describing(error).message()
         }
@@ -137,6 +156,7 @@ extension WindowsSessionAssembly {
     /// Finishes step 6's spoken attempt, judges it with the local grammar, and opens Calculator only if that was the request.
     func finishSpokenTestListening() async -> SpokenTestCaptureResult {
         guard let capture = stateLock.withLock({ () -> SpokenTestCapture? in
+            voiceState.spokenTestGeneration &+= 1
             defer { voiceState.spokenTestCapture = nil }
             return voiceState.spokenTestCapture
         }) else {
@@ -161,6 +181,7 @@ extension WindowsSessionAssembly {
     /// Aborts any live spoken-test capture and drops heard words from memory.
     func cancelSpokenTestListening() async {
         guard let capture = stateLock.withLock({ () -> SpokenTestCapture? in
+            voiceState.spokenTestGeneration &+= 1
             defer { voiceState.spokenTestCapture = nil }
             return voiceState.spokenTestCapture
         }) else { return }

@@ -105,6 +105,8 @@ int16_t floatToPcm16(float v) {
 struct AudioInputState {
     const HANDLE stopped = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     const HANDLE heard = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    const HANDLE opened = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    const HANDLE switched = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     HANDLE thread = nullptr;
     int sampleRate = 0;
     int channels = 0;
@@ -115,6 +117,8 @@ struct AudioInputState {
     versailles_win_audio_error_callback onError = nullptr;
     void* context = nullptr;
     std::atomic<int64_t> latency{0};
+    std::atomic<int32_t> openError{VERSAILLES_WIN_AUDIO_ERR_NONE};
+    std::atomic<int32_t> openHr{S_OK};
 
     // The owner and the capture thread can finish in either order, even if the driver outlasts the join timeout.
     void release() {
@@ -123,6 +127,8 @@ struct AudioInputState {
     ~AudioInputState() {
         if (stopped) CloseHandle(stopped);
         if (heard) CloseHandle(heard);
+        if (opened) CloseHandle(opened);
+        if (switched) CloseHandle(switched);
     }
     bool isStopped() const { return WaitForSingleObject(stopped, 0) == WAIT_OBJECT_0; }
 
@@ -142,6 +148,66 @@ private:
     bool isAbandoned = false;
 };
 
+int32_t errorCodeFromHr(HRESULT hr, int32_t fallback) {
+    if (hr == E_ACCESSDENIED) return VERSAILLES_WIN_AUDIO_ERR_ACCESS_DENIED;
+    if (hr == AUDCLNT_E_DEVICE_IN_USE) return VERSAILLES_WIN_AUDIO_ERR_IN_USE;
+    if (hr == AUDCLNT_E_DEVICE_INVALIDATED) return VERSAILLES_WIN_AUDIO_ERR_DISCONNECTED;
+    if (hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) return VERSAILLES_WIN_AUDIO_ERR_NO_DEVICE;
+    return fallback;
+}
+
+// Signals the capture thread when Windows switches the default microphone while a phrase is being spoken.
+class DefaultMicrophoneWatcher final : public IMMNotificationClient {
+public:
+    explicit DefaultMicrophoneWatcher(HANDLE switched) : switched_(switched) {}
+
+    void setCurrentId(const std::wstring& id) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        currentId_ = id;
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override {
+        if (!ppvObject) return E_POINTER;
+        if (riid == __uuidof(IUnknown) || riid == __uuidof(IMMNotificationClient)) {
+            *ppvObject = static_cast<IMMNotificationClient*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppvObject = nullptr;
+        return E_NOINTERFACE;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs_; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG left = --refs_;
+        if (left == 0) delete this;
+        return left;
+    }
+
+    HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR, DWORD) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override { return S_OK; }
+
+    HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow flow, ERole role, LPCWSTR pwstrDefaultDeviceId) override {
+        if (flow != eCapture || (role != eCommunications && role != eConsole)) return S_OK;
+        const std::wstring incoming = pwstrDefaultDeviceId ? pwstrDefaultDeviceId : L"";
+        bool changed = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            changed = incoming != currentId_;
+        }
+        if (changed && switched_) SetEvent(switched_);
+        return S_OK;
+    }
+
+private:
+    HANDLE switched_;
+    std::mutex mutex_;
+    std::wstring currentId_;
+    std::atomic<ULONG> refs_{1};
+};
+
 // When the last sample of a packet was heard, as its device tells it. Some tell nothing, or a moment that cannot be: then it
 // is when the packet came. One that waited for a busy computer is seconds old, and still true.
 uint64_t endOfPacket(UINT64 counter, DWORD flags, UINT32 frames, int sampleRate) {
@@ -150,34 +216,104 @@ uint64_t endOfPacket(UINT64 counter, DWORD flags, UINT32 frames, int sampleRate)
     return isTold ? end : now;
 }
 
+struct OpenedCapture {
+    ComPtr<IMMDevice> device;
+    ComPtr<IAudioClient> client;
+    ComPtr<IAudioCaptureClient> capture;
+    size_t pieceSamples = 0;
+    int32_t errorCode = VERSAILLES_WIN_AUDIO_ERR_NONE;
+    HRESULT hr = S_OK;
+    const char* errorMessage = nullptr;
+};
+
+OpenedCapture openCaptureEndpoint(AudioInputState* state, DefaultMicrophoneWatcher* watcher) {
+    OpenedCapture out;
+    if (state->find) *out.device.out() = static_cast<IMMDevice*>(state->find(state->findContext));
+    else microphone(out.device);
+    if (!out.device) {
+        out.errorCode = VERSAILLES_WIN_AUDIO_ERR_NO_DEVICE;
+        out.hr = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+        out.errorMessage = "audio input: no capture endpoint";
+        return out;
+    }
+    if (watcher) {
+        LPWSTR id = nullptr;
+        if (SUCCEEDED(out.device->GetId(&id)) && id) {
+            watcher->setCurrentId(id);
+            CoTaskMemFree(id);
+        } else {
+            watcher->setCurrentId(L"");
+        }
+    }
+    out.hr = openClient(out.device.get(), state->sampleRate, state->channels, state->heard, out.client);
+    if (FAILED(out.hr)) {
+        out.errorCode = errorCodeFromHr(out.hr, VERSAILLES_WIN_AUDIO_ERR_INIT);
+        out.errorMessage = "audio input: IAudioClient::Initialize failed";
+        return out;
+    }
+    out.hr = out.client->GetService(__uuidof(IAudioCaptureClient), ppv(out.capture));
+    if (FAILED(out.hr) || !out.capture) {
+        out.errorCode = errorCodeFromHr(out.hr, VERSAILLES_WIN_AUDIO_ERR_CAPTURE_SERVICE);
+        out.errorMessage = "audio input: IAudioCaptureClient unavailable";
+        return out;
+    }
+    // Hand larger pieces to Swift only when the driver has room for them and for a late reader.
+    UINT32 room = 0;
+    const size_t pieceFrames = static_cast<size_t>(state->sampleRate) * state->pieceMs / 1000;
+    out.pieceSamples = pieceFrames && SUCCEEDED(out.client->GetBufferSize(&room)) && room / 2 >= pieceFrames
+        ? pieceFrames * state->channels : 0;
+    REFERENCE_TIME latency = 0;
+    if (SUCCEEDED(out.client->GetStreamLatency(&latency))) state->latency.store(latency * 100, std::memory_order_relaxed);
+    out.hr = out.client->Start();
+    if (FAILED(out.hr)) {
+        out.errorCode = errorCodeFromHr(out.hr, VERSAILLES_WIN_AUDIO_ERR_START);
+        out.errorMessage = "audio input: IAudioClient::Start failed";
+        return out;
+    }
+    out.errorCode = VERSAILLES_WIN_AUDIO_ERR_NONE;
+    return out;
+}
+
 DWORD WINAPI audioInputThreadProc(LPVOID param) {
     auto* state = static_cast<AudioInputState*>(param);
     struct ReleaseOnExit {
         AudioInputState* state;
         ~ReleaseOnExit() { state->release(); }
     } release{state};
-    // After a stop nobody is there to hear of it.
-    const auto fail = [state](int32_t code, const char* message) -> DWORD {
-        if (state->onError && !state->isStopped()) state->tell([&] { state->onError(code, message, state->context); });
+    bool hasOpened = false;
+    // After a stop nobody is there to hear of it. Failures before open are returned via wait_open.
+    const auto fail = [&](int32_t code, HRESULT hr, const char* message) -> DWORD {
+        if (!hasOpened) {
+            state->openError.store(code, std::memory_order_relaxed);
+            state->openHr.store(static_cast<int32_t>(hr), std::memory_order_relaxed);
+            SetEvent(state->opened);
+        } else if (state->onError && !state->isStopped()) {
+            state->tell([&] { state->onError(code, message, state->context); });
+        }
         return 0;
     };
     useCOM();
-    ComPtr<IMMDevice> device;
-    ComPtr<IAudioClient> client;
-    ComPtr<IAudioCaptureClient> capture;
-    if (state->find) *device.out() = static_cast<IMMDevice*>(state->find(state->findContext));
-    else microphone(device);
-    if (!device) return fail(1, "audio input: no capture endpoint");
-    if (FAILED(openClient(device.get(), state->sampleRate, state->channels, state->heard, client))) return fail(5, "audio input: IAudioClient::Initialize failed");
-    if (FAILED(client->GetService(__uuidof(IAudioCaptureClient), ppv(capture))) || !capture) return fail(6, "audio input: IAudioCaptureClient unavailable");
-    // Hand larger pieces to Swift only when the driver has room for them and for a late reader.
-    UINT32 room = 0;
-    const size_t pieceFrames = static_cast<size_t>(state->sampleRate) * state->pieceMs / 1000;
-    const size_t pieceSamples = pieceFrames && SUCCEEDED(client->GetBufferSize(&room)) && room / 2 >= pieceFrames
-        ? pieceFrames * state->channels : 0;
-    REFERENCE_TIME latency = 0;
-    if (SUCCEEDED(client->GetStreamLatency(&latency))) state->latency.store(latency * 100, std::memory_order_relaxed);
-    if (FAILED(client->Start())) return fail(7, "audio input: IAudioClient::Start failed");
+
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    ComPtr<DefaultMicrophoneWatcher> watcher;
+    if (!state->find && createDeviceEnumerator(enumerator)) {
+        *watcher.out() = new DefaultMicrophoneWatcher(state->switched);
+        if (FAILED(enumerator->RegisterEndpointNotificationCallback(watcher.get()))) watcher.reset();
+    }
+    struct UnregisterWatcher {
+        ComPtr<IMMDeviceEnumerator>& enumerator;
+        ComPtr<DefaultMicrophoneWatcher>& watcher;
+        ~UnregisterWatcher() {
+            if (enumerator && watcher) enumerator->UnregisterEndpointNotificationCallback(watcher.get());
+        }
+    } unregisterWatcher{enumerator, watcher};
+
+    OpenedCapture active = openCaptureEndpoint(state, watcher.get());
+    if (active.errorCode != VERSAILLES_WIN_AUDIO_ERR_NONE) {
+        return fail(active.errorCode, active.hr, active.errorMessage);
+    }
+    hasOpened = true;
+    SetEvent(state->opened);
 
     std::vector<int16_t> pcm;
     uint64_t end = 0;
@@ -186,22 +322,30 @@ DWORD WINAPI audioInputThreadProc(LPVOID param) {
         state->tell([&] { state->onChunk(pcm.data(), pcm.size(), rmsLevel(pcm), state->sampleRate, state->channels, end, state->context); });
         pcm.clear();
     };
-    const HANDLE wakes[] = {state->stopped, state->heard};
+    const HANDLE wakes[] = {state->stopped, state->heard, state->switched};
+    constexpr int kMaxDeviceSwitches = 3;
+    int switches = 0;
+
     for (bool goesOn = true; goesOn;) {
         // A device that went away may signal nothing: asked once a second, it says so.
-        const DWORD woke = WaitForMultipleObjects(2, wakes, FALSE, 1000);
-        if (woke == WAIT_FAILED) return fail(9, "audio input: wait failed");
+        const DWORD woke = WaitForMultipleObjects(3, wakes, FALSE, 1000);
+        if (woke == WAIT_FAILED) return fail(VERSAILLES_WIN_AUDIO_ERR_WAIT, E_FAIL, "audio input: wait failed");
         // What was said until the stop still goes.
         goesOn = woke != WAIT_OBJECT_0;
+        bool needsSwitch = woke == WAIT_OBJECT_0 + 2;
         for (;;) {
             BYTE* data = nullptr;
             UINT32 frames = 0;
             DWORD flags = 0;
             UINT64 counter = 0;
-            if (FAILED(capture->GetBuffer(&data, &frames, &flags, nullptr, &counter))) {
-                // Unplugged, most often. This client never hears again.
+            const HRESULT hr = active.capture->GetBuffer(&data, &frames, &flags, nullptr, &counter);
+            if (FAILED(hr)) {
                 give();
-                return fail(8, "audio input: GetBuffer failed");
+                if (hr == AUDCLNT_E_DEVICE_INVALIDATED) {
+                    needsSwitch = true;
+                    break;
+                }
+                return fail(errorCodeFromHr(hr, VERSAILLES_WIN_AUDIO_ERR_DISCONNECTED), hr, "audio input: GetBuffer failed");
             }
             if (frames == 0) break;
             // Something was lost before this one: together they would be one piece with a hole that nobody knows of.
@@ -209,13 +353,47 @@ DWORD WINAPI audioInputThreadProc(LPVOID param) {
             const size_t before = pcm.size();
             pcm.resize(before + static_cast<size_t>(frames) * state->channels, 0);
             if (data && !(flags & AUDCLNT_BUFFERFLAGS_SILENT)) std::memcpy(pcm.data() + before, data, (pcm.size() - before) * sizeof(int16_t));
-            capture->ReleaseBuffer(frames);
+            active.capture->ReleaseBuffer(frames);
             end = endOfPacket(counter, flags, frames, state->sampleRate);
-            if (pcm.size() >= pieceSamples) give();
+            if (pcm.size() >= active.pieceSamples) give();
         }
-        if (!goesOn || woke == WAIT_TIMEOUT) give();
+        if (!goesOn || woke == WAIT_TIMEOUT || needsSwitch) give();
+
+        if (goesOn && needsSwitch) {
+            if (active.client) active.client->Stop();
+            active = {};
+            if (switches >= kMaxDeviceSwitches) {
+                return fail(VERSAILLES_WIN_AUDIO_ERR_DISCONNECTED, AUDCLNT_E_DEVICE_INVALIDATED, "audio input: device changed too many times");
+            }
+            switches += 1;
+            ResetEvent(state->heard);
+            ResetEvent(state->switched);
+            int32_t lastError = VERSAILLES_WIN_AUDIO_ERR_DISCONNECTED;
+            HRESULT lastHr = AUDCLNT_E_DEVICE_INVALIDATED;
+            const char* lastMessage = "audio input: device switch failed";
+            bool reopened = false;
+            const int maxAttempts = state->find ? 1 : 3;
+            for (int attempt = 0; attempt < maxAttempts; ++attempt) {
+                if (attempt > 0) {
+                    if (WaitForSingleObject(state->stopped, 150) == WAIT_OBJECT_0) return 0;
+                }
+                if (state->isStopped()) return 0;
+                OpenedCapture next = openCaptureEndpoint(state, watcher.get());
+                if (next.errorCode == VERSAILLES_WIN_AUDIO_ERR_NONE) {
+                    active = std::move(next);
+                    reopened = true;
+                    break;
+                }
+                lastError = next.errorCode;
+                lastHr = next.hr;
+                lastMessage = next.errorMessage;
+            }
+            if (!reopened) {
+                return fail(lastError, lastHr, lastMessage);
+            }
+        }
     }
-    client->Stop();
+    if (active.client) active.client->Stop();
     return 0;
 }
 
@@ -250,7 +428,7 @@ void* versailles_win_audio_input_start(
     try {
         if (target_sample_rate <= 0 || !on_chunk) return nullptr;
         auto state = std::make_unique<AudioInputState>();
-        if (!state->stopped || !state->heard) return nullptr;
+        if (!state->stopped || !state->heard || !state->opened || !state->switched) return nullptr;
         state->sampleRate = target_sample_rate;
         state->channels = target_channels > 0 ? target_channels : 1;
         state->pieceMs = static_cast<DWORD>(std::clamp(piece_ms, 0, 100));
@@ -264,6 +442,23 @@ void* versailles_win_audio_input_start(
     } catch (...) {
         return nullptr;
     }
+}
+
+int versailles_win_audio_input_wait_open(void* handle, int timeout_ms, int32_t* out_error, int32_t* out_hr) {
+    auto* state = static_cast<AudioInputState*>(handle);
+    if (!state) return 0;
+    const DWORD waitMs = timeout_ms < 0 ? 0 : static_cast<DWORD>(timeout_ms);
+    const DWORD woke = WaitForSingleObject(state->opened, waitMs);
+    if (woke != WAIT_OBJECT_0) return -1;
+    const int32_t err = state->openError.load(std::memory_order_relaxed);
+    if (out_error) *out_error = err;
+    if (out_hr) *out_hr = state->openHr.load(std::memory_order_relaxed);
+    return err == VERSAILLES_WIN_AUDIO_ERR_NONE ? 1 : 0;
+}
+
+void versailles_win_audio_input_device_changed(void* handle) {
+    auto* state = static_cast<AudioInputState*>(handle);
+    if (state && state->switched) SetEvent(state->switched);
 }
 
 int64_t versailles_win_audio_input_latency(void* handle) {

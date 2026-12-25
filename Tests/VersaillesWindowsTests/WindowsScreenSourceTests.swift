@@ -166,6 +166,7 @@ struct WindowsScreenSourceTests {
     }
 
     /// Blue comes first on the screen, and red in the file.
+    @Test func theColoursAreTheOnesOfTheScreen() throws {
         let page = try pixels(0, 0, 2)
         page.paint([Rect(x: 1, y: 0, width: 1, height: 2)])
         let white: [UInt8] = [0xFF, 0xFF, 0xFF, 0xFF], painted: [UInt8] = [0x18, 0x18, 0x1C, 0xFF]

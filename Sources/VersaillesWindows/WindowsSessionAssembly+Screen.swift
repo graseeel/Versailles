@@ -12,9 +12,9 @@ extension WindowsSessionAssembly {
     }
 
     func connectScreen(to dependencies: inout SessionCoordinator.Dependencies) {
-        // PORT: `SessionGateEnrichment(readAddress:)`, over the reader's `address(of:)`. And what the reader does not answer yet, `selection(in:)` and
-        // `textFields(around:)`: of what a step deletes, only whether it has a bin to go to.
-        dependencies.gateContextEnrichmentProvider = SessionGateEnrichment(readAgain: { [accessibility] in await StepReread.of($0, on: $1, with: accessibility) })
+        dependencies.gateContextEnrichmentProvider = SessionGateEnrichment(
+            readAddress: { [accessibility] in await accessibility.address(of: $0) },
+            readAgain: { [accessibility] in await StepReread.of($0, on: $1, with: accessibility) })
         dependencies.frontWaiter = WindowsFrontApplicationWaiter()
         dependencies.openApplications = WindowsOpenApplications()
         // PORT: `newItemMenuProbe`, whether Ctrl+N makes a note, a document or a window in an application.

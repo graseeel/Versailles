@@ -331,7 +331,8 @@ extension SettingsLine {
         let lines = await bench.settings.lines
         #expect(lines.contains(.toggle("voice.alwaysReady", false)))
         #expect(lines.contains { if case let .note(text) = $0 {
-            text.contains("Recomendamos a Parakeet v3") && text.contains("menos de meio segundo") && text.contains("demora mais")
+            text.contains("Recomendamos a Parakeet v3") && text.contains("menos de meio segundo")
+                && text.contains("1,8–3,9") && text.contains("demora mais")
         } else { false } })
         #expect(!lines.contains { if case let .row(_, detail) = $0 { detail.contains("Só valem na voz pela internet") } else { false } })
         await bench.take("voice.alwaysReady\t1")

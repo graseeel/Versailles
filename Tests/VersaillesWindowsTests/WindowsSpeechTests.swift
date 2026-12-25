@@ -1,5 +1,7 @@
+import CWinNative
 import Foundation
 import Testing
+import WinSDK
 @testable import VersaillesCore
 import VersaillesProviders
 @testable import VersaillesRuntime
@@ -180,6 +182,103 @@ import VersaillesProviders
     }
     #endif
 }
+
+#if os(Windows)
+@Suite(.serialized)
+struct WindowsSpeechAsyncLifetimeTests: @unchecked Sendable {
+    private final class WarmState: @unchecked Sendable {
+        let lock = NSLock()
+        var processHandles: UInt32?
+    }
+
+    private static let warmState = WarmState()
+
+    private struct CancelBox: @unchecked Sendable {
+        let raw: UnsafeMutableRawPointer
+    }
+
+    private struct Resources {
+        var processHandles: UInt32
+        var asyncEvents: UInt32
+    }
+
+    private func resources() -> Resources {
+        var count: UInt32 = 0
+        let ok = GetProcessHandleCount(GetCurrentProcess(), &count)
+        #expect(ok)
+        return Resources(processHandles: count, asyncEvents: versailles_win_tts_live_async_events())
+    }
+
+    private static func synthesize(_ text: String, voice: String, cancel: UnsafeMutableRawPointer?) -> Int32 {
+        var samples: UnsafeMutablePointer<Int16>?
+        var count = 0
+        var rate: Int32 = 0
+        var channels: Int32 = 0
+        let status = text.withCString { textPointer in
+            voice.withCString { voicePointer in
+                "en-US".withCString { localePointer in
+                    versailles_win_tts_synthesize(textPointer, voicePointer, localePointer, cancel,
+                                                  &samples, &count, &rate, &channels)
+                }
+            }
+        }
+        if let samples { versailles_win_free(samples) }
+        return status
+    }
+
+    @Test(arguments: [1, 2])
+    func cancellationReleasesTheCompletionEventAndTheNextReplyFinishes(phase: Int32) async throws {
+        let voices = WindowsSpeechVoice.installedVoices()
+        let voice = try #require(WindowsSpeechVoice.select(from: voices, named: nil, locale: "en-US"))
+        versailles_win_tts_test_release()
+        let before = resources()
+        let cancel = CancelBox(raw: try #require(versailles_win_tts_cancel_create()))
+        defer {
+            versailles_win_tts_test_release()
+            versailles_win_tts_cancel_destroy(cancel.raw)
+        }
+
+        let text = "A short invented reply for the cancellation lifetime test."
+        let task = Task.detached { Self.synthesize(text, voice: voice.displayName, cancel: cancel.raw) }
+        let held = versailles_win_tts_test_hold(phase, 10_000)
+        #expect(held == 1, "the selected phase was not reached")
+        versailles_win_tts_cancel_signal(cancel.raw)
+        let status = await withTaskGroup(of: Int32?.self) { group -> Int32? in
+            group.addTask { () -> Int32? in await task.value }
+            group.addTask { () -> Int32? in
+                try? await Task.sleep(for: .seconds(15))
+                return nil
+            }
+            guard let first = await group.next() else { return nil }
+            group.cancelAll()
+            return first
+        }
+        #expect(status.map { $0 == Int32(VERSAILLES_WIN_TTS_CANCELLED) } == true)
+
+        // Let the late completion/read finish after the waiter has gone away.
+        versailles_win_tts_test_release()
+        for _ in 0..<100 where resources().asyncEvents != before.asyncEvents {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let next = Task.detached { Self.synthesize("The next reply finishes.", voice: voice.displayName, cancel: nil) }
+        #expect(await next.value == VERSAILLES_WIN_TTS_OK)
+
+        for _ in 0..<100 where resources().asyncEvents != before.asyncEvents {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let after = resources()
+        // The first case initializes WinRT and the two reusable test gates.
+        // From then on, an equivalent cancellation must not grow process handles.
+        let warm = Self.warmState.lock.withLock { () -> UInt32 in
+            if let processHandles = Self.warmState.processHandles { return processHandles }
+            Self.warmState.processHandles = after.processHandles
+            return after.processHandles
+        }
+        #expect(after.asyncEvents == before.asyncEvents)
+        #expect(after.processHandles <= warm, "cancellation leaked process handles after warm-up")
+    }
+}
+#endif
 
 @Suite struct WindowsSpeechReplySettingsTests {
     @Test func spokenReplyProviderFollowsPrimaryAndKeepsSilentModeOnByDefault() async throws {

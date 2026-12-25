@@ -52,7 +52,7 @@ using VoiceList = __FIVectorView_1_Windows__CMedia__CSpeechSynthesis__CVoiceInfo
 
 constexpr UINT64 kMaxWavBytes = 64ull * 1024ull * 1024ull;
 constexpr UINT32 kReadChunkBytes = 65536u;
-constexpr DWORD kAsyncTimeoutMs = 30000u;
+constexpr DWORD kAsyncTimeoutMs = 5000u;
 
 const GUID kWavSubformatPCM = {
     0x00000001, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}
@@ -75,6 +75,9 @@ struct CancelState {
     void signal() {
         cancelled.store(true, std::memory_order_release);
         if (event) SetEvent(event);
+        // A test callback may be holding the operation after the waiter left.
+        // Cancellation must release that callback too, not only the wait event.
+        versailles_win_tts_test_release();
         IAsyncInfo* toCancel = nullptr;
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -226,14 +229,66 @@ std::string cleanTabField(std::string s) {
     return s;
 }
 
+std::atomic<ULONG> liveAsyncEvents{0};
+std::atomic<int> testHoldPhase{0};
+HANDLE testEnteredEvent = nullptr;
+HANDLE testReleaseEvent = nullptr;
+std::mutex testGateMutex;
+
+void waitAtTestGate(int phase) {
+    HANDLE entered = nullptr, release = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(testGateMutex);
+        if (testHoldPhase.load(std::memory_order_acquire) != phase) return;
+        entered = testEnteredEvent;
+        release = testReleaseEvent;
+    }
+    if (entered) SetEvent(entered);
+    if (release) WaitForSingleObject(release, 15000);
+}
+
+class AsyncEvent {
+    std::atomic<ULONG> refs{1};
+    HANDLE event;
+
+public:
+    AsyncEvent() : event(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {
+        if (event) liveAsyncEvents.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    ~AsyncEvent() {
+        if (event) {
+            CloseHandle(event);
+            liveAsyncEvents.fetch_sub(1, std::memory_order_relaxed);
+        }
+    }
+
+    AsyncEvent(const AsyncEvent&) = delete;
+    AsyncEvent& operator=(const AsyncEvent&) = delete;
+
+    bool isValid() const { return event != nullptr; }
+    HANDLE get() const { return event; }
+
+    void addRef() { refs.fetch_add(1, std::memory_order_relaxed); }
+    void release() {
+        if (refs.fetch_sub(1, std::memory_order_acq_rel) == 1) delete this;
+    }
+    void signal() {
+        if (event) SetEvent(event);
+    }
+};
+
 template <typename Op, typename Handler>
 class CompletionHandler final : public Handler {
     std::atomic<ULONG> refs{1};
-    HANDLE doneEvent;
+    AsyncEvent* doneEvent;
     const GUID handlerIid;
+    const int testPhase;
 
 public:
-    CompletionHandler(HANDLE done, const GUID& iid) : doneEvent(done), handlerIid(iid) {}
+    CompletionHandler(AsyncEvent* done, const GUID& iid, int phase) : doneEvent(done), handlerIid(iid), testPhase(phase) {
+        doneEvent->addRef();
+    }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override {
         if (!ppvObject) return E_POINTER;
@@ -252,12 +307,16 @@ public:
 
     ULONG STDMETHODCALLTYPE Release() override {
         const ULONG next = refs.fetch_sub(1, std::memory_order_acq_rel) - 1;
-        if (next == 0) delete this;
+        if (next == 0) {
+            doneEvent->release();
+            delete this;
+        }
         return next;
     }
 
     HRESULT STDMETHODCALLTYPE Invoke(Op* /*asyncInfo*/, AsyncStatus /*status*/) override {
-        if (doneEvent) SetEvent(doneEvent);
+        waitAtTestGate(testPhase);
+        doneEvent->signal();
         return S_OK;
     }
 };
@@ -265,7 +324,7 @@ public:
 // Waits for a WinRT async operation, waking immediately on completion or cancellation.
 // Returns VERSAILLES_WIN_TTS_OK when status == Completed.
 template <typename Op, typename Handler>
-int waitForAsync(Op* op, CancelState* cancel) {
+int waitForAsync(Op* op, CancelState* cancel, int testPhase) {
     if (!op) return VERSAILLES_WIN_TTS_ERROR;
     if (cancel && cancel->isCancelled()) {
         ComPtr<IAsyncInfo> info;
@@ -283,15 +342,16 @@ int waitForAsync(Op* op, CancelState* cancel) {
         return VERSAILLES_WIN_TTS_CANCELLED;
     }
 
-    HANDLE doneEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (!doneEvent) {
+    auto* doneEvent = new (std::nothrow) AsyncEvent();
+    if (!doneEvent || !doneEvent->isValid()) {
+        if (doneEvent) doneEvent->release();
         if (cancel) cancel->detach(info.get());
         return VERSAILLES_WIN_TTS_ERROR;
     }
 
-    auto* handler = new (std::nothrow) CompletionHandler<Op, Handler>(doneEvent, __uuidof(Handler));
+    auto* handler = new (std::nothrow) CompletionHandler<Op, Handler>(doneEvent, __uuidof(Handler), testPhase);
     if (!handler) {
-        CloseHandle(doneEvent);
+        doneEvent->release();
         if (cancel) cancel->detach(info.get());
         return VERSAILLES_WIN_TTS_ERROR;
     }
@@ -299,19 +359,24 @@ int waitForAsync(Op* op, CancelState* cancel) {
     const HRESULT putHr = op->put_Completed(handler);
     handler->Release();
     if (FAILED(putHr)) {
-        CloseHandle(doneEvent);
+        doneEvent->release();
         if (cancel) cancel->detach(info.get());
         return VERSAILLES_WIN_TTS_ERROR;
     }
 
-    HANDLE waits[2] = {doneEvent, cancel ? cancel->event : nullptr};
+    HANDLE waits[2] = {doneEvent->get(), cancel ? cancel->event : nullptr};
     const DWORD waitCount = (cancel && cancel->event) ? 2u : 1u;
     const DWORD waitResult = WaitForMultipleObjects(waitCount, waits, FALSE, kAsyncTimeoutMs);
+    const bool cancelledWait = cancel && cancel->event
+        && waitResult == WAIT_OBJECT_0 + 1;
 
     if (cancel) cancel->detach(info.get());
-    CloseHandle(doneEvent);
+    doneEvent->release();
 
-    if (cancel && cancel->isCancelled()) return VERSAILLES_WIN_TTS_CANCELLED;
+    if (cancelledWait || (cancel && cancel->isCancelled())) {
+        info->Cancel();
+        return VERSAILLES_WIN_TTS_CANCELLED;
+    }
     if (waitResult != WAIT_OBJECT_0) {
         info->Cancel();
         return VERSAILLES_WIN_TTS_ERROR;
@@ -429,7 +494,7 @@ int readStreamBytes(ISpeechSynthesisStream* speechStream, CancelState* cancel, s
         if (FAILED(reader->LoadAsync(requestCount, loadOp.out())) || !loadOp) {
             return VERSAILLES_WIN_TTS_ERROR;
         }
-        const int waited = waitForAsync<LoadAsyncOp, LoadCompletedHandler>(loadOp.get(), cancel);
+        const int waited = waitForAsync<LoadAsyncOp, LoadCompletedHandler>(loadOp.get(), cancel, 2);
         if (waited != VERSAILLES_WIN_TTS_OK) return waited;
 
         UINT32 loaded = 0;
@@ -578,6 +643,37 @@ bool decodeWavToMonoPcm16(const std::vector<uint8_t>& wav, std::vector<int16_t>&
 
 extern "C" {
 
+uint32_t versailles_win_tts_live_async_events(void) {
+    return static_cast<uint32_t>(liveAsyncEvents.load(std::memory_order_acquire));
+}
+
+int versailles_win_tts_test_hold(int phase, uint32_t timeout_ms) {
+    if (phase != 1 && phase != 2) return 0;
+    HANDLE entered = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(testGateMutex);
+        if (!testEnteredEvent) testEnteredEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!testReleaseEvent) testReleaseEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!testEnteredEvent || !testReleaseEvent) return 0;
+        ResetEvent(testEnteredEvent);
+        ResetEvent(testReleaseEvent);
+        testHoldPhase.store(phase, std::memory_order_release);
+        entered = testEnteredEvent;
+    }
+    // Never hold testGateMutex while waiting: the callback needs it to announce
+    // that it entered the gate.
+    const DWORD result = WaitForSingleObject(entered, timeout_ms);
+    return result == WAIT_OBJECT_0 ? 1 : 0;
+}
+
+void versailles_win_tts_test_release(void) {
+    std::lock_guard<std::mutex> lock(testGateMutex);
+    testHoldPhase.store(0, std::memory_order_release);
+    // Test events stay alive for reuse. Closing them here could race a callback
+    // still leaving WaitForSingleObject; two handles per test process are bounded.
+    if (testReleaseEvent) SetEvent(testReleaseEvent);
+}
+
 void* versailles_win_tts_cancel_create(void) {
     try {
         return new (std::nothrow) CancelState();
@@ -692,7 +788,7 @@ int versailles_win_tts_synthesize(
         if (FAILED(synth->SynthesizeTextToStreamAsync(textH.value, synthOp.out())) || !synthOp) {
             return VERSAILLES_WIN_TTS_ERROR;
         }
-        const int synthWait = waitForAsync<SpeechStreamAsyncOp, SpeechStreamCompletedHandler>(synthOp.get(), cancel);
+        const int synthWait = waitForAsync<SpeechStreamAsyncOp, SpeechStreamCompletedHandler>(synthOp.get(), cancel, 1);
         if (synthWait != VERSAILLES_WIN_TTS_OK) return synthWait;
 
         ComPtr<ISpeechSynthesisStream> speechStream;

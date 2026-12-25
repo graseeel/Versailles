@@ -1204,7 +1204,8 @@ public struct LiveSpeechCoordinator: Sendable {
         // "Abre as notas para" is not over; "abre as notas, para" is.
         let isOneWord = clause.words.count == 1 && StopPhrases.stopVerbs.contains(clause.words[0]) && !Self.isPlayerPause(clause.words)
             && (acted.last?.clause != .open || first > start || tokens.tokens[first - 1].punctuationAfter)
-        guard isAsked || isOneWord || stopsTheWork(clause) else { return nil }
+        // "Cancela isso", "espera um pouco": over sound, a video may have said it.
+        guard isAsked || isOneWord || stopsTheWork(clause) || clause.words.count > 1 && !transcript.mayBeTheLoudspeaker && StopPhrases.onlyStopsTheWork(clause.text) else { return nil }
         var stop = transcript
         stop.text = clause.text
         return [LiveSpeechRequest(kind: .stop(stop), detail: localizedText("Parando", "Stopping"), clause: .other),

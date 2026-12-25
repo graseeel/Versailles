@@ -1014,6 +1014,7 @@ struct HeldAnswerTests {
     /// Who writes down what was heard seldom puts the comma.
     @Test("a stop with talk after it stops, and the talk is no request", arguments: [
         "Pare, já entendi.", "pare já entendi", "para tá bom assim", "para de rolar", "para para para", "stop that's fine",
+        "Cancela isso.", "cancela tudo", "cancela, por favor", "interrompe isso", "espera um pouco", "para o que você está fazendo", "cancel that", "hold on a second",
     ], Moment.allCases)
     func aStopAndTalk(words: String, moment: Moment) async {
         let bench = await Bench(.possibleDataLoss, asks: false)
@@ -1034,7 +1035,29 @@ struct HeldAnswerTests {
         await bench.session.stop()
     }
 
+    /// "Cancela isso e abre o Notas" stops, and what was asked after it has its turn.
+    @Test("a longer stop and then another request", arguments: ["cancela o pedido e rola para baixo", "cancela o que você está fazendo e rola para baixo", "cancela isso, rola para baixo", "espera um pouco, rola para baixo", "para o que você está fazendo, rola para baixo", "cancel that, rola para baixo"], [true, false])
+    func aLongerStopAndAnother(words: String, overTheQuestion: Bool) async {
+        let bench = await Bench(.possibleDataLoss, asks: false)
+        await bench.router.work(on: "vai para o topo")
+        let (controller, voice) = await conversation(bench)
+        if !overTheQuestion {
+            voice.hear("vai para o topo", final: true)
+            await Self.until { await bench.executor.ownSteps == 1 }
+        }
+        voice.hear(words, final: true)
+        voice.hear("tela cheia", final: true)
+        let arrived = await arrivals(bench, controller, until: "tela cheia")
+        let asked = arrived.map { $0.hasPrefix("e ") ? String($0.dropFirst(2)) : $0 }
+        #expect(asked == (overTheQuestion ? [] : ["vai para o topo"]) + ["rola para baixo", "tela cheia"], "what reached the router: \(arrived)")
+        #expect(await bench.router.cutShort == (overTheQuestion ? [] : ["vai para o topo"]))
+        controller.cancel()
+        await bench.session.stop()
+    }
+
     @Test("words that only begin like a stop wait for their turn, and what runs goes on", arguments: [
+        "cancela a reunião de amanhã", "cancela o alarme", "cancel the alarm", "pausa", "para trás", "espera que eu vou te mostrar",
+        "cancela o pedido 12", "cancela a minha assinatura", "pode cancelar o pedido 12", "cancel my order", "cancel the 3 pm meeting",
         "para baixo", "para o topo", "para a próxima aba", "para, o vídeo", "para de seguir a Ana Luz", "pare o cronômetro", "pare, o cronômetro",
         "para mim abre o Safari", "stop the timer", "stop sharing",
     ])

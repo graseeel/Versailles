@@ -9,6 +9,7 @@ struct CancelSomethingTests {
         "cancela a reunião das três", "cancela a pizza", "cancel my two o'clock with Dana", "cancela o alarme", "cancela a minha assinatura", "cancela reunião de amanhã",
         "cancel the meeting", "cancel dinner tonight", "por favor cancela a reunião das três", "pode cancelar a consulta de sexta", "please cancel my subscription",
         "cancela o pedido da pizza", "cancel that meeting", "cancela essa reunião", "cancela todos os alarmes",
+        "cancela o pedido 12", "cancela meu pedido", "cancela o pedido de ontem", "cancel my order", "cancel the 3 pm meeting",
     ]
     static let stops = [
         "cancela", "cancela isso", "cancela por favor", "cancel that", "cancel", "cancela tudo", "cancela aí", "cancela agora", "cancela o pedido", "cancela a ação",

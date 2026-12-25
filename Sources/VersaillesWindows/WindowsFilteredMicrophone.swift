@@ -64,8 +64,10 @@ final class WindowsFilteredMicrophone: AudioInput, @unchecked Sendable {
             continuation.finish(throwing: failure)
         }
         lock.withLock { self.pump = pump }
-        continuation.onTermination = { [weak self] _ in
-            Task { await self?.stop() }
+        continuation.onTermination = { [weak self] end in
+            // One that finished is closed already, and by the time this is told another may be open.
+            guard case .cancelled = end else { return }
+            Task { await self?.stop(only: pump) }
         }
         return stream
     }
@@ -96,12 +98,17 @@ final class WindowsFilteredMicrophone: AudioInput, @unchecked Sendable {
         microphone.yield(piece.chunk)
     }
 
+    func stop() async { await stop(only: nil) }
+
     /// The microphone gives what it still had as it closes. That goes out too: it may be the end of what the person said.
-    func stop() async {
-        let pump = lock.withLock { () -> Task<Void, Never>? in
+    /// `only`: nothing when another listening has taken its place.
+    private func stop(only: Task<Void, Never>?) async {
+        let (isOver, pump) = lock.withLock { () -> (Bool, Task<Void, Never>?) in
+            guard only == nil || only == self.pump else { return (true, nil) }
             defer { self.pump = nil }
-            return self.pump
+            return (false, self.pump)
         }
+        guard !isOver else { return }
         await base.stop()
         await pump?.value
     }

@@ -152,6 +152,33 @@ struct WindowsMicrophoneTests {
         #expect(input.latency == .milliseconds(120))
     }
 
+    /// The stop waits for the thread of the sound, which may be handing a piece to the very one being cancelled: each waited for the other.
+    @Test func cancelingWhoListensDoesNotWaitForTheThreadOfTheSound() async throws {
+        let device = FakeWindowsMicrophone(), (stops, stopped) = AsyncStream<DWORD>.makeStream(), (cancels, canceled) = AsyncStream<DWORD>.makeStream()
+        var native = device.opened
+        let stop = native.stop
+        native.stop = { stopped.yield(GetCurrentThreadId()); stop($0) }
+        let input = WindowsAudioInput(device: native), heard = try await input.start(Self.configuration)
+        let (pieces, piece) = AsyncStream<Void>.makeStream()
+        let listening = Task { for try await _ in heard { piece.yield() } }
+        await device.isListenedTo()
+        device.hear([Self.packet(1)])
+        for await _ in pieces { break }
+        // Held until the end: its number is nobody else's meanwhile.
+        let end = DispatchSemaphore(value: 0)
+        Thread {
+            listening.cancel()
+            canceled.yield(GetCurrentThreadId())
+            end.wait()
+        }.start()
+        var stoppedOn = stops.makeAsyncIterator(), canceledOn = cancels.makeAsyncIterator()
+        let (one, other) = (await stoppedOn.next(), await canceledOn.next())
+        end.signal()
+        #expect(one != other)
+        await device.isClosed()
+        withExtendedLifetime(input) {}
+    }
+
     @Test func droppingTheInputStopsTheThreadBeforeItsContextGoesAway() async throws {
         let device = FakeWindowsMicrophone()
         var input: WindowsAudioInput? = WindowsAudioInput(device: device.opened)

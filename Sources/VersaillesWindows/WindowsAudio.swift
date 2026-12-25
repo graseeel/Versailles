@@ -227,7 +227,10 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
         let (stream, chunks) = AsyncThrowingStream<AudioChunk, Error>.makeStream()
         let capture = Capture(chunks: chunks, levels: levels)
         chunks.onTermination = { [weak self, weak capture] _ in
-            if let capture { self?.stopCapture(capture) }
+            guard let self, let capture else { return }
+            // The stop waits for the thread that listens, which may be handing a piece to the very task being cancelled here:
+            // each would wait for the other.
+            DispatchQueue.global().async { self.stopCapture(capture) }
         }
         // Under the lock: a microphone that fails at once is told to a stop that finds what it has to end.
         let startedHandle = lock.withLock { () -> NativeMicrophone.Handle? in

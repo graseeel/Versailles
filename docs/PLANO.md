@@ -22,6 +22,7 @@ Um agente de computer use em tempo real, de código aberto. A pessoa fala ou dig
 | `VersaillesCore` | sim | modelo, eventos, camada local sem modelo (FastPath), diário de ações e undo, política de segurança |
 | `VersaillesProviders` | sim | contratos e conectores de decisão, geração de texto, fala para texto e texto para fala |
 | `VersaillesPlatform` | sim (só protocolos) | tela, acessibilidade, entrada, áudio, overlay, segredos e perfil de hardware |
+| `PortableAccelerate` | sim | as funções do Accelerate que a escuta usa, em Swift puro, para os sistemas sem ele; no Mac, só os testes a usam |
 | `VersaillesRuntime` | sim | roteador, planejador, ciclo do agente, observação, execução, voz, configuração e onboarding |
 | `VersaillesTestSupport` | sim | fakes dos protocolos, usados pelos testes |
 | `VersaillesMac` | não | ScreenCaptureKit, AX, CGEvent, áudio, Parakeet, Keychain e AppKit |

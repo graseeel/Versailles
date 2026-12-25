@@ -8,6 +8,8 @@ var targets: [Target] = [
     .target(name: "VersaillesCore", path: "Sources/VersaillesCore"),
     .target(name: "VersaillesProviders", dependencies: ["VersaillesCore"], path: "Sources/VersaillesProviders"),
     .target(name: "VersaillesPlatform", dependencies: ["VersaillesCore"], path: "Sources/VersaillesPlatform"),
+    // Stands in for Accelerate where there is none. On a Mac only the tests use it, side by side with the original.
+    .target(name: "PortableAccelerate", path: "Sources/PortableAccelerate"),
     .target(
         name: "VersaillesRuntime",
         dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders"],
@@ -100,7 +102,7 @@ targets += [
             .linkedLibrary("wtsapi32"),
         ]
     ),
-    .target(name: "VersaillesWindows", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "CWinUIA", "CWinNative"], path: "Sources", exclude: notShared, sources: ["VersaillesWindows"] + shared),
+    .target(name: "VersaillesWindows", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "PortableAccelerate", "CWinUIA", "CWinNative"], path: "Sources", exclude: notShared, sources: ["VersaillesWindows"] + shared),
     .executableTarget(name: "versailles-win", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "VersaillesWindows"], path: "Sources/versailles-win"),
     .executableTarget(name: "VersaillesWinApp", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "VersaillesWindows"], path: "Sources/VersaillesWinApp"),
     .testTarget(

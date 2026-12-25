@@ -99,6 +99,7 @@ private struct PortableCheckFixture {
             "Sources/VersaillesCore",
             "Sources/VersaillesProviders",
             "Sources/VersaillesPlatform",
+            "Sources/PortableAccelerate",
             "Sources/VersaillesRuntime",
             "Sources/VersaillesTestSupport",
             "Sources/versailles-mcp",

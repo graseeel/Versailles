@@ -337,7 +337,7 @@ extension WindowsPillTests {
         defer { host.stop() }
         let assembly = WindowsSessionAssembly(uiHost: host, secrets: InMemorySecretStore(),
                                               configurationStore: ConfigurationStore(fileURL: bench.folder.appendingPathComponent("providers.json")),
-                                              microphone: recording)
+                                              microphone: recording, voicesFolder: folderWithNoVoices())
         let heard = OSAllocatedUnfairLock<[String]>(initialState: []), hands = HandsThatOnlyCount()
         var hooks = WindowsSessionAssembly.TestHooks()
         hooks.recognizer = WindowsParakeetProvider(hear: { _ in "quanto é 2 mais 2" }, reserve: nil)
@@ -389,7 +389,7 @@ extension WindowsPillTests {
         defer { host.stop() }
         let assembly = WindowsSessionAssembly(uiHost: host, secrets: InMemorySecretStore(),
                                               configurationStore: ConfigurationStore(fileURL: bench.folder.appendingPathComponent("providers.json")),
-                                              microphone: recording)
+                                              microphone: recording, voicesFolder: folderWithNoVoices())
         var hooks = WindowsSessionAssembly.TestHooks()
         hooks.recognizer = WindowsParakeetProvider(hear: { _ in "arruma a janela" }, reserve: nil)
         (hooks.router, hooks.observer, hooks.executor) = (AsksBeforeQuitting(), NotepadInFront(), hands)

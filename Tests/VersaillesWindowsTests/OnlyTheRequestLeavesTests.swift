@@ -106,7 +106,7 @@ struct OnlyTheRequestLeavesTests {
         let pill = FakeOverlay()
         let assembly = WindowsSessionAssembly(overlay: pill, secrets: InMemorySecretStore(),
                                               configurationStore: ConfigurationStore(fileURL: folder.appendingPathComponent("providers.json")),
-                                              microphone: recording)
+                                              microphone: recording, voicesFolder: folderWithNoVoices())
         var hooks = WindowsSessionAssembly.TestHooks()
         hooks.recognizer = here.recognizer(reserve: internet.recognizer)
         (hooks.observer, hooks.executor, hooks.silent) = (NotepadInFront(), HandsThatOnlyCount(), true)

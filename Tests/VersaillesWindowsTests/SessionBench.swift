@@ -7,6 +7,12 @@ import VersaillesRuntime
 import VersaillesTestSupport
 @testable import VersaillesWindows
 
+/// A computer with no voice model on it, whatever is installed on the one that runs the tests: loading a real one takes seconds from
+/// every other test, and its answer is not the test's.
+func folderWithNoVoices() -> URL {
+    FileManager.default.temporaryDirectory.appendingPathComponent("versailles-win-tests-\(UUID().uuidString)", isDirectory: true)
+}
+
 /// A session put together as the app does, with settings of its own in a temporary folder. Nobody is really asked.
 final class SessionBench {
     private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("versailles-win-tests-\(UUID().uuidString)", isDirectory: true)

@@ -35,10 +35,10 @@ extension WindowsSessionAssembly {
         let assistantSpeakers: AssistantSpeakers
         /// Lowers the sound of the computer while the person speaks, and gives it back.
         let volume = ListeningVolume()
-        let models = WindowsVoiceModels()
+        let models: WindowsVoiceModels
 
-        init(microphone: any AudioInput) {
-            self.microphone = microphone
+        init(microphone: any AudioInput, models: WindowsVoiceModels) {
+            (self.microphone, self.models) = (microphone, models)
             // A recording is always there, and comes with no delay.
             let device = microphone as? WindowsAudioInput
             tail = MicrophoneTail(

@@ -14,7 +14,7 @@ struct WindowsSessionWakeTests {
         let assembly = WindowsSessionAssembly(
             secrets: InMemorySecretStore(),
             configurationStore: ConfigurationStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
-            microphone: AgentTestAudioInput(recording: AgentTestWAV(samples: [Int16](repeating: 0, count: 1_600))),
+            microphone: AgentTestAudioInput(recording: AgentTestWAV(samples: [Int16](repeating: 0, count: 1_600))), voicesFolder: folderWithNoVoices(),
             presence: { SessionPresence(observe: { _ in {} }, read: { .init(locked: false, onScreen: true) }) })
         defer { assembly.stopWake() }
         var hooks = WindowsSessionAssembly.TestHooks()
@@ -44,7 +44,7 @@ struct WindowsSessionWakeTests {
         let assembly = WindowsSessionAssembly(
             secrets: InMemorySecretStore(),
             configurationStore: ConfigurationStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
-            microphone: recording,
+            microphone: recording, voicesFolder: folderWithNoVoices(),
             presence: { SessionPresence(observe: { _ in {} }, read: { .init(locked: false, onScreen: true) }) })
         defer { assembly.stopWake() }
         var hooks = WindowsSessionAssembly.TestHooks()
@@ -155,7 +155,7 @@ struct WindowsSessionWakeTests {
         WindowsSessionAssembly(
             secrets: InMemorySecretStore(),
             configurationStore: ConfigurationStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
-            microphone: microphone, presence: { SessionPresence(observe: { _ in {} }, read: { .init(locked: false, onScreen: true) }) })
+            microphone: microphone, voicesFolder: folderWithNoVoices(), presence: { SessionPresence(observe: { _ in {} }, read: { .init(locked: false, onScreen: true) }) })
     }
 
     @Test func aWakeRefusalLogKeepsTheReasonAndCountButNeverTheWords() {
@@ -172,7 +172,7 @@ struct WindowsSessionWakeTests {
         let assembly = WindowsSessionAssembly(
             secrets: InMemorySecretStore(),
             configurationStore: ConfigurationStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
-            microphone: AgentTestAudioInput(recording: AgentTestWAV(samples: [])),
+            microphone: AgentTestAudioInput(recording: AgentTestWAV(samples: [])), voicesFolder: folderWithNoVoices(),
             presence: { SessionPresence(observe: { _ in {} }, read: { .init(locked: false, onScreen: true) }) })
         #expect(assembly.wakeListeningProblem() == nil)
         #expect(await assembly.wakeIsAtRest())

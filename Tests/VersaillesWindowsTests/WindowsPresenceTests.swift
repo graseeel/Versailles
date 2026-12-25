@@ -189,9 +189,12 @@ struct WindowsPresenceTests {
         let harness = PresenceHarness()
         let assembly = WindowsSessionAssembly(
             secrets: InMemorySecretStore(),
-            microphone: WindowsAudioInput(device: FakeWindowsMicrophone().opened),
+            microphone: WindowsAudioInput(device: FakeWindowsMicrophone().opened), voicesFolder: folderWithNoVoices(),
             presence: { harness.makePresence() }
         )
+        var hooks = WindowsSessionAssembly.TestHooks()
+        hooks.recognizer = WindowsParakeetProvider(hear: { _ in "" }, reserve: nil)
+        assembly.use(hooks)
         assembly.applyWakeNow(WakeSettings(isEnabled: isOn, phrases: ["Versailles"], preferredLanguages: ["pt-BR"]))
         await assembly.start()
         for _ in 0..<500 where assembly.presenceForWake.isObserving != isOn { try await Task.sleep(for: .milliseconds(10)) }

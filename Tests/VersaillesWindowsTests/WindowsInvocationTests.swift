@@ -30,9 +30,10 @@ import WinSDK
         recording = AgentTestAudioInput(room: AgentTestRoom(recording: AgentTestWAV(samples: samples), clock: clock, hostTime: WindowsAudioInput.hostTimeNanos))
         assembly = WindowsSessionAssembly(uiHost: host, secrets: InMemorySecretStore(),
                                           configurationStore: ConfigurationStore(fileURL: folder.appendingPathComponent("providers.json")),
-                                          microphone: recording)
+                                          microphone: recording, voicesFolder: folderWithNoVoices())
         var hooks = WindowsSessionAssembly.TestHooks()
         (hooks.router, hooks.observer, hooks.executor) = (AsksBeforeQuitting(), NotepadInFront(), hands)
+        hooks.recognizer = answer.map { words in WindowsParakeetProvider(hear: { _ in words }, reserve: nil) }
         hooks.stopRecognizer = answer.map { WindowsOnDeviceParakeetProvider(inference: HearsOnly(text: $0)) }
         hooks.playback = SoundPlaying(playing)
         hooks.silent = true

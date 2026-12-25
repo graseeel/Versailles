@@ -78,6 +78,28 @@ private struct ShownPill {
     }
 }
 
+/// The colours at these points of the pill, once it came in: it falls from the top and opens before it is there to be read.
+private func stillColours(_ window: HWND, _ points: (_ width: Int, _ dpi: Int) -> [(x: Int, y: Int)]) async -> [UInt32] {
+    var last: [UInt32] = []
+    for _ in 0..<100 {
+        try? await Task.sleep(for: .milliseconds(100))
+        let now = colours(window, points)
+        if now == last, now.contains(where: { $0 != 0 }) { break }
+        last = now
+    }
+    return last
+}
+
+private func colours(_ window: HWND, _ points: (_ width: Int, _ dpi: Int) -> [(x: Int, y: Int)]) -> [UInt32] {
+    var r = RECT()
+    GetWindowRect(window, &r)
+    let screen = GetDC(nil), dc = CreateCompatibleDC(screen), bitmap = CreateCompatibleBitmap(screen, r.right - r.left, r.bottom - r.top)
+    defer { DeleteDC(dc); DeleteObject(bitmap); ReleaseDC(nil, screen) }
+    SelectObject(dc, bitmap)
+    guard PrintWindow(window, dc, UINT(PW_RENDERFULLCONTENT)) else { return [] }
+    return points(Int(r.right - r.left), Int(GetDpiForWindow(window))).map { UInt32(GetPixel(dc, Int32($0.x), Int32($0.y))) }
+}
+
 private func readClipboardText() -> String? {
     for _ in 0..<10 {
         if OpenClipboard(nil) {
@@ -437,30 +459,16 @@ extension WindowsPillTests {
         pill.host.setTheme(.light)
         await pill.overlay.show(state: .thinking, detail: nil)
         _ = await ShownPill.says { $0.contains("Pensando") }
-        try? await Task.sleep(for: .milliseconds(400))
         let window = try #require(ownWindow("VersaillesPill"))
         SetWindowDisplayAffinity(window, DWORD(WDA_NONE))
         defer { SetWindowDisplayAffinity(window, DWORD(WDA_EXCLUDEFROMCAPTURE)) }
-        var r = RECT()
-        GetWindowRect(window, &r)
-        let w = Int(r.right - r.left), h = Int(r.bottom - r.top)
-        let dpi = Int(GetDpiForWindow(window))
-        let screen = GetDC(nil), dc = CreateCompatibleDC(screen), bmp = CreateCompatibleBitmap(screen, Int32(w), Int32(h))
-        defer { DeleteDC(dc); DeleteObject(bmp); ReleaseDC(nil, screen) }
-        SelectObject(dc, bmp)
-        #expect(PrintWindow(window, dc, UINT(PW_RENDERFULLCONTENT)))
         // Sample along the straight top border of the pill card (`y = 18 pt`, skipping the rounded corners).
-        let borderY = 18 * dpi / 96 + 1
-        let startX = w / 2 - 40 * dpi / 96
-        let endX = w / 2 + 40 * dpi / 96
-        var maxJump = 0
-        var prevLum: Int?
-        for x in startX...endX {
-            let px = UInt32(GetPixel(dc, Int32(x), Int32(borderY)))
-            let lum = Int(((px & 0xFF) + ((px >> 8) & 0xFF) + ((px >> 16) & 0xFF)) / 3)
-            if let prev = prevLum { maxJump = max(maxJump, abs(lum - prev)) }
-            prevLum = lum
+        let border = await stillColours(window) { width, dpi in
+            (width / 2 - 40 * dpi / 96...width / 2 + 40 * dpi / 96).map { ($0, 18 * dpi / 96 + 1) }
         }
+        let lums = border.map { Int((($0 & 0xFF) + (($0 >> 8) & 0xFF) + (($0 >> 16) & 0xFF)) / 3) }
+        #expect(lums.contains { $0 > 0 })
+        let maxJump = zip(lums, lums.dropFirst()).map { abs($0 - $1) }.max() ?? 0
         #expect(maxJump < 25, "light border should blend smoothly, max step was \(maxJump)")
     }
 
@@ -615,22 +623,14 @@ extension WindowsPillTests {
         pill.host.setHighContrast(true)
         await pill.overlay.show(state: .thinking, detail: nil)
         _ = await ShownPill.says { $0.contains("Pensando") }
-        try? await Task.sleep(for: .milliseconds(350))
         let window = try #require(ownWindow("VersaillesPill"))
         #expect(IsWindowVisible(window))
         SetWindowDisplayAffinity(window, DWORD(WDA_NONE))
         defer { SetWindowDisplayAffinity(window, DWORD(WDA_EXCLUDEFROMCAPTURE)) }
-        var r = RECT()
-        GetWindowRect(window, &r)
-        let w = Int(r.right - r.left), h = Int(r.bottom - r.top)
-        let screen = GetDC(nil), dc = CreateCompatibleDC(screen), bmp = CreateCompatibleBitmap(screen, Int32(w), Int32(h))
-        defer { DeleteDC(dc); DeleteObject(bmp); ReleaseDC(nil, screen) }
-        SelectObject(dc, bmp)
-        #expect(PrintWindow(window, dc, UINT(PW_RENDERFULLCONTENT)))
         // Sample inside the pill's solid area (to the right of text): matches COLOR_WINDOW.
         let expected = GetSysColor(COLOR_WINDOW)
-        let dpi = Int(GetDpiForWindow(window))
-        let px = GetPixel(dc, Int32(w / 2 + 45 * dpi / 96), Int32(28 * dpi / 96))
+        let solid = await stillColours(window) { [($0 / 2 + 45 * $1 / 96, 28 * $1 / 96)] }
+        let px = try #require(solid.first)
         #expect(abs(Int(px & 0xFF) - Int(expected & 0xFF)) <= 4)
         #expect(abs(Int((px >> 8) & 0xFF) - Int((expected >> 8) & 0xFF)) <= 4)
         #expect(abs(Int((px >> 16) & 0xFF) - Int((expected >> 16) & 0xFF)) <= 4)

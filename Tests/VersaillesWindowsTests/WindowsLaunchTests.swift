@@ -42,6 +42,15 @@ import WinSDK
         #expect(try await opening(launch(), [Self.answering], shortcutWorks: false) == .page(.shortcut))
     }
 
+    @Test func whoChoseLocalOnlyIsNotInsistedWithSetup() async throws {
+        let bench = try Bench()
+        defer { bench.end() }
+        try LocalOnlyChoice.set(true, in: await bench.settings.onboardingStore)
+        #expect(await launch().opening(bench.store, bench.secrets, shortcutWorks: true) == .bar)
+        try LocalOnlyChoice.set(false, in: await bench.settings.onboardingStore)
+        #expect(await launch().opening(bench.store, bench.secrets, shortcutWorks: true) == .welcome)
+    }
+
     @Test func settingsThatCannotBeReadAreShown() async throws {
         let bench = try Bench(saved: [Self.answering])
         defer { bench.end() }

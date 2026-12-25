@@ -73,6 +73,10 @@ struct ProviderPageState {
     /// Detailed report message from the last test in this session (memory only).
     var connectionErrors: [ProviderID: String] = [:]
     var notice: Feedback?
+    /// The local-only choice beside `providers.json` (`onboarding.json`), read and written through `LocalOnlyChoice`.
+    var localOnly = false
+    var localOnlyUnreadable = false
+    var onboardingCompleted = false
     var mode: Mode = .list
     /// In-flight network work (connection test or model listing), cancelled on navigation or edits.
     var activeTask: Task<Void, Never>?
@@ -91,6 +95,8 @@ extension WindowsSettings {
             provider.mode = .list
         case "provider.geminiWrite":
             await enableGeminiForWriting()
+        case "provider.localOnly":
+            await setLocalOnly(value == "1")
         case "provider.edit.enabled":
             editCurrent { $0.entry.enabled = value == "1" }
         case "provider.edit.model":
@@ -227,6 +233,7 @@ extension WindowsSettings {
         hearing.online = provider.hasSavedFile ? WindowsProviderForm.speech(in: provider.configuration) : nil
         await inspectProviders()
         refreshConnectionStatuses()
+        readLocalOnly()
         if case var .edit(state) = provider.mode,
            let fresh = provider.configuration.providers.first(where: { $0.id == state.original.id && $0.effectiveKind == state.original.effectiveKind }) {
             let unchanged = !state.hasUnsavedChanges
@@ -286,6 +293,29 @@ extension WindowsSettings {
 
     private func loadOnboardingState() -> OnboardingState? {
         try? onboardingStore.loadIfPresent()
+    }
+
+    private func readLocalOnly() {
+        provider.onboardingCompleted = loadOnboardingState()?.currentStep == .completed
+        do {
+            provider.localOnly = try LocalOnlyChoice.isOn(in: onboardingStore)
+            provider.localOnlyUnreadable = false
+        } catch {
+            provider.localOnly = false
+            provider.localOnlyUnreadable = true
+        }
+    }
+
+    private func setLocalOnly(_ enabled: Bool) async {
+        do {
+            try LocalOnlyChoice.set(enabled, in: onboardingStore)
+            provider.localOnly = enabled
+            provider.localOnlyUnreadable = false
+            _ = outside.sessionPartsChanged()
+        } catch {
+            provider.localOnlyUnreadable = true
+            provider.notice = .init(tone: .bad, message: text("Não deu para salvar a sua escolha de modo local.", "Your local-mode choice could not be saved."))
+        }
     }
 
     private func refreshConnectionStatuses() {
@@ -861,6 +891,12 @@ extension WindowsSettings {
         }
         for id in invalidated { provider.connectionErrors[id] = nil }
 
+        // A decision key just saved takes the person out of local-only mode, like the welcome does.
+        let keySavedForDecision = proposed.providers.contains { entry in
+            entry.enabled && entry.effectiveKind == .decision && entry.secretRef.map { secretRefs.contains($0) } == true
+        }
+        if key != nil, keySavedForDecision { try? LocalOnlyChoice.set(false, in: onboardingStore) }
+
         await readProvider()
         await refreshWelcomeAfterProviderSave()
         _ = outside.sessionPartsChanged()
@@ -933,6 +969,10 @@ extension WindowsSettings {
             lines += decisionMissingLines
         }
 
+        if provider.localOnly || provider.onboardingCompleted || !provider.hasSavedFile {
+            lines += localOnlyLines
+        }
+
         if let notice = provider.notice {
             lines += [.row(""), .status(notice.tone, notice.message)]
         }
@@ -963,6 +1003,20 @@ extension WindowsSettings {
 
         lines.append(.note(text("Provedores de decisão e geração podem receber seu comando, textos e imagens da tela.",
                                 "Decision and text providers may receive your command, text and images from your screen.")))
+        return lines
+    }
+
+    private var localOnlyLines: [SettingsLine] {
+        var lines: [SettingsLine] = [
+            .row(text("Usar só o modo local, sem internet", "Use only local mode, no internet")),
+            .toggle("provider.localOnly", provider.localOnly,
+                    enabled: !provider.localOnlyUnreadable && !(provider.localOnly && !provider.hasDecisionKey)),
+            .note(text("Comandos simples, como abrir um app ou rolar a página, funcionam. Pedidos que precisam de um modelo, não. A transcrição e a voz são escolhidas à parte.",
+                       "Simple commands, like opening an app or scrolling the page, work. Requests that need a model don't. Transcription and voice are chosen separately.")),
+        ]
+        if provider.localOnlyUnreadable {
+            lines.append(.status(.bad, text("Não deu para ler a sua escolha de modo local.", "Your local-mode choice could not be read.")))
+        }
         return lines
     }
 

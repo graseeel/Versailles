@@ -764,6 +764,24 @@ extension SettingsLine {
         #expect(await Self.providerLines(bench).contains(.group("Falta quem decide")))
     }
 
+    @Test func localOnlyChoicePersistsBesideTheProvidersAndADecisionKeyClearsIt() async throws {
+        let bench = try Bench(saved: [.jev(), .anthropic()])
+        defer { bench.end() }
+        await bench.settings.show(welcome: false)
+        let store = await bench.settings.onboardingStore
+        #expect(try LocalOnlyChoice.isOn(in: store) == false)
+
+        await bench.take("provider.localOnly\t1")
+        #expect(try LocalOnlyChoice.isOn(in: store) == true)
+        #expect(try #require(store.loadIfPresent()).fastPathOnlyMode == true)
+        #expect(await Self.providerLines(bench).contains(.toggle("provider.localOnly", true, enabled: false)),
+                "turned on with no decision key, it stays until a key arrives")
+
+        // Saving a decision key clears the choice, like the welcome does.
+        await bench.take("provider.edit:jev\t", "provider.edit.key\tjev-key-exemplo-1234", "provider.edit.save\t")
+        #expect(try LocalOnlyChoice.isOn(in: store) == false)
+    }
+
     @Test func addingCompatibleSharedKeyAndPresetProvidersPreservesExistingOnes() async throws {
         let bench = try Bench(saved: [.jev(), .anthropic()])
         defer { bench.end() }

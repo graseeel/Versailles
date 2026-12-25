@@ -9,6 +9,11 @@
 
 #include "versailles_win_signature.h"
 
+// Older SDKs call this flag CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED.
+#ifndef CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBEDDED
+#define CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBEDDED CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED
+#endif
+
 #include <string>
 #include <vector>
 

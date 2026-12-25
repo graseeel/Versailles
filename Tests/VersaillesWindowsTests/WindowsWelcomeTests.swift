@@ -401,6 +401,49 @@ import WinSDK
         #expect(footerButton("welcome.next", in: await spokenBench.settings.lines)?.enabled == true)
     }
 
+    @Test func testingWithoutSpeakingCompletesTheDemoAndUnlocksContinue() async throws {
+        final class DemoOutcome: @unchecked Sendable {
+            private let lock = NSLock()
+            var queue: [CalculatorDemoResult] = [.actionFailed, .succeeded]
+            func next() -> CalculatorDemoResult { lock.withLock { queue.isEmpty ? .actionDidNotRun : queue.removeFirst() } }
+        }
+        let outcomes = DemoOutcome()
+        let bench = try Bench {
+            $0.microphone = { .granted }
+            $0.computer = { Self.pc(memoryGiB: 16) }
+            $0.openCalculator = { outcomes.next() }
+            $0.prepareSpokenTest = { nil }
+            $0.isScreenReaderActive = { true }
+        }
+        defer { bench.end() }
+        for model in WindowsVoiceModel.all { try bench.voice.pretendToHave(model) }
+        await bench.settings.start()
+        await bench.settings.show(welcome: true)
+        await bench.take("welcome.next\t", "welcome.next\t", "welcome.next\t", "welcome.skip\t", "welcome.next\t")
+        await bench.settings.welcomeState.spokenPrepareTask?.value
+        #expect(await bench.settings.welcomeState.spokenPhase == .waiting)
+
+        // First attempt fails: explains why and leaves "Test without speaking" enabled to retry.
+        await bench.take("welcome.demo\t")
+        await bench.settings.welcomeState.demoTask?.value
+        let failedLines = await bench.settings.lines
+        #expect(await !bench.settings.welcomeState.state.demoCompleted)
+        #expect(await bench.settings.welcomeState.noticeTone == .bad)
+        #expect(footerButton("welcome.next", in: failedLines)?.enabled == false)
+        #expect(failedLines.contains { if case .button("welcome.demo", _, _, true) = $0 { true } else { false } })
+
+        // Retry succeeds: completes the demo, leaves spoken test idle, and unlocks Finish.
+        await bench.take("welcome.demo\t")
+        await bench.settings.welcomeState.demoTask?.value
+        let doneLines = await bench.settings.lines
+        #expect(await bench.settings.welcomeState.state.demoCompleted)
+        #expect(await bench.settings.welcomeState.spokenPhase == .idle)
+        #expect(bench.settings.takesTheShortcut == false)
+        #expect(footerButton("welcome.next", in: doneLines)?.enabled == true)
+        #expect(await bench.settings.welcomeState.noticeTone == .ok)
+        #expect(await bench.settings.welcomeState.notice?.contains("Calculadora") == true)
+    }
+
     @Test func stepSevenAutoClosesOnlyWithoutScreenReader() async throws {
         // Without screen reader: closes automatically after delay
         let closed = Asked()

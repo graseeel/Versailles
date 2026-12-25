@@ -8,7 +8,7 @@ import Foundation
 public enum SafetyBlockMessage {
     public static func message(
         for evaluation: SafetyEvaluation, step: ActionStep, applicationDisplayName: String? = nil,
-        preferredLanguages languages: [String] = Locale.preferredLanguages
+        preferredLanguages languages: [String] = Locale.preferredLanguages, on system: HostSystem = .current
     ) -> String {
         let reasons = Set(evaluation.reasons)
         if reasons.contains(.controlCharacter) {
@@ -18,9 +18,10 @@ public enum SafetyBlockMessage {
             return ownWindowRefusal(step.action, languages)
         }
         if reasons.contains(.permissionDialog) {
+            let name = SystemNames.on(system).system
             return localizedText(
-                "O \(SystemNames.system) está mostrando um pedido de permissão do sistema. Responda a ele e peça de novo.",
-                "\(SystemNames.system) is showing a system permission request. Answer it, then ask me again.", languages)
+                "O \(name) está mostrando um pedido de permissão do sistema. Responda a ele e peça de novo.",
+                "\(name) is showing a system permission request. Answer it, then ask me again.", languages)
         }
         if reasons.contains(.paymentOrIdentityData) {
             return paymentOrIdentityDataRefusal(in: languages)
@@ -48,8 +49,7 @@ public enum SafetyBlockMessage {
                 "Não consegui saber em que app essa ação ia acontecer, então não fiz.",
                 "I couldn't tell which app this would happen in, so I didn't do it.", languages)
         }
-        let action = SafetyTextAnalysis.actionDescription(
-            step.typed, applicationDisplayName: applicationDisplayName, preferredLanguages: languages)
+        let action = described(step.typed, applicationDisplayName, languages, system)
         return localizedText(
             "Não posso \(action): a segurança do Versailles bloqueou essa ação.",
             "I can't \(action): Versailles blocked that action for safety.", languages)
@@ -64,6 +64,24 @@ public enum SafetyBlockMessage {
             "Dados de cartão, CPF, CNPJ, RG, passaporte e conta bancária eu não preencho, por segurança. Essa parte fica com você.",
             "For your security, I don't fill in card, CPF, CNPJ, ID, passport, or bank account details. That part is up to you.",
             languages)
+    }
+
+    /// The step as the analysis names it, but on Windows with its keys as they are written on the keyboard there.
+    private static func described(_ action: Action, _ applicationDisplayName: String?, _ languages: [String], _ system: HostSystem) -> String {
+        if system == .windows {
+            switch action {
+            case let .press(combo):
+                let keys = combo.written(on: system, english: localizedText("pt", "en", languages) == "en")
+                return localizedText("pressionar \(keys)", "press \(keys)", languages)
+            case let .typeText(text, _):
+                let count = SafetyTextAnalysis.returnKeyCount(in: text), key = SystemNames.on(system).returnKey
+                guard count > 0 else { break }
+                let times = count == 1 ? "" : localizedText(" \(count) vezes", " \(count) times", languages)
+                return localizedText("digitar texto e apertar \(key)\(times)", "type text and press \(key)\(times)", languages)
+            default: break
+            }
+        }
+        return SafetyTextAnalysis.actionDescription(action, applicationDisplayName: applicationDisplayName, preferredLanguages: languages)
     }
 
     private static func ownWindowRefusal(_ action: Action, _ languages: [String]) -> String {

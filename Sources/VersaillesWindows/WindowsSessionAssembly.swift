@@ -59,7 +59,6 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// Guards what is below.
     let stateLock = NSLock()
     var voiceState: VoiceState
-    var screenState = ScreenState()
     /// The grammar of the session there is.
     var fastPath: FastPathEngine?
     var test = TestHooks()
@@ -298,7 +297,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         install: Bool
     ) async -> (coordinator: SessionCoordinator, called: CalledVoiceIO, fastPath: FastPathEngine?) {
         // The first request may be for an app of the Store.
-        await stateLock.withLock { screenState.readingApplications }?.value
+        await installedApplicationsMonitor.currentReading?.value
         let registry = await buildRegistry()
         let hooks = stateLock.withLock { test }
         let router: any TurnRouter

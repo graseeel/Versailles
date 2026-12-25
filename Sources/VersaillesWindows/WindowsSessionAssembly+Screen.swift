@@ -6,11 +6,6 @@ import WinSDK
 
 // The ports of the screen, of the applications and of the gate.
 extension WindowsSessionAssembly {
-    /// What the screen keeps from one session to the next. Under `stateLock`.
-    struct ScreenState {
-        var readingApplications: Task<Void, Never>?
-    }
-
     func connectScreen(to dependencies: inout SessionCoordinator.Dependencies) {
         dependencies.gateContextEnrichmentProvider = SessionGateEnrichment(
             readAddress: { [accessibility] in await accessibility.address(of: $0) },
@@ -110,7 +105,6 @@ extension WindowsSessionAssembly {
     /// again when a name is not found, for what was installed meanwhile: at most every 5 s, as on the Mac.
     func readApplications() {
         installedApplicationsMonitor.refresh()
-        screenState.readingApplications = installedApplicationsMonitor.currentReading
     }
 
     private var welcomeIsOver: Bool {

@@ -26,6 +26,8 @@ enum UpdateTransferError: Error, Equatable {
 
 /// The digest of what was brought, on this computer.
 enum UpdateDigest {
+    private static let chunkBytes = 1 << 20
+
     static func sha256(_ data: Data) -> String {
         #if canImport(CryptoKit)
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
@@ -40,15 +42,20 @@ enum UpdateDigest {
         #endif
     }
 
-    static func sha256(of file: URL) -> String? {
+    static func sha256(of file: URL) throws -> String {
         #if canImport(CryptoKit)
-        guard let data = try? Data(contentsOf: file) else { return nil }
-        return sha256(data)
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while let chunk = try autoreleasepool(invoking: { try handle.read(upToCount: chunkBytes) }), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
         #else
         var hex = [CChar](repeating: 0, count: 65)
-        return file.path.withCString {
-            versailles_win_sha256($0, &hex) == 1 ? String(decoding: hex.prefix(64).map { UInt8(bitPattern: $0) }, as: UTF8.self) : nil
-        }
+        let ok = file.path.withCString { versailles_win_sha256($0, &hex) == 1 }
+        guard ok else { throw CocoaError(.fileReadUnknown) }
+        return String(decoding: hex.prefix(64).map { UInt8(bitPattern: $0) }, as: UTF8.self)
         #endif
     }
 }
@@ -96,7 +103,9 @@ struct UpdateTransfer: Sendable {
 
     private func run(_ url: URL, limit: Int, file: URL?, metered: Bool) async throws -> (Data, Receiver.Received) {
         guard source.allows(url) else { throw UpdateTransferError.foreignAddress }
+        #if !os(macOS)
         if url.isFileURL { return try read(url, limit: limit, file: file) }
+        #endif
         if !metered, UpdateNetwork.isMetered() { throw UpdateTransferError.networkNotForThis }
         let receiver = try Receiver(source: source, limit: limit, file: file)
         #if os(Windows)
@@ -117,7 +126,7 @@ struct UpdateTransfer: Sendable {
                 throw error
             }
             receiver.close()
-            return receiver.result()
+            return try receiver.result()
         }
         #endif
         let configuration = URLSessionConfiguration.ephemeral
@@ -147,6 +156,7 @@ struct UpdateTransfer: Sendable {
         } onCancel: { task.cancel() }
     }
 
+    #if !os(macOS)
     /// A feed of this computer, read as a file: URLSession does not open every file URL the same way on every system.
     private func read(_ url: URL, limit: Int, file: URL?) throws -> (Data, Receiver.Received) {
         let data = try Data(contentsOf: url)
@@ -159,13 +169,9 @@ struct UpdateTransfer: Sendable {
     }
 
     private func write(_ data: Data, to file: URL) throws {
-        #if os(macOS)
-        guard FileManager.default.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600])
-        else { throw CocoaError(.fileWriteUnknown) }
-        #else
         try data.write(to: file, options: .atomic)
-        #endif
     }
+    #endif
 }
 
 /// Whether this network is one the person pays for by the amount, or asked to spare.
@@ -186,7 +192,11 @@ private final class Receiver: NSObject, URLSessionDataDelegate, @unchecked Senda
     private let source: UpdateSource
     private let limit: Int
     private let file: FileHandle?
+    #if canImport(CryptoKit)
+    private var digest = SHA256()
+    #else
     private let written: URL?
+    #endif
     private var data = Data()
     private var bytes = 0
     private var failure: (any Error)?
@@ -195,7 +205,9 @@ private final class Receiver: NSObject, URLSessionDataDelegate, @unchecked Senda
     init(source: UpdateSource, limit: Int, file: URL?) throws {
         self.source = source
         self.limit = limit
+        #if !canImport(CryptoKit)
         written = file
+        #endif
         if let file {
             #if os(macOS)
             guard FileManager.default.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600])
@@ -245,14 +257,27 @@ private final class Receiver: NSObject, URLSessionDataDelegate, @unchecked Senda
     func append(_ piece: Data) throws {
         bytes += piece.count
         guard bytes <= limit else { throw UpdateTransferError.wrongSize }
-        if let file { try file.write(contentsOf: piece) } else { data.append(piece) }
+        if let file {
+            try file.write(contentsOf: piece)
+            #if canImport(CryptoKit)
+            digest.update(data: piece)
+            #endif
+        } else { data.append(piece) }
     }
 
     func close() { try? file?.close() }
 
-    func result() -> (Data, Received) {
-        let digest = written.flatMap(UpdateDigest.sha256(of:)) ?? UpdateDigest.sha256(data)
-        return (data, Received(bytes: bytes, sha256: digest))
+    func result() throws -> (Data, Received) {
+        #if canImport(CryptoKit)
+        let sha256 = file == nil ? UpdateDigest.sha256(data) : digest.finalize().map { String(format: "%02x", $0) }.joined()
+        #else
+        let sha256 = if let written {
+            try UpdateDigest.sha256(of: written)
+        } else {
+            UpdateDigest.sha256(data)
+        }
+        #endif
+        return (data, Received(bytes: bytes, sha256: sha256))
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
@@ -264,8 +289,11 @@ private final class Receiver: NSObject, URLSessionDataDelegate, @unchecked Senda
         #else
         let ending = failure ?? error
         #endif
-        if let ending { continuation?.resume(throwing: ending) } else {
-            continuation?.resume(returning: result())
+        if let ending {
+            continuation?.resume(throwing: ending)
+        } else {
+            do { continuation?.resume(returning: try result()) }
+            catch { continuation?.resume(throwing: error) }
         }
         continuation = nil
     }

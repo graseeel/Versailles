@@ -73,6 +73,7 @@ WakeController.Environment.actsAtOnce: V22c
 WakeController.Environment.closesMicrophoneFirst: V22c
 WakeController.callBegan: V22c
 WakeController.callGivenUp(): V22c
+WakeController.endWindow(): V29 — the shortcut window closes in endOpenWindow(); the name window connection is left to 8c-3
 WakeController.isItsTargetHere: V30
 WakeController.mayGoOn: V29
 WakeController.measure: V22d
@@ -86,6 +87,7 @@ WakeController.secondReader: V22d
 WakeController.takenBack: V31
 WakeController.transcripts: V22c
 WakeController.wordsInDoubtTaken(): V31
+WakeListener.endFollowUp(): V29 — reached through WakeController.endWindow(); the name window connection is left to 8c-3
 WakeListener.settle(): V22c
 
 [8c the rest of the voice, for whoever comes first]

@@ -50,6 +50,10 @@ public struct SessionCoordinatorConfiguration: Hashable, Sendable {
     public var explanationDisplayDuration: Duration
     /// The shortcut held to answer a question, as a person reads it ("Fn+Control"). Nil: only the button answers.
     public var answerShortcut: String?
+    /// Whose applications make a new item, and whose folders the words name: the identifiers of the Mac, or the
+    /// executables and shell folders of Windows. The assemblies leave the current system; a session that simulates
+    /// the other system says so.
+    public var system: HostSystem
 
     public init(
         maxStepsPerTurn: Int = 12,
@@ -74,8 +78,10 @@ public struct SessionCoordinatorConfiguration: Hashable, Sendable {
         openedApplicationFrontTimeout: Duration = .seconds(3),
         launchedApplicationFrontTimeout: Duration = .seconds(8),
         explanationDisplayDuration: Duration = .seconds(3),
-        answerShortcut: String? = nil
+        answerShortcut: String? = nil,
+        system: HostSystem = .current
     ) {
+        self.system = system
         self.answerShortcut = answerShortcut
         self.maxStepsPerTurn = max(1, maxStepsPerTurn)
         self.turnTimeLimit = turnTimeLimit
@@ -3031,7 +3037,7 @@ public actor SessionCoordinator {
                 if let ofTheirText, !readings.contains(where: { $0.asked.kind == .compose }),
                    await askToChange(ofTheirText, transcript: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) { return }
             } else if isANewRequest, place == nil, dependencies.recentRequest.conversation.isForSomebodyThere(
-                transcript, on: currentObservation?.snapshot, now: timeSource.now(), with: FastPathEngine(appResolver: applicationResolver)) {
+                transcript, on: currentObservation?.snapshot, now: timeSource.now(), with: FastPathEngine(appResolver: applicationResolver, system: configuration.system)) {
                 // Said too late for the text it would change, and of nothing else that is there: no model is asked whom it was for.
                 diagnose("set aside reason=tooLateForTheText")
                 await dependencies.router.cancelSpeculation()
@@ -3041,7 +3047,7 @@ public actor SessionCoordinator {
             turnRequestedNewItem = turnRequestedNewItem ?? turnItem?.kind
             // "Resume essa página nas notas" too is for a new note, and not for the one the application opens on.
             if isANewRequest, turnRequestedNewItem == nil, transcript.origin.isDeliberate || !transcript.mayBeTheLoudspeaker,
-               let asked = FastPathEngine(appResolver: applicationResolver).placeForWhatIsShown(in: transcript.text),
+               let asked = FastPathEngine(appResolver: applicationResolver, system: configuration.system).placeForWhatIsShown(in: transcript.text),
                WritingPlan.editor(on: currentObservation, named: .named(asked.name)) == nil { turnRequestedNewItem = asked.kind }
 
             // A request about a position or a control of a player whose controls are hidden: the pointer brings
@@ -8541,14 +8547,14 @@ public actor SessionCoordinator {
             let title = await commandNMenuTitle(of: front, from: probe)
             guard canContinueGeneration(generation) else { return .here }
             if title == nil { diagnose("newItem menu probe unavailable app=\(front.bundleID ?? "?") kind=\(kind.rawValue)") }
-            let isKnown = ItemApplications.kinds(madeBy: front.bundleID).contains(kind) || title.map { ItemApplications.menuItem($0, names: kind) } == true
+            let isKnown = ItemApplications.kinds(madeBy: front.bundleID, on: configuration.system).contains(kind) || title.map { ItemApplications.menuItem($0, names: kind) } == true
             if isKnown { return .here }
             if !isCertain {
                 if turnOpenedApplication != nil || saidHere || !ItemApplications.needsSaying(kind, isMail: isMail) {
-                    if ItemApplications.isMade(kind, by: front.bundleID, menuItem: title, isMail: isMail) { return .here }
-                } else if ItemApplications.says(kind, by: front.bundleID, menuItem: title, isMail: isMail)
+                    if ItemApplications.isMade(kind, by: front.bundleID, menuItem: title, isMail: isMail, on: configuration.system) { return .here }
+                } else if ItemApplications.says(kind, by: front.bundleID, menuItem: title, isMail: isMail, on: configuration.system)
                             // Their mail application, unless it is one that makes none: a browser set for mail.
-                            || isMail && ItemApplications.isMade(kind, by: front.bundleID, menuItem: title, isMail: true)
+                            || isMail && ItemApplications.isMade(kind, by: front.bundleID, menuItem: title, isMail: true, on: configuration.system)
                                 && Self.sameApplication(applicationResolver?.defaultMailApplication().map(Self.reference(to:)), front) {
                     return .here
                 }
@@ -8565,7 +8571,7 @@ public actor SessionCoordinator {
             return .model(note: isMail ? NewItemPlace.messageNote(application: front.name) : Self.missingItemNote(application: front.name, kind: kind, on: system), isPossible: isMail)
         }
         let mayBeThePage = saidHere ? await pageSpeaksOfItems() : false
-        let (maker, titles) = await NewItemPlace(resolver: applicationResolver, listing: dependencies.openApplications, probe: probe, timeSource: timeSource)
+        let (maker, titles) = await NewItemPlace(resolver: applicationResolver, listing: dependencies.openApplications, probe: probe, timeSource: timeSource, system: configuration.system)
             .choose(kind, isMail: isMail, besides: front, knowing: commandNMenuTitleCache)
         guard canContinueGeneration(generation) else { return .here }
         commandNMenuTitleCache.merge(titles) { $1 }
@@ -9143,7 +9149,7 @@ public actor SessionCoordinator {
         guard newItem.newItemKind == .message, let probe = dependencies.newItemMenuProbe else { return .ready }
         // The application for e-mail is the one the person chose, and nobody knows what its shortcut makes.
         let title = await commandNMenuTitle(of: opened, from: probe)
-        guard !ItemApplications.isMade(.message, by: opened.bundleID, menuItem: title, isMail: true) else { return .ready }
+        guard !ItemApplications.isMade(.message, by: opened.bundleID, menuItem: title, isMail: true, on: configuration.system) else { return .ready }
         turnMissingItemNotice = NewItemPlace.messageNote(application: opened.name)
         return .model
     }
@@ -9216,7 +9222,7 @@ public actor SessionCoordinator {
 
     /// Nil when only the shortcut is known, sent while the person spoke to an application that nobody knows.
     private func kindOfItem(in application: AppRef) -> NewItemKind? {
-        turnItem?.kind ?? (ItemApplications.kinds(madeBy: application.bundleID).contains(.note) ? .note : nil)
+        turnItem?.kind ?? (ItemApplications.kinds(madeBy: application.bundleID, on: configuration.system).contains(.note) ? .note : nil)
     }
 
     /// Why the field with the focus is not the one of the new item; nil when it is. Until an item opens, the focus is in the one that was
@@ -9368,7 +9374,7 @@ public actor SessionCoordinator {
     /// names what is never written.
     private func namedPlace(in transcript: Transcript) -> TextPlace? {
         guard transcript.origin.isDeliberate || !transcript.mayBeTheLoudspeaker, turnWithheldKinds.isEmpty else { return nil }
-        return FastPathEngine(appResolver: applicationResolver).textPlace(in: transcript.text)
+        return FastPathEngine(appResolver: applicationResolver, system: configuration.system).textPlace(in: transcript.text)
     }
 
     /// "Escreve um poema nas notas", "anota nas notas: comprar pão": in a new note, with no model to plan it. With the cursor in one already
@@ -9485,7 +9491,7 @@ public actor SessionCoordinator {
 
     /// The page of text that `application` makes with its new-item shortcut, by the table of the known ones, else by its menu.
     private func pageOfText(madeBy application: AppRef) async -> NewItemKind? {
-        let pages: [NewItemKind] = [.note, .document, .file], known = ItemApplications.kinds(madeBy: application.bundleID)
+        let pages: [NewItemKind] = [.note, .document, .file], known = ItemApplications.kinds(madeBy: application.bundleID, on: configuration.system)
         guard known.isEmpty else { return pages.first(where: known.contains) }
         guard !ItemApplications.makesNone(application.bundleID), let probe = dependencies.newItemMenuProbe,
               let title = await commandNMenuTitle(of: application, from: probe) else { return nil }

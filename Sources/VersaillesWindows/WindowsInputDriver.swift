@@ -231,6 +231,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
             try Self.refuseIfOutOfReach()
             try move(to: point)
         case let .mouseDown(button, at: point):
+            try Self.refuseIfOutOfReach()
             try move(to: point)
             hands.withLock { _ = $0.buttons.insert(button) }
             try send([mouseInput(button, isDown: true)])
@@ -401,13 +402,22 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     /// An app opened as administrator, or a Windows password or permission window, throws away keys and clicks without a word.
     static func refuseIfOutOfReach() throws {
         guard let front = foregroundWindow() else { return }
-        let program = executableStem(ofPath: processExecutablePath(pid: front.pid) ?? "").lowercased()
-        if ["consent", "credentialuibroker", "logonui", "lockapp"].contains(program) {
-            throw VersaillesError.invalidInput("Windows is asking for a password or a permission, and only the person can answer")
+        let program = executableStem(ofPath: processExecutablePath(pid: front.pid) ?? "")
+        if let message = reachRefusal(program: program, frontElevated: Self.isElevated(front.pid),
+                                       selfElevated: Self.isElevated(Int32(bitPattern: GetCurrentProcessId()))) {
+            throw VersaillesError.invalidInput(message)
         }
-        if Self.isElevated(front.pid), !Self.isElevated(Int32(bitPattern: GetCurrentProcessId())) {
-            throw VersaillesError.invalidInput("That program was opened as administrator, and this one cannot reach it")
+    }
+
+    /// Why the window in front cannot be reached, or nil when it can. A window of our own elevation can be reached.
+    static func reachRefusal(program: String, frontElevated: Bool, selfElevated: Bool) -> String? {
+        if ["consent", "credentialuibroker", "logonui", "lockapp"].contains(program.lowercased()) {
+            return "Windows is asking for a password or a permission, and only the person can answer"
         }
+        if frontElevated, !selfElevated {
+            return "That program was opened as administrator, and this one cannot reach it"
+        }
+        return nil
     }
 
     static func isElevated(_ pid: Int32) -> Bool {
@@ -537,12 +547,16 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
             }
         }
         if ["print-screen", "show-desktop"].contains(combo.key) { heldVirtualKeys.append(WORD(VK_LWIN)) }
+        // .function has no Windows modifier key; it is dropped rather than
+        // mapped to something unrelated.
+        let stroke = try keyStroke(for: chord.key)
+        // The key of this keyboard for a punctuation sign may only type it shifted (on the Brazilian keyboard, for
+        // instance, a sign sits shifted on its key): pressing it plain would type the sign under it.
+        if stroke.shift, !heldVirtualKeys.contains(WORD(VK_SHIFT)) { heldVirtualKeys.append(WORD(VK_SHIFT)) }
         for virtualKey in heldVirtualKeys {
             inputs.append(keyInput(virtualKey: virtualKey, agentTag: agentTag))
         }
-        // .function has no Windows modifier key; it is dropped rather than
-        // mapped to something unrelated.
-        let (key, extended) = try virtualKey(for: chord.key)
+        let (key, extended) = (stroke.key, stroke.extended)
         let flags = extended ? DWORD(KEYEVENTF_EXTENDEDKEY) : 0
         inputs.append(keyInput(virtualKey: key, flags: flags, agentTag: agentTag))
         inputs.append(keyInput(virtualKey: key, flags: flags | DWORD(KEYEVENTF_KEYUP), agentTag: agentTag))
@@ -554,37 +568,43 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
 
     /// Internal (not private) so tests can exercise the key table.
     static func virtualKey(for canonicalKey: String) throws -> (WORD, Bool) {
-        let named: [String: (UInt32, Bool)] = [
-            "return": (0x0D, false), "escape": (0x1B, false), "tab": (0x09, false),
-            "space": (0x20, false), "delete": (0x08, false), "forward-delete": (0x2E, true),
-            "home": (0x24, true), "end": (0x23, true), "page-up": (0x21, true),
-            "page-down": (0x22, true), "up": (0x26, true), "down": (0x28, true),
-            "left": (0x25, true), "right": (0x27, true),
-            "comma": (Self.punctuation(",", fallback: 0xBC), false), "period": (Self.punctuation(".", fallback: 0xBE), false),
-            "slash": (Self.punctuation("/", fallback: 0xBF), false),
-            "backslash": (Self.punctuation("\\", fallback: 0xDC), false), "minus": (Self.punctuation("-", fallback: 0xBD), false),
-            "equal": (Self.punctuation("=", fallback: 0xBB), false),
-            "left-bracket": (Self.punctuation("[", fallback: 0xDB), false), "right-bracket": (Self.punctuation("]", fallback: 0xDD), false),
-            "semicolon": (Self.punctuation(";", fallback: 0xBA), false), "quote": (Self.punctuation("'", fallback: 0xDE), false),
-            "grave": (Self.punctuation("`", fallback: 0xC0), false),
-            "media-play-pause": (0xB3, true), "media-next": (0xB0, true), "media-previous": (0xB1, true),
-            "volume-up": (0xAF, true), "volume-down": (0xAE, true), "volume-mute": (0xAD, true),
-            "print-screen": (0x2C, true), "show-desktop": (0x44, false), "start-menu": (0x5B, true),
+        let stroke = try keyStroke(for: canonicalKey)
+        return (stroke.key, stroke.extended)
+    }
+
+    /// The key, its extended flag, and whether this keyboard types it only shifted.
+    static func keyStroke(for canonicalKey: String) throws -> (key: WORD, extended: Bool, shift: Bool) {
+        let named: [String: (UInt32, Bool, Bool)] = [
+            "return": (0x0D, false, false), "escape": (0x1B, false, false), "tab": (0x09, false, false),
+            "space": (0x20, false, false), "delete": (0x08, false, false), "forward-delete": (0x2E, true, false),
+            "home": (0x24, true, false), "end": (0x23, true, false), "page-up": (0x21, true, false),
+            "page-down": (0x22, true, false), "up": (0x26, true, false), "down": (0x28, true, false),
+            "left": (0x25, true, false), "right": (0x27, true, false),
+            "comma": Self.punctuation(",", fallback: 0xBC), "period": Self.punctuation(".", fallback: 0xBE),
+            "slash": Self.punctuation("/", fallback: 0xBF),
+            "backslash": Self.punctuation("\\", fallback: 0xDC), "minus": Self.punctuation("-", fallback: 0xBD),
+            "equal": Self.punctuation("=", fallback: 0xBB),
+            "left-bracket": Self.punctuation("[", fallback: 0xDB), "right-bracket": Self.punctuation("]", fallback: 0xDD),
+            "semicolon": Self.punctuation(";", fallback: 0xBA), "quote": Self.punctuation("'", fallback: 0xDE),
+            "grave": Self.punctuation("`", fallback: 0xC0),
+            "media-play-pause": (0xB3, true, false), "media-next": (0xB0, true, false), "media-previous": (0xB1, true, false),
+            "volume-up": (0xAF, true, false), "volume-down": (0xAE, true, false), "volume-mute": (0xAD, true, false),
+            "print-screen": (0x2C, true, false), "show-desktop": (0x44, false, false), "start-menu": (0x5B, true, false),
         ]
         if let entry = named[canonicalKey] {
-            return (WORD(entry.0), entry.1)
+            return (WORD(entry.0), entry.1, entry.2)
         }
         if let rangeIndex = canonicalKey.firstIndex(where: { _ in true }), canonicalKey.count == 1 {
             let character = canonicalKey[rangeIndex]
             if character.isLetter, let ascii = character.asciiValue {
-                return (WORD(ascii & 0xDF), false) // VK_A...VK_Z layout-independent
+                return (WORD(ascii & 0xDF), false, false) // VK_A...VK_Z layout-independent
             }
             if character.isNumber, let ascii = character.asciiValue {
-                return (WORD(ascii), false) // VK_0...VK_9
+                return (WORD(ascii), false, false) // VK_0...VK_9
             }
         }
         if canonicalKey.hasPrefix("f"), let number = Int(canonicalKey.dropFirst()), (1...24).contains(number) {
-            return (WORD(0x6F + number), false) // VK_F1...VK_F24
+            return (WORD(0x6F + number), false, false) // VK_F1...VK_F24
         }
         // No fallback: every canonical key is listed above, so an unmapped
         // key (e.g. f13 before this table covered it) must fail loudly
@@ -592,12 +612,19 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         throw VersaillesError.invalidInput("No Windows virtual key for canonical key: \(canonicalKey)")
     }
 
-    /// The key that types `character` on the keyboard of the window in front. The American codes stay when Windows cannot say.
-    static func punctuation(_ character: Character, fallback: UInt32) -> UInt32 {
+    /// The key that types `character` on the keyboard of the window in front, with the Shift it may need. The American
+    /// codes stay when Windows cannot say.
+    static func punctuation(_ character: Character, fallback: UInt32) -> (UInt32, Bool, Bool) {
         let thread = GetWindowThreadProcessId(GetForegroundWindow(), nil)
         let scan = VkKeyScanExW(WCHAR(character.unicodeScalars.first?.value ?? 0), GetKeyboardLayout(thread))
-        guard scan != -1 else { return fallback }
-        return UInt32(scan & 0xFF)
+        let decoded = Self.decodePunctuation(scan, fallback: fallback)
+        return (decoded.key, false, decoded.shift)
+    }
+
+    /// What `VkKeyScanExW` answers: the key in the low byte, the state it needs in the next (1 is Shift).
+    static func decodePunctuation(_ scan: Int32, fallback: UInt32) -> (key: UInt32, shift: Bool) {
+        guard scan != -1 else { return (fallback, false) }
+        return (UInt32(bitPattern: scan) & 0xFF, scan & 0x100 != 0)
     }
 }
 

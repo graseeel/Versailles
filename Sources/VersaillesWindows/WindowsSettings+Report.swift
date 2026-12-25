@@ -34,8 +34,9 @@ extension WindowsSettings {
         report.snapshot = nil
         report.logFailed = false
         let revision = privacy.revision
+        let voice = report.voice
         do {
-            let builder = FailureReportBuilder(store: log, environment: environment)
+            let builder = FailureReportBuilder(store: log, environment: environment, voice: { voice })
             let snapshot = try await builder.makePackage()
             guard revision == privacy.revision else { return }
             report.snapshot = snapshot

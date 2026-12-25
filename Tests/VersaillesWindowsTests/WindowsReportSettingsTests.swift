@@ -23,6 +23,7 @@ struct WindowsReportSettingsTests {
         languages: [String] = ["pt-BR"],
         saved: [ConfiguredProvider]? = nil,
         sender: (any FailureReportSending)? = nil,
+        voice: (@Sendable () async -> FailureReportVoice?)? = nil,
         copy: (@Sendable (String) -> Bool)? = nil,
         save: (@Sendable (Data) -> Bool?)? = nil
     ) throws -> (Bench, FailureLogStore, TraceLogFile) {
@@ -35,6 +36,7 @@ struct WindowsReportSettingsTests {
             outside.failureLog = log
             outside.removeTraceLogs = { trace.removeAllFiles() }
             outside.reportEnvironment = { env }
+            if let voice { outside.reportVoice = voice }
             outside.reportSender = sender
             if let copy { outside.copyToClipboard = copy }
             if let save { outside.saveReportFile = save }
@@ -246,6 +248,28 @@ struct WindowsReportSettingsTests {
         }
         try Data("https://reports.example.com/failures\n".utf8).write(to: file)
         #expect(WindowsSettings.configuredReportEndpoint(beside: program)?.absoluteString == "https://reports.example.com/failures")
+    }
+
+    @Test func reportPreviewIncludesVoiceDataWithoutAppleModel() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let voice = FailureReportVoice(
+            appleModel: nil, recognizerFailures: 1, noise: 0.01, minimum: 0.02,
+            loudestVoice: 0.3, microphone: .bluetooth, sampleRate: 48_000, channels: 1
+        )
+        let (bench, _, _) = try makeBench(directory: directory, voice: { voice })
+        defer { bench.end() }
+
+        await bench.settings.showReport()
+        let lines = await bench.settings.reportPage
+        let preview = try #require(lines.compactMap { line -> String? in
+            if case let .preview(text, _) = line { return text }
+            return nil
+        }.first)
+        #expect(preview.contains("\"voice\""))
+        #expect(preview.contains("\"bluetooth\""))
+        #expect(preview.contains("48000"))
+        #expect(!preview.contains("appleModel"))
     }
 
     @Test func reportWithoutSenderHidesSendButton() async throws {

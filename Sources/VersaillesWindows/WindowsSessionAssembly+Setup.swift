@@ -125,11 +125,11 @@ extension WindowsSessionAssembly {
         stateLock.withLock { voiceState.spokenTestCapture = capture }
         do {
             try await capture.start(locale: Self.speechLocale(), onWords: onWords)
-            await MainActor.run { voiceTestListens(true) }
+            await voiceTestListens(true)
             return nil
         } catch {
             stateLock.withLock { voiceState.spokenTestCapture = nil }
-            await MainActor.run { voiceTestListens(false) }
+            await voiceTestListens(false)
             return VoiceProblem.describing(error).message()
         }
     }
@@ -143,7 +143,7 @@ extension WindowsSessionAssembly {
             return .cancelled
         }
         let (transcript, error) = await capture.finish()
-        await MainActor.run { voiceTestListens(false) }
+        await voiceTestListens(false)
         let text = transcript?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if let transcript, !text.isEmpty {
             let grammar = stateLock.withLock { fastPath } ?? makeFastPath(over: catalog)
@@ -165,7 +165,7 @@ extension WindowsSessionAssembly {
             return voiceState.spokenTestCapture
         }) else { return }
         await capture.cancel()
-        await MainActor.run { voiceTestListens(false) }
+        await voiceTestListens(false)
     }
 
     /// Before the microphone: with nothing to understand it, or nothing to open, it would only end in "listening was interrupted".

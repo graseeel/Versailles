@@ -2667,6 +2667,7 @@ public actor SessionCoordinator {
         turnDialogChanged = false
         (turnChosenItem, turnWrongItem) = (nil, nil)
         turnPointer = nil
+        pointerLeft = nil
         turnThread = nil
         turnText = nil
         turnTextField = nil
@@ -2980,10 +2981,8 @@ public actor SessionCoordinator {
             // Nor does the pointer move for them.
             let inAPost = isUnaddressed ? (video: nil, isMeant: false) : await videoWithoutControls(transcript, on: initialObservation.snapshot)
             if let video = inAPost.video {
-                guard try await bringUpControls(of: video.surface, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) else { return }
+                guard try await showControls(of: video, for: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) else { return }
                 routingObservation = currentObservation ?? initialObservation
-                let isThere = await videoWithoutControls(transcript, on: routingObservation.snapshot).video == nil
-                diagnose("video controls revealed found=\(isThere)")
                 route = nil
                 await dependencies.router.cancelSpeculation()
             }
@@ -3112,6 +3111,10 @@ public actor SessionCoordinator {
                 if ActionExecutor.isCovered(redecisionReason), turnIsAboutPlayer {
                     try await uncoverPlayer(for: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps,
                                             generation: generation)
+                }
+                // The video put its buttons away between the reading and the press.
+                if inAPost.isMeant, let screen = currentObservation?.snapshot, let video = await videoWithoutControls(transcript, on: screen).video {
+                    guard try await showControls(of: video, for: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) else { return }
                 }
                 guard let newObservation = currentObservation else {
                     guard canContinueGeneration(generation) else { return }
@@ -3886,15 +3889,32 @@ public actor SessionCoordinator {
     private func pointerForItem() async -> Point? {
         if case .item? = turnIntent { return await dependencies.executor.pointerSurroundings().pointer }
         guard let request = turnRequest?.transcript, VideosOnScreen.request(in: request) != nil else { return nil }
+        if let pointerLeft { return pointerLeft }
         return await dependencies.executor.pointerSurroundings().pointer
     }
+
+    /// Where the person had the pointer before it was brought to a video of theirs, in this turn.
+    private var pointerLeft: Point??
 
     /// "Coloca o vídeo da Ana em tela cheia": hers, when its controls are not there yet. Only the pointer over it brings them.
     private func videoWithoutControls(_ transcript: Transcript, on screen: AccessibilitySnapshot) async -> (video: VideosOnScreen.Video?, isMeant: Bool) {
         guard let request = VideosOnScreen.request(in: transcript) else { return (nil, false) }
         let videos = VideosOnScreen(screen)
-        guard !videos.videos.isEmpty, let video = videos.find(request, pointer: await pointerForItem()) else { return (nil, false) }
-        return (videos.move(request.act, on: video) == .hidden ? video : nil, true)
+        guard !videos.videos.isEmpty, case let (video?, why) = videos.choose(request, pointer: await pointerForItem(), looks: pointerLeft == nil) else { return (nil, false) }
+        return (why == .hiding || videos.move(request.act, on: video) == .hidden ? video : nil, true)
+    }
+
+    /// Brings up the controls of `video`. One that only seemed to play leaves the request to another, which may hide its own too: that is
+    /// the last one looked at. False when the turn ended on the way.
+    private func showControls(
+        of video: VideosOnScreen.Video, for transcript: Transcript, turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
+    ) async throws -> Bool {
+        guard try await bringUpControls(of: video.surface, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) else { return false }
+        guard let screen = currentObservation?.snapshot else { return true }
+        let hidden = await videoWithoutControls(transcript, on: screen).video
+        diagnose("video controls revealed found=\(hidden == nil)")
+        guard let hidden, hidden.surface.frame != video.surface.frame else { return true }
+        return try await bringUpControls(of: hidden.surface, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation)
     }
 
     /// The pointer goes over `player`, and the screen is read again. False when the turn ended on the way.
@@ -3902,6 +3922,7 @@ public actor SessionCoordinator {
         of player: ScreenElement, turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
     ) async throws -> Bool {
         guard let screen = currentObservation else { return true }
+        if pointerLeft == nil { pointerLeft = await dependencies.executor.pointerSurroundings().pointer }
         for action in PlayerControls.reveal(over: player, in: screen.snapshot) {
             let step = ActionStep(id: UUID(), action: action, origin: .fastPath, provenance: TurnRouterEngine.provenance(
                 for: action, snapshot: screen.snapshot, snapshotGeneration: screen.generation))

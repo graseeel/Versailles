@@ -156,6 +156,8 @@ public struct SafetyStepGate: StepGate {
     private let diagnostics: (@Sendable (String) -> Void)?
     /// Reads again what is around one element, when the reading of the screen was cut (`AccessibilityReader.surroundings(of:)`).
     private let readAround: (@Sendable (ScreenElement) async -> AccessibilitySnapshot?)?
+    /// Whose keys, applications and dialogs the step is judged by.
+    private let system: HostSystem
 
     public init(
         safetyGate: SafetyGate = SafetyGate(),
@@ -164,8 +166,10 @@ public struct SafetyStepGate: StepGate {
         ownProcessIdentity: AgentProcessIdentity = AgentProcessIdentity(),
         preferencesStore: any ConfirmationPreferencesStore = UserDefaultsConfirmationPreferencesStore(),
         diagnostics: (@Sendable (String) -> Void)? = nil,
-        readAround: (@Sendable (ScreenElement) async -> AccessibilitySnapshot?)? = nil
+        readAround: (@Sendable (ScreenElement) async -> AccessibilitySnapshot?)? = nil,
+        system: HostSystem = .current
     ) {
+        self.system = system
         self.diagnostics = diagnostics
         self.readAround = readAround
         self.preferencesStore = preferencesStore
@@ -453,15 +457,17 @@ public struct SafetyStepGate: StepGate {
                 owner: owner,
                 snapshot: input.snapshot,
                 targetElement: element,
-                isSecureField: isSecureTextField
+                isSecureField: isSecureTextField,
+                on: system
             )
         }
         let isOwnConfirmationUI = candidateApps.contains { ownProcessIdentity.matches($0) }
             || input.pointHitIsOwnVersaillesUI
-        let isShellSurface = SurfaceClassifier.isShellSurface(app: elementOwner)
-            || SurfaceClassifier.isShellSurface(app: surfaceApp)
-        let isSystemSettingsSurface = SurfaceClassifier.isSystemSettingsSurface(app: elementOwner)
-            || SurfaceClassifier.isSystemSettingsSurface(app: surfaceApp)
+        let isShellSurface = SurfaceClassifier.isShellSurface(app: elementOwner, on: system)
+            || SurfaceClassifier.isShellSurface(app: surfaceApp, on: system)
+        let isSystemSettingsSurface = SurfaceClassifier.isSystemSettingsSurface(app: elementOwner, on: system)
+            || SurfaceClassifier.isSystemSettingsSurface(app: surfaceApp, on: system)
+            || SurfaceClassifier.showsTheControlPanel(input.snapshot, on: system)
         let isPasswordManagerSurface = SurfaceClassifier.isPasswordManagerSurface(app: elementOwner)
             || SurfaceClassifier.isPasswordManagerSurface(app: surfaceApp)
 
@@ -488,12 +494,22 @@ public struct SafetyStepGate: StepGate {
         target.isInsidePage = input.isWebPage && Self.isInsidePage(element, in: input.snapshot)
         target.dialogText = input.snapshot.flatMap { DialogText.around(element, in: $0) }
         target.opensAnotherPage = input.isWebPage && element?.role == .link && PageLink.opensAnotherPage(input.linkAddress, from: input.url)
+        target.system = system
+        // What is looked for around a key is what the key does there.
+        let known = step.read(at: target)
+        // On Windows the Explorer runs what is written in its address bar.
+        if [elementOwner, surfaceApp].contains(where: { SurfaceClassifier.runs(known.action, in: element, of: $0, window: target.windowTitle, on: system) }) {
+            target.isShellSurface = true
+            if case .press = known.action, target.effectiveInput == nil, let written = element?.value, !isSecureTextField {
+                target.effectiveInput = EffectiveInputState(text: written, isComplete: true)
+            }
+        }
         target.surroundings = StepSurroundingsReader.read(
-            step, target: element, focus: focusedSnapshotElement, flows: input.sensitiveFlows, again: input.again, in: input.snapshot)
+            known, target: element, focus: focusedSnapshotElement, flows: input.sensitiveFlows, again: input.again, in: input.snapshot)
         if SubscriptionButton.opensAPlan(element) { target.mayTakeAPayment = Self.mayTakeAPayment(input.snapshot) }
         // The rest of the screen is worth reading only when it may decide: for a step that sends, with the question off.
         if let snapshot = input.snapshot {
-            target = await lookingAround(target, for: step, on: snapshot, focused: focusedSnapshotElement,
+            target = await lookingAround(target, for: known, on: snapshot, focused: focusedSnapshotElement,
                                          maySendUnasked: !preferences.asksWhenSaidWithoutShortcut && [.caller, .anyone].contains(input.speaker))
         }
         return SafetyContext(
@@ -532,7 +548,8 @@ public struct SafetyStepGate: StepGate {
             // Words that only made the address of a link believed released a page to write on, not the sending.
             let onlyOpensAPage = unasked.reasons.contains(.send) && !evaluation.reasons.contains(.send)
             // The click before a text is what the words released, unless the text has a Return of its own.
-            let released = KeyOnAButton.typesReturn(step.action) ? step : KeyOnAButton.clickBeforeTyping(step, on: safetyContext.target)?.step ?? step
+            let known = step.read(at: safetyContext.target)
+            let released = KeyOnAButton.typesReturn(known.action) ? known : KeyOnAButton.clickBeforeTyping(known, on: safetyContext.target)?.step ?? known
             if unasked.verdict == .confirm, !onlyOpensAPage,
                await !requestLedger.covers(released, context: safetyContext, unasked: unasked, turnID: turnID,
                                            requestText: input.userRequestText) {
@@ -559,7 +576,7 @@ public struct SafetyStepGate: StepGate {
         case .block:
             // The person reads this (pill, voice, journal): say what happened, not the gate's technical label.
             let message = SafetyBlockMessage.message(
-                for: evaluation, step: step, applicationDisplayName: input.resolvedApplicationDisplayName)
+                for: evaluation, step: step, applicationDisplayName: input.resolvedApplicationDisplayName, on: system)
             return .block(reason: redactor.redactText(message).text)
         }
     }

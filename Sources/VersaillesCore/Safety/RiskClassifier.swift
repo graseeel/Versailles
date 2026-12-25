@@ -654,6 +654,11 @@ public enum RiskClassifier {
 
         if isTab(context.target) { return (.low, []) }
 
+        // On Windows the Explorer is a terminal only where the step runs what is written, and the button there does what Return would.
+        if context.target.system == .windows, context.target.isShellSurface, KnownApplications.isFileManager(context.target.app?.bundleID) {
+            return (.high, [.unresolvedEffectiveInput])
+        }
+
         let fullText = SafetyTextAnalysis.elementText(context.target.element)
         // The name of an e-mail, a song or a file is content: a word in it ("enviado", "compra") is no command.
         let text = ItemName.isName(context.target.element) ? "" : fullText

@@ -44,7 +44,7 @@ struct QuestionOnThePillTests {
             coordinator = SessionCoordinator(
                 dependencies: .init(
                     router: FakeTurnRouter { _, _ in .planner(stream: makePlannedStream(actions.map { .action(LoopTestFixtures.step($0)) } + [.control(.done)])) },
-                    gate: SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()), executor: executor, observer: observer, voice: voice,
+                    gate: SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore(), system: screen.system), executor: executor, observer: observer, voice: voice,
                     overlay: overlay, journal: journal, eventBus: bus, gateContextEnrichmentProvider: Enrichment(flows: screen.flows, again: screen.again),
                     stopListener: listener, mediaPlayback: SilentMac()),
                 configuration: SessionCoordinatorConfiguration(speakReplies: true), timeSource: time.source)
@@ -94,12 +94,13 @@ struct QuestionOnThePillTests {
     private static let send = Action.pressing("return")
 
     /// Every question that quotes the screen: the pill has the quote, and nothing else does, before the answer or after it.
-    @Test("neither said nor kept", arguments: [true, false])
-    func onlyDrawn(approved: Bool) async throws {
+    @Test("neither said nor kept", arguments: [true, false], HostSystem.allCases)
+    func onlyDrawn(approved: Bool, on system: HostSystem) async throws {
+        let words = SystemNames.on(system)
         let note = StepScreen(app: StepScreen.notes, title: "Notas", nodes: [
             StepScreen.box("note", "Editor de nota", "trecho inventado e mais", at: 300, 80, width: 600, height: 500).with { $0.isFocused = true },
         ], again: StepReread(selectedText: .something("trecho inventado")))
-        let folder = StepScreen(app: StepScreen.finder, title: "Documentos", nodes: [
+        let folder = StepScreen(app: system == .mac ? StepScreen.finder : StepScreen.explorer, title: "Documentos", nodes: [
             StepScreen.group("files", "AXList", []).with { $0.isFocused = true },
         ], again: StepReread(selectedItems: .init(count: 5, firstName: "arquivo inventado.png", isNameHidden: true)))
         /// A model's key only deletes on what the request chose before it.
@@ -109,10 +110,10 @@ struct QuestionOnThePillTests {
              ("Enviar “recado inventado” para Fulana Inventada?", "Send “recado inventado” to Fulana Inventada?")),
             (note, choosing("note"), .pressing("delete"), ("Apagar o texto selecionado em Notas?", "Delete the selected text in Notas?"),
              ("Apagar o texto selecionado “trecho inventado” em Notas?", "Delete the selected text “trecho inventado” in Notas?")),
-            (folder, choosing("files"), .pressing("cmd+delete"), ("Mover os 5 itens selecionados \(SystemNames.on(.current).toTheBin)?", "Move the 5 selected items to \(SystemNames.on(.current).englishTheBin)?"),
-             ("Mover “arquivo inventado.png” e mais 4 itens \(SystemNames.on(.current).toTheBin)?", "Move “arquivo inventado.png” and 4 more items to \(SystemNames.on(.current).englishTheBin)?")),
+            (folder, choosing("files"), .pressing("cmd+delete"), ("Mover os 5 itens selecionados \(words.toTheBin)?", "Move the 5 selected items to \(words.englishTheBin)?"),
+             ("Mover “arquivo inventado.png” e mais 4 itens \(words.toTheBin)?", "Move “arquivo inventado.png” and 4 more items to \(words.englishTheBin)?")),
         ] {
-            let bench = await Bench(screen, first, action), turn = await bench.ask()
+            let bench = await Bench(screen.with { $0.system = system }, first, action), turn = await bench.ask()
             let question = try #require(await bench.overlay.confirmationRequests.first), said = localizedText(said.0, said.1)
             #expect(question.onScreen == localizedText(drawn.0, drawn.1))
             #expect(question.summary == said)

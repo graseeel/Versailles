@@ -82,26 +82,67 @@ public enum SurfaceClassifier {
     }
 
     /// True for terminal emulators where typed text is interpreted as shell commands.
-    public static func isShellSurface(app: AppRef?) -> Bool {
-        guard let app else { return false }
-        if KnownApplications.isTerminal(app.bundleID) { return true }
-        return KnownApplications.terminalNames.contains(app.name.lowercased())
+    public static func isShellSurface(app: AppRef?, on system: HostSystem = .current) -> Bool {
+        KnownApplications.isTerminal(app: app, on: system)
     }
 
-    /// True for System Settings / System Preferences surfaces.
-    public static func isSystemSettingsSurface(app: AppRef?) -> Bool {
+    /// Whether `action` would run what is written in `element`, as in a terminal: the Explorer runs whatever is in its address bar, and the window
+    /// of "Executar" is for nothing else. Going to a folder of this computer is what the bar is for, and runs nothing.
+    public static func runs(_ action: Action, in element: ScreenElement?, of app: AppRef?, window: String?, on system: HostSystem = .current) -> Bool {
+        guard system == .windows, KnownApplications.isFileManager(app?.bundleID) else { return false }
+        let isToRun = ["executar", "run"].contains(normalized(window ?? ""))
+        let isAddress = element.map { element in
+            [.textField, .textArea, .comboBox].contains(element.role) && matchesAnyTokenPhrase(
+                normalized([element.title, element.label, element.placeholder].compactMap { $0 }.joined(separator: " ")), ["endereco", "enderecos", "address"])
+        } == true
+        guard isToRun || isAddress else { return false }
+        let written: String?
+        switch action {
+        case let .typeText(text, _): written = text
+        case let .setValue(_, value): written = value
+        // Nobody knows what is pasted.
+        case let .press(combo) where combo.isPaste: written = nil
+        case let .press(combo) where combo.key == KeyName.return.rawValue: written = element?.value
+        case .click, .performElementAction:
+            guard isToRun, element?.isPressable == true, element?.subrole != "AXCloseButton" else { return false }
+            return !matchesAnyTokenPhrase(normalized([element?.title, element?.label].compactMap { $0 }.joined(separator: " ")), ["cancelar", "cancel"])
+        default: return false
+        }
+        return written.map(isAFolder) != true
+    }
+
+    /// "C:\Users\Ana\Contas 2026", "shell:Downloads". Not one of another computer, nor a program, nor what has options after it.
+    private static func isAFolder(_ text: String) -> Bool {
+        let place = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "/", with: "\\")
+        guard place.range(of: #"^([A-Za-z]:|shell:[A-Za-z][A-Za-z ]*$|%userprofile%)(\\[^\\<>:"|?*%&;]*)*$"#, options: [.regularExpression, .caseInsensitive]) != nil,
+              place.range(of: #"\s[-\\]|^.:\\windows"#, options: [.regularExpression, .caseInsensitive]) == nil else { return false }
+        let last = place.split(separator: "\\").last ?? ""
+        return !last.contains(".") || !KnownApplications.runs(extension: String(last.split(separator: ".").last ?? ""), on: .windows)
+    }
+
+    /// True for System Settings / System Preferences surfaces. On Windows, for Settings, the registry editor, MMC and the classic Control
+    /// Panel, by the name of the executable.
+    public static func isSystemSettingsSurface(app: AppRef?, on system: HostSystem = .current) -> Bool {
         guard let app else { return false }
         if let bundleID = app.bundleID?.lowercased(),
            bundleID == "com.apple.systemsettings" || bundleID == "com.apple.systempreferences" {
             return true
         }
-        #if os(Windows)
-        // Settings (SystemSettings.exe), the registry editor, MMC
-        // and the classic Control Panel, by executable name.
-        return KnownApplications.systemToolExecutableNames.contains(app.name.lowercased())
-        #else
-        return false
-        #endif
+        return KnownApplications.isExecutable(app, in: KnownApplications.systemToolExecutableNames, on: system)
+    }
+
+    /// Whether the window is of the classic Control Panel, which Windows shows inside the Explorer: by the way to the page that the address bar
+    /// tells, by the way home that each page has, or by its title. In the folders on the side it is only one more line.
+    static func showsTheControlPanel(_ snapshot: AccessibilitySnapshot?, on system: HostSystem = .current) -> Bool {
+        guard system == .windows, let snapshot, KnownApplications.isFileManager(snapshot.app.bundleID) else { return false }
+        let names: Set<String> = ["painel de controle", "control panel", "todos os itens do painel de controle", "all control panel items"]
+        if names.contains(normalized(snapshot.windowTitle ?? "")) { return true }
+        return snapshot.elements.contains { element in
+            if [.button, .popUpButton, .link].contains(element.role), names.contains(normalized(element.title ?? "")) { return true }
+            return ![.row, .cell].contains(element.role) && matchesAnyTokenPhrase(
+                normalized([element.title, element.label, element.value].compactMap { $0 }.joined(separator: " ")),
+                ["endereco painel de controle", "address control panel", "pagina inicial do painel de controle", "control panel home"])
+        }
     }
 
     /// True for dedicated password-manager applications, including Apple Passwords.
@@ -127,15 +168,22 @@ public enum SurfaceClassifier {
     ///   (failing closed when no context is available);
     /// - a fallback rule for any `com.apple.*` UI presenting a dialog or sheet that contains
     ///   a secure field or authorization buttons ("Permitir", "Allow", or "OK" in an
-    ///   authorization/security dialog).
+    ///   authorization/security dialog);
+    /// - on Windows, the programs that ask for a password or for a permission, the ones it does not let this app look into, and
+    ///   the same fallback for a dialog of a program of its own.
     public static func isSystemSecurityDialog(
         owner: AppRef?,
         snapshot: AccessibilitySnapshot?,
         targetElement: ScreenElement?,
-        isSecureField: Bool = false
+        isSecureField: Bool = false,
+        on system: HostSystem = .current
     ) -> Bool {
         guard let owner else { return false }
-        if isUnconditionalSystemSecurityDialogOwner(owner) {
+        if isUnconditionalSystemSecurityDialogOwner(owner)
+            || KnownApplications.isExecutable(owner, in: KnownApplications.securityDialogExecutableNames, on: system) {
+            return true
+        }
+        if system == .windows, isHidden(owner) || asksForPermission(owner, snapshot: snapshot, targetElement: targetElement, isSecureField: isSecureField) {
             return true
         }
         if isUserNotificationCenter(owner) {
@@ -155,6 +203,42 @@ public enum SurfaceClassifier {
         }
         return false
     }
+
+    // MARK: - Windows
+
+    /// Whether Windows does not say what program `owner` is: it runs with more rights than this app, as the window of User Account Control and
+    /// whatever was opened as administrator do. Nothing pressed here would get there, and nothing should.
+    private static func isHidden(_ owner: AppRef) -> Bool {
+        guard owner.bundleID == nil else { return false }
+        // With no path, the name is the title of the window, or the number of the process.
+        let name = normalized(owner.name)
+        return name.hasPrefix("pid-") || hiddenWindowTitles.contains(name)
+    }
+
+    /// Whether a dialog of Windows asks for a password, or for leave to do something: to run a file from the internet, to let a program through the
+    /// firewall, to go into a folder of another person. By what the dialog itself says: the Explorer around it has an "Acesso rápido" of its own.
+    private static func asksForPermission(
+        _ owner: AppRef, snapshot: AccessibilitySnapshot?, targetElement: ScreenElement?, isSecureField: Bool
+    ) -> Bool {
+        guard isDialogOrSheet(snapshot: snapshot, targetElement: targetElement) else { return false }
+        // Windows shows this one in the name of whatever program opened the file.
+        if matchesAnyTokenPhrase(normalized(snapshot?.windowTitle ?? ""), ["abrir arquivo aviso de seguranca", "open file security warning"]) { return true }
+        guard owner.bundleID.map(KnownApplications.comesWithWindows) == true else { return false }
+        if isSecureField || snapshotHasSecureElement(snapshot) { return true }
+        let asked = normalized([snapshot?.windowTitle, snapshot.flatMap { DialogText.around(targetElement, in: $0) }].compactMap { $0 }.joined(separator: " "))
+        guard matchesAnyTokenPhrase(asked, securityDialogTextTerms) else { return false }
+        return candidateElements(snapshot: snapshot, targetElement: targetElement).contains { element in
+            element.isPressable && matchesAnyTokenPhrase(normalized([element.title, element.label].compactMap { $0 }.joined(separator: " ")), goingOnTerms)
+        }
+    }
+
+    /// How User Account Control calls its window.
+    private static let hiddenWindowTitles: Set<String> = ["controle de conta de usuario", "user account control"]
+    /// What a button that says yes is called there: "Executar", for a file from the internet, and "Continuar", for the folder of another person.
+    private static let goingOnTerms = [
+        "permitir", "allow", "ok", "sim", "yes", "confirmar", "confirm", "autorizar", "authorize", "continuar", "continue", "executar", "run", "abrir", "open",
+        "instalar", "install",
+    ]
 
     // MARK: - Helpers
 

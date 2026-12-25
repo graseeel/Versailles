@@ -252,6 +252,24 @@ struct ParakeetOnboardingTests {
         #expect(pcLowEn.reason.contains("6 GB"))
     }
 
+    @Test func windowsHardwareSummaryShowsMarketingVersionAndLeavesMacAlone() {
+        let bytes = UInt64(16 * 1_073_741_824)
+        for (build, expected) in [(26_100, "Windows 11"), (22_000, "Windows 11"), (21_999, "Windows 10"), (19_045, "Windows 10")] {
+            let pc = HardwareInfo(
+                chip: "Intel Core i5", architecture: "x86_64", physicalMemoryBytes: bytes,
+                hasNeuralEngine: false, osName: "Windows", osVersion: OSVersion(major: 10, minor: 0, patch: build)
+            )
+            let summary = SpeechRecommendation.recommend(for: pc, locale: .ptBR).hardwareSummary
+            #expect(summary == "Intel Core i5 · x86_64 · 16 GB · \(expected)", "build \(build) gave \(summary)")
+        }
+
+        let mac = HardwareInfo(
+            chip: "Apple M2", architecture: "arm64", physicalMemoryBytes: bytes,
+            hasNeuralEngine: true, osName: "macOS", osVersion: OSVersion(major: 26, minor: 1, patch: 0)
+        )
+        #expect(SpeechRecommendation.recommend(for: mac, locale: .ptBR).hardwareSummary == "Apple M2 · arm64 · 16 GB · macOS 26.1.0")
+    }
+
     @Test func measureModelDirectorySumsNestedFilesAndSkipsSymlinks() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }

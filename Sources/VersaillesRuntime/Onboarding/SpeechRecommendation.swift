@@ -292,7 +292,10 @@ public struct SpeechRecommendation: Hashable, Codable, Sendable {
         // A choice that cannot exist there is not offered at all.
         if system == .windows { options.removeAll { $0.option == .appleSpeech } }
 
-        let hardwareSummary = "\(hardware.chip) · \(hardware.architecture) · \(roundedGB) GB · \(hardware.osName) \(hardware.osVersion.major).\(hardware.osVersion.minor).\(hardware.osVersion.patch)"
+        let osLabel = system == .windows
+            ? "Windows \(hardware.osVersion.major > 10 || hardware.osVersion.patch >= 22_000 ? 11 : 10)"
+            : "\(hardware.osName) \(hardware.osVersion.major).\(hardware.osVersion.minor).\(hardware.osVersion.patch)"
+        let hardwareSummary = "\(hardware.chip) · \(hardware.architecture) · \(roundedGB) GB · \(osLabel)"
         return SpeechRecommendation(
             recommended: recommended,
             reason: reason,

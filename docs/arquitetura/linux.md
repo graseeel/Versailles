@@ -50,6 +50,8 @@ gnome-shell --headless --wayland-display versailles-0 --virtual-monitor 1600x900
 
 Com `VERSAILLES_SHELL_TRUSTS=<pasta da compilação>/` (a barra no fim conta) no ambiente do shell, a extensão atende a compilação local. `VERSAILLES_RESOURCES=Resources/linux` diz ao app onde está o `settings.js`.
 
+Um teste do `VersaillesRuntimeTests` que grava um ajuste e o lê em seguida pode falhar ao acaso, cada vez um. É um defeito do Foundation no Linux: com muitos `UserDefaults(suiteName:)` criados ao mesmo tempo, 2 a 3% das gravações se perdem. O app usa um só e não perdeu nenhuma em 40 mil. Sozinho, o teste passa.
+
 ## O que ainda falta
 
 - A voz das respostas é a do eSpeak NG, robótica.

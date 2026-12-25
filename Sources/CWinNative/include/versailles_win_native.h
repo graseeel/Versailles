@@ -215,7 +215,7 @@ void versailles_win_ui_overlay_confirm(void* handle, const char* request_id_utf8
 void versailles_win_ui_overlay_confirm_hint(void* handle, const char* hint_utf8);
 // Invitation under the question saying how to answer by voice; hint takes precedence, NULL/empty clears it.
 void versailles_win_ui_overlay_confirm_invitation(void* handle, const char* invitation_utf8);
-// All of the answer so far; complete, it closes by itself after the time it takes to read.
+// All of the answer so far; complete (1), it closes by itself after the time it takes to read, and in a moment when 2.
 void versailles_win_ui_overlay_answer(void* handle, const char* text_utf8, int is_complete);
 void versailles_win_ui_overlay_hide(void* handle);
 // The agent's own mouse and lookups by point must reach the app under the pill, never the pill's buttons: call it

@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import VersaillesCore
 import VersaillesPlatform
@@ -87,6 +88,12 @@ struct FieldTextTests {
         #expect(LinuxWindowCommand.entersFullScreen(ScreenIntentResolver.fullScreenMenuTitles(enter: true)) == true)
         #expect(LinuxWindowCommand.entersFullScreen(ScreenIntentResolver.fullScreenMenuTitles(enter: false)) == false)
         #expect(LinuxWindowCommand.entersFullScreen(["Delete"]) == nil)
+    }
+
+    @Test("A command with nothing to tell is no failure")
+    func nothingToTell() throws {
+        #expect((try? JSONDecoder().decode(GnomeShell.None.self, from: Data("null".utf8))) != nil)
+        #expect(String(decoding: try JSONEncoder().encode(GnomeShell.None()), as: UTF8.self) == "{}")
     }
 
     @Test func halfOfTheScreenIsSuperAndAnArrow() throws {

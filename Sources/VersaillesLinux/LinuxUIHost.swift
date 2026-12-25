@@ -25,7 +25,7 @@ public final class LinuxUIHost: @unchecked Sendable {
     private struct Level: Encodable, Sendable { var level: Float }
     private struct Place: Encodable, Sendable { var x: Double, y: Double, width = 0.0, height = 0.0, mode = 0 }
     private struct Question: Encodable, Sendable { var id: String, summary: String, seconds: Int }
-    private struct Words: Encodable, Sendable { var text: String?, complete = false }
+    private struct Words: Encodable, Sendable { var text: String?, complete = false, brief = false }
     private struct Bar: Encodable, Sendable { var voice: Bool }
     private struct Theme: Encodable, Sendable { var theme: String }
 
@@ -116,7 +116,9 @@ public final class LinuxUIHost: @unchecked Sendable {
 
     public func overlayConfirmHint(_ text: String) { shell.send("Hint", Words(text: text)) }
     public func overlayConfirmInvitation(_ text: String?) { shell.send("Invite", Words(text: text)) }
-    public func overlayAnswer(_ text: String, isComplete: Bool) { shell.send("Answer", Words(text: text, complete: isComplete)) }
+    public func overlayAnswer(_ text: String, isComplete: Bool, isBrief: Bool = false) {
+        shell.send("Answer", Words(text: text, complete: isComplete, brief: isBrief))
+    }
     public func overlayHide() { shell.send("Hide") }
 
     /// The extension says nothing of the clicks on what it draws.

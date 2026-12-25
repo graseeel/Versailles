@@ -172,8 +172,8 @@ public final class WindowsUIHost: @unchecked Sendable {
         withHandle { versailles_win_ui_overlay_confirm_invitation($0, text) }
     }
 
-    public func overlayAnswer(_ text: String, isComplete: Bool) {
-        withHandle { versailles_win_ui_overlay_answer($0, text, isComplete ? 1 : 0) }
+    public func overlayAnswer(_ text: String, isComplete: Bool, isBrief: Bool = false) {
+        withHandle { versailles_win_ui_overlay_answer($0, text, isBrief ? 2 : isComplete ? 1 : 0) }
     }
 
     public func overlayHide() {
@@ -263,8 +263,11 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
     // MARK: - Overlay protocol
 
     public func show(state: AgentState, detail: String?) async {
-        host?.overlayShow(stateCode: Self.stateCode(for: state), detail: detail)
+        host?.overlayShow(stateCode: Self.stateCode(for: state), detail: detail.map(Self.asCalledHere))
     }
+
+    /// The shared texts call it as the Mac's menu does. The window here is "Configurações", and Ubuntu has another program called "Ajustes".
+    static func asCalledHere(_ text: String) -> String { text.replacingOccurrences(of: "Ajustes › Provedores", with: "Configurações › Provedores") }
 
     public func highlight(_ rect: Rect, style: HighlightStyle) async {
         let styleCode: Int32
@@ -350,7 +353,12 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
     }
 
     public func showAnswer(_ text: String, isComplete: Bool) async {
-        host?.overlayAnswer(text, isComplete: isComplete)
+        host?.overlayAnswer(Self.asCalledHere(text), isComplete: isComplete)
+    }
+
+    /// "De nada!": seen at a glance.
+    public func showCourtesy(_ text: String) async {
+        host?.overlayAnswer(text, isComplete: true, isBrief: true)
     }
 
     public func hide() async {

@@ -385,7 +385,7 @@ const METHODS = {
     Ask(question, sender) { this._shown(sender)?.ask(question); },
     Hint({text}, sender) { this._shown(sender)?.setHint(text); },
     Invite({text}, sender) { this._shown(sender)?.setInvitation(text); },
-    Answer({text, complete}, sender) { this._shown(sender)?.showAnswer(text, complete); },
+    Answer({text, complete, brief}, sender) { this._shown(sender)?.showAnswer(text, complete, brief); },
     Hide(_none, sender) { this._shown(sender)?.hide(); },
     Highlight(place, sender) { this._shown(sender)?.highlight(place); },
     Point(place, sender) { this._shown(sender)?.point(place); },

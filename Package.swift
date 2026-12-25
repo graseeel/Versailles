@@ -133,7 +133,7 @@ let sharedWithWindows = [
 ].map { "VersaillesWindows/\($0).swift" }
 // And of the Mac layer, with the calls of Apple's Accelerate they make done by a small one of our own.
 let sharedHere = sharedWithWindows + ["CleanSpeech", "EchoCanceller", "NearbyVoice", "PlayedSilence", "VoiceEvidence"].map { "VersaillesMac/Audio/\($0).swift" }
-let sharedTests = ["CalledVoiceIO", "NameListening", "SoundOfTheName", "WindowsAudio", "WindowsParakeet", "WindowsSettings", "WindowsVoiceModels"].map { "VersaillesWindowsTests/\($0)Tests.swift" }
+let sharedTests = ["CalledVoiceIO", "NameListening", "SoundOfTheName", "WindowsAudio", "WindowsInvokedRouter", "WindowsParakeet", "WindowsSettings", "WindowsVoiceModels"].map { "VersaillesWindowsTests/\($0)Tests.swift" }
     + ["CleanSpeech", "EchoCanceller", "NearbyVoice", "VoiceEvidence"].map { "VersaillesMacTests/Audio/\($0)Tests.swift" }
     + ["VersaillesMacTests/AppShell/HumanOverlayTests.swift"]
 if hasDesktopLibraries {

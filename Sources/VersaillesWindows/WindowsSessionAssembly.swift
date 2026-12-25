@@ -186,6 +186,14 @@ struct WindowsInvokedRouter: TurnRouter, DirectTextWriting, EarlyRoundPlanning, 
         writer.directTextStream(instruction: instruction, locale: locale, hasTitle: hasTitle)
     }
 
+    func directTextStream(instruction: String, rewriting text: String, goingOn: Bool, locale: String) -> AsyncThrowingStream<String, Error>? {
+        writer.directTextStream(instruction: instruction, rewriting: text, goingOn: goingOn, locale: locale)
+    }
+
+    func directTextStream(instruction: String, revising text: String, isAgain: Bool, locale: String) -> AsyncThrowingStream<String, Error>? {
+        writer.directTextStream(instruction: instruction, revising: text, isAgain: isAgain, locale: locale)
+    }
+
     func cancelSpeculation() async {
         await engine.cancelSpeculation()
     }
@@ -213,9 +221,10 @@ struct WindowsInvokedRouter: TurnRouter, DirectTextWriting, EarlyRoundPlanning, 
             screenImage: context.screenImage, context: RouterSessionContext(context),
             speculated: preparedRoute) {
         // A menu item already did it: there is nothing to run and nothing to explain.
-        case let .steps(steps, _, .local) where steps.isEmpty
-            && engine.fastPath.evaluate(transcript: transcript, sessionOpen: context.sessionOpen, snapshot: snapshot,
-                                        lastActionLine: context.history.last?.redactedLine).intent != nil:
+        case let .steps(steps, metrics, .local) where steps.isEmpty
+            && (metrics.pressedMenuItem || engine.fastPath.evaluate(
+                transcript: transcript, sessionOpen: context.sessionOpen, snapshot: snapshot,
+                lastActionLine: context.history.last?.redactedLine).intent != nil):
             return .local(steps: [], spokenReply: nil)
         case let .steps(steps, _, .local) where steps.isEmpty:
             return .local(steps: [], spokenReply: setAsideReply(transcript, context: context, snapshot: snapshot))

@@ -71,5 +71,9 @@ Um teste do `VersaillesRuntimeTests` que grava um ajuste e o lê em seguida pode
 ## O que ainda falta
 
 - Provar quem falou em toda frase curta dita por cima de um filme com falas: algumas ficam em dúvida e são ignoradas na conversa aberta. Chamar pelo nome resolve. Tudo isso foi medido numa sala simulada, não com caixa de som e microfone de verdade.
-- Nos Ajustes: “Reduzir ruído”, atualizações e “Relatar um problema”. Os dois últimos dependem de uma versão publicada.
+- O que o Mac tem e aqui ainda não, no Windows também:
+  - segurar o atalho para falar, com os pedidos feitos enquanto a pessoa ainda fala, e segurá-lo para responder a uma pergunta;
+  - na conversa aberta, mandar ao modelo as palavras que podem ser para ele (`mayGoOn`). Aqui elas são ignoradas;
+  - vários provedores em ordem, com o seguinte no lugar de um que falha, e a entrada com a conta do ChatGPT;
+  - nos Ajustes: “Usar só o modo local”, o teste de chamar pelo nome, “Reduzir ruído”, atualizações e “Relatar um problema”. Os dois últimos dependem de uma versão publicada.
 - Outras versões do GNOME, KDE e outras distribuições.

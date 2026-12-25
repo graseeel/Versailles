@@ -1877,7 +1877,7 @@ void versailles_win_ui_overlay_answer(void* handle, const char* text_utf8, int i
         e->answerVisible = true;
         if (is_complete) {
             e->answerAutoScroll = false;
-            size_t readMs = (std::min<size_t>)((std::max<size_t>)(wideFromUtf8(text).size() * 60, 6000), 60000);
+            size_t readMs = is_complete == 2 ? 1500 : (std::min<size_t>)((std::max<size_t>)(wideFromUtf8(text).size() * 60, 6000), 60000);
             SetTimer(e->answerHwnd, IDT_ANSWER_READ, static_cast<UINT>(readMs), nullptr);
         } else {
             e->answerAutoScroll = true;

@@ -12,7 +12,7 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 // As in `WindowsOverlay.stateCode`.
-const IDLE = 0, LISTENING = 1, THINKING = 2, ACTING = 3, ASKING = 4, INTERRUPTED = 6, FAILED = 7;
+const IDLE = 0, LISTENING = 1, THINKING = 2, ACTING = 3, ASKING = 4, SPEAKING = 5, INTERRUPTED = 6, FAILED = 7;
 const STATES = [
     ['Pronto', 'Ready'], ['Ouvindo', 'Listening', 'audio-input-microphone-symbolic'],
     ['Pensando', 'Thinking', 'content-loading-symbolic'], ['Agindo', 'Working'],
@@ -334,7 +334,8 @@ export class Interface {
         this._layer.add_child(this._answer);
     }
 
-    showAnswer(text, complete) {
+    /** `brief`: a word back to a "thank you", gone in a moment. */
+    showAnswer(text, complete, brief) {
         // A question on the screen is never covered.
         if (!text || (this._state === ASKING && this._pill.visible)) return;
         this._text.text = text;
@@ -343,7 +344,12 @@ export class Interface {
         this._answerComplete = complete;
         this._appear(this._answer);
         if (complete) {
-            this._after('answer', Math.min(Math.max(text.length * 60, 6000), 60000), () => this._closeAnswer());
+            this._after('answer', brief ? 1500 : Math.min(Math.max(text.length * 60, 6000), 60000), () => this._closeAnswer());
+            // All that goes on beside a whole answer is its reading aloud.
+            if (this._pill.visible && [THINKING, ACTING].includes(this._state)) {
+                this._state = SPEAKING;
+                this._draw(this._say(...STATES[SPEAKING]), '');
+            }
         } else {
             this._cancel('answer');
             // What is being written is at the end.

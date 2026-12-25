@@ -192,7 +192,7 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     }
 
     func speak(_ text: String, voice: String?, locale: String) async throws {
-        try await base.speak(text, voice: voice, locale: locale)
+        try await base.speak(WindowsOverlay.asCalledHere(text), voice: voice, locale: locale)
     }
 
     func stopSpeaking() async { await base.stopSpeaking() }

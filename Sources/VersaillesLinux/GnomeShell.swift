@@ -141,11 +141,15 @@ struct GnomeShell: Sendable {
 
     init(bus: SessionBus = .session) { self.bus = bus }
 
-    struct None: Codable, Sendable {}
+    /// Nothing to tell, which the extension answers with `null`. Read as an optional, `try?` would take it for a failure.
+    struct None: Codable, Sendable {
+        init() {}
+        init(from _: Decoder) throws {}
+    }
 
     @discardableResult
     func call<Answer: Decodable>(_ method: String, _ arguments: some Encodable & Sendable = None(),
-                                 as answer: Answer.Type = None?.self) async throws -> Answer {
+                                 as answer: Answer.Type = None.self) async throws -> Answer {
         let text = String(decoding: try JSONEncoder().encode(arguments), as: UTF8.self)
         let reply = try await bus.call(Self.name, Self.path, Self.name, "Call", [.text(method), .text(text)], timeout: .seconds(4))
         return try JSONDecoder().decode(Answer.self, from: Data((reply[0]?.text ?? "null").utf8))

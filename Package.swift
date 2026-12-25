@@ -49,6 +49,8 @@ var targets: [Target] = [
 let sharedVoice: [String] = [
     "VersaillesMac/AppShell/HeardVoice.swift",
     "VersaillesMac/AppShell/HeldAnswer.swift",
+    "VersaillesMac/AppShell/InvocationLiveSpeech.swift",
+    "VersaillesMac/AppShell/InvocationTurns.swift",
     "VersaillesMac/AppShell/InvocationVoice.swift",
     "VersaillesMac/AppShell/SecondReader.swift",
     "VersaillesMac/AppShell/ShortcutHold.swift",
@@ -114,6 +116,7 @@ let sharedTests: [String] = [
     "VersaillesMacTests/AppShell/ChatGPTSignInTests.swift",
     "VersaillesMacTests/AppShell/ConfirmationSettingsTests.swift",
     "VersaillesMacTests/AppShell/HoldToTalkTests.swift",
+    "VersaillesMacTests/AppShell/InvocationLiveSpeechTests.swift",
     "VersaillesMacTests/Audio/CleanSpeechTests.swift",
     "VersaillesMacTests/Audio/EchoCancellerTests.swift",
     "VersaillesMacTests/Audio/MeasuredSilenceTests.swift",

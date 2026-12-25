@@ -106,10 +106,6 @@ private enum ShellIdentity {
     static let agent = AgentProcessIdentity(pids: [pid], bundleIDPrefixes: bundles.sorted())
 }
 
-public protocol InvocationFastPathProviding {
-    var invocationFastPath: FastPathEngine { get }
-}
-
 /// The router of one press of the shortcut.
 public enum PressedRouter {
     /// Starts building it now and, as soon as it exists, opens its connections. Whoever awaits the value waits for the
@@ -123,9 +119,7 @@ public enum PressedRouter {
     }
 }
 
-extension InvokedRouter: InvocationFastPathProviding {
-    public var invocationFastPath: FastPathEngine { engine.fastPath }
-
+extension InvokedRouter {
     /// The one of this app, made for one press of the shortcut.
     init(engine: TurnRouterEngine) {
         self.init(engine: engine, agent: ShellIdentity.agent, isOfOnePress: true, log: { ShortcutTrace.log($0, category: "router") })

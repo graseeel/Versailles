@@ -30,6 +30,20 @@ public struct UpdateSource: Hashable, Sendable {
         return host == "api.github.com" || host == "github.com" || host.hasSuffix(".githubusercontent.com")
     }
 
+    /// A redirect stays at the same local origin; the published source keeps its allowlist and never goes down to http.
+    public func allowsRedirect(from previous: URL, to next: URL) -> Bool {
+        guard allows(next) else { return false }
+        if isLocal {
+            func origin(_ url: URL) -> (String?, String?, Int?) {
+                let scheme = url.scheme?.lowercased()
+                let port = url.port ?? (scheme == "https" ? 443 : scheme == "http" ? 80 : nil)
+                return (scheme, url.host?.lowercased(), port)
+            }
+            return origin(previous) == origin(next)
+        }
+        return previous.scheme?.lowercased() != "https" || next.scheme?.lowercased() == "https"
+    }
+
     /// A file of a release of this project, as the feed names it.
     func allowsFile(_ url: URL, version: AppVersionNumber, name: String) -> Bool {
         guard allows(url), url.lastPathComponent == name else { return false }

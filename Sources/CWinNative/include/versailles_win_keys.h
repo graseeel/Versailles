@@ -17,8 +17,10 @@ enum {
     VERSAILLES_WIN_KEYS_DOWN = 1,     // a key went down, or repeats: `detail` is what its sender marked it with (dwExtraInfo)
     VERSAILLES_WIN_KEYS_UP = 2,       // a key came up
     VERSAILLES_WIN_KEYS_LOOK = 3,     // time to see whether the shortcut is still down: Windows may stop showing the keys without a word
-    VERSAILLES_WIN_KEYS_MODIFIER = 4  // a modifier changed: `key` is its left/right VK_*, `detail` the physical mask now down
+    VERSAILLES_WIN_KEYS_MODIFIER = 4  // a modifier changed: `key` is its left/right VK_*
 };
+// With a modifier chord, `detail` of the last two: in the first byte the physical modifiers this thread was told are down, wrong
+// once Windows stops telling, and in the second the ones of them that the agent let go to act.
 
 // key: VK_*, with left and right apart. at: when, on the clock of versailles_win_host_time.
 // Returns 0 to hear nothing more until the shortcut goes down again, 1 to go on, and 2 to go on and keep this key from every

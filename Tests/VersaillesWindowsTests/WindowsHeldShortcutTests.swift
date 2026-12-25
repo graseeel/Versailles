@@ -132,8 +132,9 @@ import WinSDK
 
     private static let modifier = Int32(VERSAILLES_WIN_KEYS_MODIFIER)
 
+    /// Windows says what the thread of the keys was told: `WindowsLostReleaseTests` has the ones where it does not.
     private static func chord(_ phases: Phases, _ flags: WindowsModifierFlags = [.leftControl, .leftAlt]) -> WindowsGlobalShortcut {
-        let shortcut = Self.shortcut(phases)
+        let shortcut = WindowsGlobalShortcut(isDown: { _ in true }, told: { _, phase, moment in phases.note(phase, moment) })
         shortcut.use(chord: WindowsShortcut(chord: flags))
         return shortcut
     }

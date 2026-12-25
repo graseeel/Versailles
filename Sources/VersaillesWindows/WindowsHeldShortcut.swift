@@ -147,7 +147,7 @@ final class WindowsGlobalShortcut: @unchecked Sendable {
         defer { self.chord = chord }
         switch Int(event) {
         case VERSAILLES_WIN_KEYS_MODIFIER:
-            let signal = chord.update(key: key, flags: WindowsModifierFlags(rawValue: UInt16(truncatingIfNeeded: detail)))
+            let signal = chord.hear(key: key, told: .init(detail), isDown: isDown)
             report(signal, shortcut: shortcut, at: moment)
             return chord.isPressed ? 1 : 0
         case VERSAILLES_WIN_KEYS_DOWN:
@@ -155,8 +155,8 @@ final class WindowsGlobalShortcut: @unchecked Sendable {
             report(chord.interrupt(), shortcut: shortcut, at: moment)
             return chord.isPressed ? 1 : 0
         case VERSAILLES_WIN_KEYS_LOOK:
-            let current = WindowsModifierFlags(rawValue: UInt16(truncatingIfNeeded: detail))
-            report(chord.releaseLost(current: current), shortcut: shortcut, at: moment)
+            let seen = chord.look(told: .init(detail), isDown: isDown, at: moment)
+            report(seen.signal, shortcut: shortcut, at: seen.at)
             return chord.isPressed ? 1 : 0
         default:
             return chord.isPressed ? 1 : 0

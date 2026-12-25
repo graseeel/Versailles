@@ -347,10 +347,10 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
     private var activity: CaptureActivity = .idle
     private var nextFrameID: UInt64 = 1
 
-    /// Password rects asked of Windows a moment ago, per window. A window that has not moved shows the same fields
-    /// a moment later, and asking again is a round trip to its program; within this long the answer is trusted, and
-    /// a moved window is always asked again. The bound is what a field appearing inside a still window can stay
-    /// unpainted for; windows that left are forgotten, so a reused handle inherits nothing.
+    /// Password rects asked of Windows a moment ago, per window. They serve only the list taken before a picture:
+    /// a field can move inside a window whose frame does not (the person scrolls, opens a panel, changes tab), and
+    /// the list taken after the picture therefore always asks again. The fresh answers renew what is kept here.
+    /// Windows that left are forgotten, so a reused handle inherits nothing.
     private struct PasswordCacheEntry {
         var frame: Rect
         var rects: [Rect]
@@ -426,15 +426,16 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         try await Task.sleep(nanoseconds: UInt64(min(seconds, 5) * 1_000_000_000))
     }
 
-    /// The password fields of these windows: from the cache where it is still fresh, asked of their programs, all at
-    /// the same time, for the rest. A window that could not be checked is covered whole; when even its frame is not
-    /// safe there is no picture, and this throws.
-    func cachedPasswordFields(of windows: [ShownWindow]) throws -> [Rect] {
+    /// The password fields of these windows, asked of their programs all at the same time. With the cache trusted
+    /// (the list before a picture) a still window's fresh answer is reused; without it (the list after the picture)
+    /// every window is asked again, because its fields may have moved inside it, and the answers renew the cache.
+    /// A window that could not be checked is covered whole; when even its frame is not safe there is no picture.
+    func cachedPasswordFields(of windows: [ShownWindow], trustCache: Bool = true) throws -> [Rect] {
         let now = ContinuousClock.now
         var rects: [Rect] = [], missing: [ShownWindow] = []
         passwordCacheLock.withLock {
             for window in windows {
-                if let entry = passwordCache[window.handle], entry.frame == window.frame,
+                if trustCache, let entry = passwordCache[window.handle], entry.frame == window.frame,
                    entry.at.duration(to: now) < Self.passwordCacheTTL {
                     rects += entry.rects
                 } else {
@@ -509,7 +510,7 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         // What Windows left out is already not in the picture: painting it over would cover what is behind it.
         // A window whose exclusion Windows refused is not absent, and is painted here as before.
         let beforePaint = hidden(among: before, absent: absent, excludeOwnWindows: config.excludeOwnWindows)
-        let afterSecrets = try cachedPasswordFields(of: afterShown.filter { after.toAsk.contains($0.handle) && $0.frame.intersection(displayRect) != nil })
+        let afterSecrets = try cachedPasswordFields(of: afterShown.filter { after.toAsk.contains($0.handle) && $0.frame.intersection(displayRect) != nil }, trustCache: false)
         pixels.paint(beforePaint.rects + after.rects + beforeSecrets + afterSecrets)
         if config.showsCursor { pixels.drawCursor() }
         paintMs = Self.ms(paintStarted)

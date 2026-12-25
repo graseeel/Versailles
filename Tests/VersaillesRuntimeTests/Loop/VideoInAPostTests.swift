@@ -24,6 +24,10 @@ private actor Feed: Observer {
     /// Those whose buttons are always there, as those of a picture that moves, and those that never show them away from the pointer.
     var alwaysShown: Set<Int> = []
     var shyOnes: Set<Int> = []
+    /// Those that show no button at all, also under the pointer.
+    var bareOnes: Set<Int> = []
+    /// Another tab says that it sounds.
+    var tabSounds = false
     /// The pointer rests there and the buttons went away, until it moves.
     var resting: Int?
     /// Those that play only while the pointer is on them, and the second that each one says it is at.
@@ -81,6 +85,7 @@ private actor Feed: Observer {
             default: done.append(PostScreens.name(id))
             }
         case .wait: break
+        case ScreenIntentResolver.mediaKey: done.append("key")
         default: done.append("other")
         }
     }
@@ -104,7 +109,7 @@ private actor Feed: Observer {
             if isShown, let second = seconds[index] {
                 kids.append(PostScreens.text("time.\(index)", "0:0\(second) / 0:30", at: 560, frame.maxY - 35))
             }
-            if isShown, !isBare {
+            if isShown, !isBare, !bareOnes.contains(index) {
                 kids += [
                     PostScreens.button("play.\(index)", playing.contains(index) ? "Pausar" : "Reproduzir", at: 430, frame.maxY - 35),
                     PostScreens.button("sound.\(index)", silent.contains(index) ? "Ativar som" : "Desativar som", at: 500, frame.maxY - 35),
@@ -114,7 +119,9 @@ private actor Feed: Observer {
             node.kids.append(PostScreens.group("player.\(index)", frame, kids))
             return node
         }
-        return PostScreens.screen("Página inicial", nodes, generation: generation)
+        var screen = PostScreens.screen("Página inicial", nodes, generation: generation)
+        if tabSounds { screen.elements.append(Screens.element("tab", .tab, "Rádio - Reproduzindo áudio", Rect(x: 0, y: 0, width: 200, height: 30))) }
+        return screen
     }
 
     private func next() -> ObservationUpdate { ObservationUpdate(snapshot: snapshot(), generation: UInt64(generation)) }
@@ -190,6 +197,12 @@ private actor Router: TurnRouter, ScreenlessRouting {
 struct VideoInAPostTests {
     private final class Mouse: @unchecked Sendable { weak var executor: FakeStepExecutor? }
 
+    private struct Sound: MediaPlaybackProbing {
+        let playing: Bool?
+        func isAudioPlaying() async -> Bool? { playing }
+        func isAnySoundPlaying() async -> Bool? { playing }
+    }
+
     private struct Session {
         let feed = Feed()
         let overlay = LoopFakeOverlay(confirmationBehavior: .approve())
@@ -199,7 +212,7 @@ struct VideoInAPostTests {
         let executor: FakeStepExecutor
         let coordinator: SessionCoordinator
 
-        init() {
+        init(sound: Bool? = nil) {
             let feed = feed, mouse = Mouse()
             executor = FakeStepExecutor(customHandler: { step in
                 guard await feed.run(step.action) else {
@@ -211,7 +224,7 @@ struct VideoInAPostTests {
             coordinator = SessionCoordinator(
                 dependencies: SessionCoordinator.Dependencies(
                     router: router, gate: SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()), executor: executor,
-                    observer: feed, voice: FakeVoiceIO(), overlay: overlay, journal: ActionJournal(), eventBus: EventBus(), recentRequest: recent),
+                    observer: feed, voice: FakeVoiceIO(), overlay: overlay, journal: ActionJournal(), eventBus: EventBus(), mediaPlayback: Sound(playing: sound), recentRequest: recent),
                 configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(80)),
                 timeSource: waits.source)
             mouse.executor = executor
@@ -332,12 +345,62 @@ struct VideoInAPostTests {
         #expect(await session.router.askedModel == 0, "\(said)")
     }
 
-    /// With the mouse on none of them, the one that tells that it plays is the one.
-    @Test func withTheMouseElsewhereTheOneThatTellsIsTheOne() async {
-        let session = Session()
+    /// With the mouse on none of them and nothing heard, the one that tells that it plays is the one.
+    @Test(arguments: [false, nil] as [Bool?])
+    func withTheMouseElsewhereTheOneThatTellsIsTheOne(sound: Bool?) async {
+        let session = Session(sound: sound)
         await session.feed.set { ($0.playing, $0.alwaysShown) = ([0, 2], [2]) }
         await session.say("Pausa esse vídeo")
         #expect(await session.feed.done == ["pause 2"])
+    }
+
+    /// One is heard, its buttons gone, and beside it a picture that moves in silence offers to stop all the time: what is heard stops.
+    @Test(arguments: ["Pausa o vídeo", "Para o vídeo", "Dá pause no vídeo", "Pausa o vídeo aí, por favor", "Pause the video", "Pausa esse vídeo", "Para esse vídeo aí", "Pause this video"])
+    func whatIsHeardIsWhatStops(_ said: String) async {
+        for (heard, silent, isAllInSight) in [(0, 2, false), (2, 0, false), (0, 2, true), (2, 0, true)] {
+            let session = Session(sound: true)
+            await session.feed.set { ($0.playing, $0.silent, $0.alwaysShown) = ([0, 2], [silent], isAllInSight ? [0, 2] : [silent]) }
+            await session.say(said)
+            #expect(await session.feed.done == ["pause \(heard)"], "\(said) \(isAllInSight)")
+            #expect(await session.router.askedModel == 0, "\(said)")
+        }
+    }
+
+    /// What is heard is of none of the others: the silent one is all there is to stop.
+    @Test(arguments: ["Pausa o vídeo", "Pausa esse vídeo", "Pause the video"])
+    func theSilentOneStopsWhenItIsAllThereIs(_ said: String) async {
+        for isAlone in [true, false] {
+            let session = Session(sound: true)
+            await session.feed.set {
+                ($0.playing, $0.silent, $0.alwaysShown) = ([2], [2], [2])
+                if isAlone { $0.videos = [2] }
+            }
+            await session.say(said)
+            #expect(await session.feed.done == ["pause 2"], "\(said) \(isAlone)")
+            #expect(await session.router.askedModel == 0, "\(said)")
+        }
+    }
+
+    /// "Esse", with the mouse on the picture that moves, is that one, whatever is heard. "O vídeo" points at nothing.
+    @Test(arguments: [("Pausa esse vídeo", "pause 2"), ("Pause this video", "pause 2"), ("Pausa o vídeo", "pause 0")])
+    func theSilentOneUnderTheMouse(_ said: String, _ done: String) async {
+        let session = Session(sound: true)
+        await session.leaveTheMouse(on: 2)
+        await session.feed.set { ($0.playing, $0.silent, $0.alwaysShown) = ([0, 2], [2], [2]) }
+        await session.say(said)
+        #expect(await session.feed.done == [done], "\(said)")
+    }
+
+    /// It shows no button even with the pointer on it: the media key reaches what is heard, unless that is another tab.
+    @Test(arguments: [(false, "key"), (true, "pause 2")])
+    func theKeyReachesTheOneThatNeverShowsItsButtons(tabSounds: Bool, done: String) async {
+        for said in ["Pausa o vídeo", "Pausa esse vídeo"] {
+            let session = Session(sound: true)
+            await session.feed.set { ($0.playing, $0.silent, $0.alwaysShown, $0.bareOnes, $0.tabSounds) = ([0, 2], [2], [2], [0], tabSounds) }
+            await session.say(said)
+            #expect(await session.feed.done == [done], "\(said)")
+            #expect(await session.router.askedModel == 0, "\(said)")
+        }
     }
 
     /// Looked at, it plays only because the pointer was brought to it: the one the person pointed at is still the one. One that was playing

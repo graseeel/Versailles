@@ -31,6 +31,12 @@ private final class FakeNetwork: URLProtocol {
 
     private static let answers = OSAllocatedUnfairLock<[String: Answer]>(initialState: [:])
     private static let seen = OSAllocatedUnfairLock<[URLRequest]>(initialState: [])
+    /// corelibs-foundation on Windows traps when a URLProtocol itself reports a redirect.
+    #if os(Windows)
+    static let canRedirect = false
+    #else
+    static let canRedirect = true
+    #endif
 
     static func set(_ url: String, _ answer: Answer) { answers.withLock { $0[url] = answer } }
     static func requests(containing part: String) -> [URLRequest] {
@@ -56,6 +62,10 @@ private final class FakeNetwork: URLProtocol {
             client?.urlProtocol(self, didLoad: data)
             client?.urlProtocolDidFinishLoading(self)
         case let .redirect(target):
+            guard Self.canRedirect else {
+                client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+                return
+            }
             let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: nil, headerFields: ["Location": target])!
             // The session goes on by itself: it loads the new address, or ends the task when the redirect is refused. Saying the end here
             // too may come before the refusal, and the task would end well with nothing in it.
@@ -102,7 +112,8 @@ struct UpdateTransferTests {
     }
     #endif
 
-    @Test(.enabled(if: FakeNetwork.canRedirect)) func bringsTheImageThroughGitHubsStorageAndSaysNothingOfThePerson() async throws {
+    @Test(.enabled(if: FakeNetwork.canRedirect, "corelibs-foundation on Windows traps on a URLProtocol redirect; real HTTP covers it"))
+    func bringsTheImageThroughGitHubsStorageAndSaysNothingOfThePerson() async throws {
         FakeNetwork.set(address, .redirect(storage))
         FakeNetwork.set(storage, .data(content))
         #expect(try await download(image()) == content)
@@ -132,7 +143,8 @@ struct UpdateTransferTests {
         await #expect(throws: UpdateTransferError.refusedByServer) { try await download(image()) }
     }
 
-    @Test(.enabled(if: FakeNetwork.canRedirect)) func neverLeavesTheSource() async throws {
+    @Test(.enabled(if: FakeNetwork.canRedirect, "corelibs-foundation on Windows traps on a URLProtocol redirect; real HTTP covers it"))
+    func neverLeavesTheSource() async throws {
         let outside = "https://example.com/\(id)"
         FakeNetwork.set(outside, .data(content))
         await #expect(throws: UpdateTransferError.foreignAddress) { try await download(image(at: outside)) }
@@ -142,6 +154,45 @@ struct UpdateTransferTests {
         FakeNetwork.set(storage, .redirect("http://objects.githubusercontent.com/\(id)"))
         await #expect(throws: UpdateTransferError.foreignAddress) { try await download(image()) }
         #expect(FakeNetwork.requests(containing: outside).isEmpty)
+    }
+
+    @Test func realHTTPRedirectsStayInsideTheSource() async throws {
+        let server = try UpdateHTTPServer()
+        defer { server.stop() }
+        let source = try #require(UpdateSource(localFeed: server.url("/feed").absoluteString))
+        let transfer = UpdateTransfer(source: source)
+        #expect(try await transfer.data(from: server.url("/redirect-same")) == Data("ok".utf8))
+        let requests = server.recordedRequests
+        #expect(requests.map(\.path) == ["/redirect-same", "/ok"])
+        for request in requests {
+            #expect(Set(request.headers.keys).isSubset(of: ["host", "user-agent", "accept", "accept-language", "accept-encoding", "connection"]),
+                    "\(request.headers)")
+            #expect(request.headers["authorization"] == nil)
+            #expect(request.headers["cookie"] == nil)
+            #expect(request.headers["user-agent"] == "Versailles")
+        }
+
+        let other = try UpdateHTTPServer()
+        defer { other.stop() }
+        server.redirectLocation = other.url("/secret").absoluteString
+        await #expect(throws: UpdateTransferError.foreignAddress) {
+            try await transfer.data(from: server.url("/redirect-elsewhere"))
+        }
+        #expect(other.recordedRequests.isEmpty, "a foreign origin is never contacted")
+
+        await #expect(throws: UpdateTransferError.foreignAddress) {
+            try await transfer.data(from: server.url("/redirect-https"))
+        }
+        #expect(server.recordedRequests.filter { $0.path == "/ok" }.count == 1,
+                "a redirect that changes the local scheme or port is not followed")
+        #expect(!source.allowsRedirect(from: URL(string: "https://127.0.0.1/feed")!, to: server.url("/ok")))
+        #expect(!UpdateSource.gitHub.allowsRedirect(from: URL(string: "https://github.com/a")!,
+                                                    to: URL(string: "http://github.com/a")!))
+
+        server.setResponse(.init(status: 200, contentType: "application/octet-stream", body: content), for: "/ok")
+        let localImage = UpdateOffer.Image(name: "Versailles-0.2.2.dmg", url: server.url("/redirect-file"),
+                                           size: content.count, digest: .sha256(sha256(content)))
+        #expect(try await download(localImage, with: transfer) == content)
     }
 
     @Test func readsTheDigestFromItsFile() async throws {
@@ -163,9 +214,10 @@ struct UpdateTransferTests {
         {"tag_name": "v0.2.2", "assets": [{"name": "Versailles-0.2.2.dmg", "size": \(content.count),
          "digest": "sha256:\(sha256(content))", "browser_download_url": "\(file.absoluteString)"}]}
         """.utf8).write(to: feed)
-        let source = try #require(UpdateSource(localFeed: feed.path))
+        let source = try #require(UpdateSource(localFeed: feed.absoluteString))
         let transfer = UpdateTransfer(source: source)
-        let offer = try #require(try await transfer.offer())
+        // This test is about local files, not about which installer each host selects.
+        let offer = try #require(try UpdateFeed.offer(from: Data(contentsOf: feed), source: source, on: .mac))
         #expect(try await download(try #require(offer.image), with: transfer) == content)
         await #expect(throws: UpdateTransferError.foreignAddress) { try await download(image(), with: transfer) }
     }

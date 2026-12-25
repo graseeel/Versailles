@@ -138,6 +138,7 @@ let sharedTests: [String] = [
     "VersaillesMacTests/Support/SignalPolling.swift",
     "VersaillesMacTests/Support/TestEnvironment.swift",
     "VersaillesMacTests/System/SessionPresenceTests.swift",
+    "VersaillesMacTests/Updates/LocalHTTPServer.swift",
     "VersaillesMacTests/Updates/UpdateModelTests.swift",
     "VersaillesMacTests/Updates/UpdateTransferTests.swift",
     "VersaillesMacTests/Wake/CallDuringTheDoubtTests.swift",

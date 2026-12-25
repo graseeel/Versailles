@@ -17,12 +17,29 @@
 
 #include <wtsapi32.h>
 
+#include <atomic>
+#include <cstring>
 #include <future>
 #include <memory>
+#include <mutex>
 
 #pragma comment(lib, "wtsapi32.lib")
 
 namespace {
+
+// GUID_CONSOLE_DISPLAY_STATE and GUID_LIDSWITCH_STATE_CHANGE (defined locally so no extra SDK lib is needed).
+const GUID kDisplayState = {0x6FE69556, 0x704A, 0x47A0, {0x8F, 0x24, 0xC2, 0x8D, 0x93, 0x6F, 0xDA, 0x47}};
+const GUID kLidSwitch = {0xBA3E0F4D, 0xB817, 0x4094, {0xA2, 0xD1, 0xD5, 0x63, 0x79, 0xE6, 0xA0, 0xF3}};
+
+std::mutex presenceMutex;
+versailles_win_presence_callback presenceCallback = nullptr;
+void* presenceContext = nullptr;
+std::atomic<int> lidState{-1}; // -1 unknown, 0 open, 1 closed
+
+void notifyPresence(int signal) {
+    std::lock_guard<std::mutex> lock(presenceMutex);
+    if (presenceCallback) presenceCallback(signal, presenceContext);
+}
 
 constexpr UINT WM_APP_SHORTCUT = WM_APP + 1;  // wParam: when it went down, lParam: WM_HOTKEY
 constexpr UINT WM_APP_UNHOOK = WM_APP + 2;
@@ -156,6 +173,8 @@ bool prepare(versailles_win_keys_callback callback, void* context) {
 constexpr int HOTKEY_ID = 0x5653; // "VS"
 
 HWND window = nullptr;
+HPOWERNOTIFY displayNotify = nullptr;
+HPOWERNOTIFY lidNotify = nullptr;
 int hotkeyId = HOTKEY_ID;       // or the one after it: the next shortcut is registered before this one goes
 UINT registeredHotkeyVk = 0;
 UINT registeredHotkeyMods = 0;
@@ -170,14 +189,60 @@ LRESULT CALLBACK keysProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (!ui::closeBar()) ui::fire(4);
         return 0;
     case WM_WTSSESSION_CHANGE:
-        if (wParam == WTS_SESSION_LOCK || wParam == WTS_CONSOLE_DISCONNECT || wParam == WTS_REMOTE_DISCONNECT) {
+        switch (wParam) {
+        case WTS_SESSION_LOCK:
+            notifyPresence(VERSAILLES_WIN_PRESENCE_LOCKED);
             ui::fire(15);
+            break;
+        case WTS_SESSION_UNLOCK:
+            notifyPresence(VERSAILLES_WIN_PRESENCE_UNLOCKED);
+            break;
+        case WTS_CONSOLE_DISCONNECT:
+        case WTS_REMOTE_DISCONNECT:
+            notifyPresence(VERSAILLES_WIN_PRESENCE_SESSION_RESIGNED);
+            ui::fire(15);
+            break;
+        case WTS_CONSOLE_CONNECT:
+        case WTS_REMOTE_CONNECT:
+            notifyPresence(VERSAILLES_WIN_PRESENCE_SESSION_ACTIVATED);
+            break;
+        default:
+            break;
         }
         return 0;
     case WM_POWERBROADCAST:
-        if (wParam == PBT_APMSUSPEND) ui::fire(15);
+        if (wParam == PBT_APMSUSPEND) {
+            notifyPresence(VERSAILLES_WIN_PRESENCE_WILL_SLEEP);
+            ui::fire(15);
+            return TRUE;
+        }
+        if (wParam == PBT_APMRESUMEAUTOMATIC || wParam == PBT_APMRESUMESUSPEND) {
+            notifyPresence(VERSAILLES_WIN_PRESENCE_DID_WAKE);
+            return TRUE;
+        }
+        if (wParam == PBT_POWERSETTINGCHANGE && lParam) {
+            const auto* setting = reinterpret_cast<const POWERBROADCAST_SETTING*>(lParam);
+            if (setting->DataLength >= sizeof(DWORD)) {
+                DWORD value = 0;
+                std::memcpy(&value, setting->Data, sizeof(DWORD));
+                if (IsEqualGUID(setting->PowerSetting, kDisplayState)) {
+                    notifyPresence(value == 0 ? VERSAILLES_WIN_PRESENCE_DISPLAY_OFF : VERSAILLES_WIN_PRESENCE_DISPLAY_ON);
+                } else if (IsEqualGUID(setting->PowerSetting, kLidSwitch)) {
+                    lidState.store(value == 0 ? 1 : 0, std::memory_order_relaxed);
+                }
+            }
+            return TRUE;
+        }
         return TRUE;
     case WM_DESTROY:
+        if (displayNotify) {
+            UnregisterPowerSettingNotification(displayNotify);
+            displayNotify = nullptr;
+        }
+        if (lidNotify) {
+            UnregisterPowerSettingNotification(lidNotify);
+            lidNotify = nullptr;
+        }
         WTSUnRegisterSessionNotification(hwnd);
         return 0;
     }
@@ -190,8 +255,10 @@ namespace keys {
 
 void start() {
     window = ui::hiddenWindow(L"VersaillesKeys", keysProc);
-    // Windows says when the session is locked: nothing runs while it waits.
+    // Windows says when the session is locked, display turns off, or lid closes: nothing runs while it waits.
     WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION);
+    displayNotify = RegisterPowerSettingNotification(window, &kDisplayState, DEVICE_NOTIFY_WINDOW_HANDLE);
+    lidNotify = RegisterPowerSettingNotification(window, &kLidSwitch, DEVICE_NOTIFY_WINDOW_HANDLE);
 }
 
 void stop() {
@@ -235,6 +302,49 @@ int versailles_win_ui_set_hotkey(void* handle, unsigned int modifiers, unsigned 
         answer->set_value(1);
     });
     return done.wait_for(std::chrono::seconds(3)) == std::future_status::ready ? done.get() : 0;
+}
+
+void versailles_win_keys_set_presence_callback(versailles_win_presence_callback callback, void* context) {
+    std::lock_guard<std::mutex> lock(presenceMutex);
+    presenceCallback = callback;
+    presenceContext = context;
+}
+
+int versailles_win_session_facts(int* out_locked, int* out_on_screen) {
+    int locked = 0;
+    int onScreen = 1;
+    LPWSTR buffer = nullptr;
+    DWORD bytes = 0;
+    if (WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSSessionInfoEx, &buffer, &bytes)
+        && buffer && bytes >= sizeof(WTSINFOEXW)) {
+        const auto* info = reinterpret_cast<const WTSINFOEXW*>(buffer);
+        if (info->Level == 1) {
+            const auto& level1 = info->Data.WTSInfoExLevel1;
+            onScreen = (level1.SessionState == WTSActive) ? 1 : 0;
+            if (level1.SessionFlags == WTS_SESSIONSTATE_LOCK) locked = 1;
+            else if (level1.SessionFlags == WTS_SESSIONSTATE_UNLOCK) locked = 0;
+        }
+        WTSFreeMemory(buffer);
+    }
+    // Confirm the active input desktop name when available: "Winlogon" means locked.
+    if (!locked) {
+        if (HDESK desktop = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS)) {
+            wchar_t name[64]{};
+            DWORD needed = 0;
+            if (GetUserObjectInformationW(desktop, UOI_NAME, name, sizeof(name), &needed)
+                && _wcsicmp(name, L"Default") != 0) {
+                locked = 1;
+            }
+            CloseDesktop(desktop);
+        }
+    }
+    if (out_locked) *out_locked = locked;
+    if (out_on_screen) *out_on_screen = onScreen;
+    return 1;
+}
+
+int versailles_win_lid_closed(void) {
+    return lidState.load(std::memory_order_relaxed);
 }
 
 } // extern "C"

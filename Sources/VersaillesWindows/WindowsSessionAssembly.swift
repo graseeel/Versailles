@@ -60,6 +60,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     var test = TestHooks()
     private var rebuilding: Task<Void, Never>?
     private var needsRebuild = false
+    private let makePresence: @MainActor @Sendable () -> SessionPresence
+    @MainActor private var activePresence: SessionPresence?
 
     /// - Parameters:
     ///   - uiHost: native shell; when nil the overlay is effectively headless.
@@ -74,6 +76,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     ///   - secrets: defaults to Credential Manager chained over env vars.
     ///   - transport: what asks the providers; injectable for tests.
     ///   - microphone: the device, or what a test plays in its place.
+    ///   - presence: factory for session presence observation; injectable for tests.
     public init(
         uiHost: WindowsUIHost? = nil,
         includeConsoleHostsAsOwn: Bool = true,
@@ -83,7 +86,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         transport: any HTTPTransport = URLSessionTransport(),
         configurationStore: ConfigurationStore = ConfigurationStore(),
         microphone: any AudioInput = WindowsAudioInput(),
-        failureLog: FailureLogStore? = nil
+        failureLog: FailureLogStore? = nil,
+        presence: (@MainActor @Sendable () -> SessionPresence)? = nil
     ) {
         self.uiHost = uiHost
         self.includeConsoleHostsAsOwn = includeConsoleHostsAsOwn
@@ -94,6 +98,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             appVersion: WindowsSettings.installedVersion() ?? "dev",
             isEnabled: UserDefaults.standard.bool(forKey: FailureLogStore.defaultsKey)
         )
+        self.makePresence = presence ?? { [uiHost] in SessionPresence(host: uiHost) }
 
         let voice = VoicePorts(microphone: microphone)
         self.voice = voice
@@ -141,10 +146,58 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             session = nil
             return current
         }
+        await stopPresence()
         stopFollowing()
         if let current {
             await current.stop()
         }
+    }
+
+    @MainActor
+    private func ensurePresenceStarted() -> SessionPresence {
+        if let existing = activePresence {
+            if !existing.isObserving {
+                existing.start { [weak self] present in
+                    if !present { self?.personBecameAbsent() }
+                }
+            }
+            return existing
+        }
+        let presence = makePresence()
+        activePresence = presence
+        presence.start { [weak self] present in
+            if !present { self?.personBecameAbsent() }
+        }
+        return presence
+    }
+
+    @MainActor
+    private func stopPresence() {
+        activePresence?.stop()
+    }
+
+    /// Re-checks with Windows right before acting: a lock whose message has not arrived yet still blocks actions.
+    public func confirmSessionPresent() async -> Bool {
+        await MainActor.run {
+            ensurePresenceStarted().confirmPresent()
+        }
+    }
+
+    /// Nobody is at the computer any more: forget the conversation, close the microphone, and stop any active action.
+    private func personBecameAbsent() {
+        recentRequest.conversation.forget()
+        Task { [weak self] in
+            guard let self else { return }
+            await self.handlePersonLeft()
+        }
+    }
+
+    /// Closes listening and interrupts any running action when the session locks, sleeps, or switches user.
+    public func handlePersonLeft() async {
+        recentRequest.conversation.forget()
+        await voice.microphone.stop()
+        await listening.closeIfUnused()
+        await currentSession()?.interrupt(source: .safety)
     }
 
     /// Reloads `ProvidersConfiguration` and rebuilds the running session so
@@ -171,6 +224,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     }
 
     private func buildSession() async {
+        await MainActor.run { _ = ensurePresenceStarted() }
         let coordinator = await makeSession()
         await follow(coordinator)
         await watchForTest(coordinator)
@@ -197,7 +251,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             eventBus: eventBus,
             userActivity: filteredActivity(),
             diagnostics: { WindowsTrace.log($0) },
-            recentRequest: recentRequest
+            recentRequest: recentRequest,
+            confirmPresent: { [weak self] in await self?.confirmSessionPresent() ?? true }
         )
         connectScreen(to: &dependencies)
         connectVoice(to: &dependencies)

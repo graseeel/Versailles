@@ -83,6 +83,7 @@ public final class WindowsUIHost: @unchecked Sendable {
     }
     private var shortcutHandler: (@Sendable (ShortcutPhase, UInt64) -> Void)?
     private var shortcut: WindowsGlobalShortcut?
+    private var presenceListeners: [Foundation.UUID: @Sendable (SessionPresence.Signal) -> Void] = [:]
 
     /// - Parameter enableShell: with the tray icon. Everything else exists either way.
     public init(enableShell: Bool = false, languages: [String] = Locale.preferredLanguages) {
@@ -100,8 +101,43 @@ public final class WindowsUIHost: @unchecked Sendable {
                 opaqueContext = retained.toOpaque()
             }
         }
-        if started == nil {
+        if started != nil {
+            versailles_win_keys_set_presence_callback(Self.presenceCallback, retained.toOpaque())
+        } else {
             retained.release()
+        }
+    }
+
+    /// Registers a listener for session presence signals (lock, unlock, sleep, wake, display, user switch).
+    @discardableResult
+    public func addPresenceListener(_ handler: @escaping @Sendable (SessionPresence.Signal) -> Void) -> Foundation.UUID {
+        let id = Foundation.UUID()
+        lock.withLock { presenceListeners[id] = handler }
+        return id
+    }
+
+    public func removePresenceListener(_ id: Foundation.UUID) {
+        lock.withLock { _ = presenceListeners.removeValue(forKey: id) }
+    }
+
+    private static let presenceCallback: versailles_win_presence_callback = { rawSignal, context in
+        guard let context, let signal = WindowsUIHost.presenceSignal(for: rawSignal) else { return }
+        let host = Unmanaged<WindowsUIHost>.fromOpaque(context).takeUnretainedValue()
+        let listeners = host.lock.withLock { Array(host.presenceListeners.values) }
+        for listener in listeners { listener(signal) }
+    }
+
+    private static func presenceSignal(for code: Int32) -> SessionPresence.Signal? {
+        switch Int(code) {
+        case VERSAILLES_WIN_PRESENCE_LOCKED: .screenLocked
+        case VERSAILLES_WIN_PRESENCE_UNLOCKED: .screenUnlocked
+        case VERSAILLES_WIN_PRESENCE_WILL_SLEEP: .willSleep
+        case VERSAILLES_WIN_PRESENCE_DID_WAKE: .didWake
+        case VERSAILLES_WIN_PRESENCE_DISPLAY_OFF: .displayOff
+        case VERSAILLES_WIN_PRESENCE_DISPLAY_ON: .displayOn
+        case VERSAILLES_WIN_PRESENCE_SESSION_RESIGNED: .sessionResigned
+        case VERSAILLES_WIN_PRESENCE_SESSION_ACTIVATED: .sessionActivated
+        default: nil
         }
     }
 
@@ -158,9 +194,11 @@ public final class WindowsUIHost: @unchecked Sendable {
             let pair = (self.handle, self.opaqueContext)
             self.handle = nil
             self.opaqueContext = nil
+            self.presenceListeners.removeAll()
             return pair
         }
         if let handle {
+            versailles_win_keys_set_presence_callback(nil, nil)
             // However long it takes: what its thread still uses goes next. Whoever cannot wait ends the process, as the app does.
             versailles_win_ui_stop(handle, .max)
         }

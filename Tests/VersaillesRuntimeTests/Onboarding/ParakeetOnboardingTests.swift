@@ -294,6 +294,7 @@ struct ParakeetOnboardingTests {
             secretStore: InMemorySecretStore(),
             configurationStore: ConfigurationStore(fileURL: dir.appendingPathComponent("providers.json")),
             transport: MockHTTPTransport(),
+            parakeetModelProvider: StaticParakeetModelAvailabilityProvider(state: .ready),
             parakeetModelDirectory: modelDir
         )
         #expect(await flow.currentState().selectedSpeechEngine == nil)
@@ -302,6 +303,30 @@ struct ParakeetOnboardingTests {
         #expect(rec.installedParakeetBytes == 5_000_000)
         #expect(rec.reason.contains("5 MB"))
         #expect(await flow.currentState().selectedSpeechEngine == nil)
+    }
+
+    @Test func flowDoesNotClaimOrMeasureAModelThatIsNotReady() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let modelDir = dir.appendingPathComponent("custom-parakeet", isDirectory: true)
+        try FileManager.default.createDirectory(at: modelDir, withIntermediateDirectories: true)
+        try Data(repeating: 7, count: 5_000_000).write(to: modelDir.appendingPathComponent("weights.bin"))
+
+        for state in [ParakeetModelState.notDownloaded, .downloading, .error] {
+            let flow = OnboardingFlow(
+                permissions: ParakeetPermissionsFake(),
+                hardware: FakeHardwareProfile(hardwareInfo: hardware()),
+                secretStore: InMemorySecretStore(),
+                configurationStore: ConfigurationStore(fileURL: dir.appendingPathComponent("providers.json")),
+                transport: MockHTTPTransport(),
+                parakeetModelProvider: StaticParakeetModelAvailabilityProvider(state: state),
+                parakeetModelDirectory: modelDir
+            )
+            let rec = await flow.evaluateSpeechRecommendation()
+            #expect(rec.installedParakeetBytes == nil, "\(state.rawValue)")
+            #expect(!rec.reason.contains("5 MB"), "\(state.rawValue)")
+            #expect(!rec.reason.contains("já está"), "\(state.rawValue)")
+        }
     }
 
     @Test func selectParakeetSucceedsOnlyWhenModelReady() async throws {

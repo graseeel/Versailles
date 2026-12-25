@@ -109,10 +109,6 @@ InstalledAppsCatalog.snapshot(): A28
 Transcript.mentionedApplications: A28
 
 [10a providers and accounts]
-ChatGPTSession: A58
-ChatGPTSignIn: A58
-ChatGPTSubscriptionError: A58
-ChatGPTSubscriptionGenerator: A58
 
 [10b voice, permissions and the welcome]
 FailureLogStore.removeAllFiles(): A86

@@ -27,7 +27,7 @@ enum WebSearchRouting {
             let isOfThePage = !asksForTheWeb && SearchSites.isOfThePage(query, on: site)
             if isOfThePage || site.playsVideo && SearchSites.isAWayInsideSomething(query), !SearchSites.saysTheWeb(utterance) { return .screenDecides }
             guard SearchSites.takes(site, query: query, utterance: utterance, justOpened: opened.map(site.isAt) == true) else { return web }
-            let typed = SearchSites.withoutTheArticle(SearchSites.siteQuery(query, on: site), asked: asked, on: site)
+            let typed = SearchSites.withoutTheArticle(SearchSites.siteQuery(query, on: site), asked: asked)
             // Its field when it is there and empty; else its search page, which needs no field.
             if typed == subject, targeting.actions(for: utterance, on: snapshot) != nil { return .inFront }
             return SearchSites.searchPage(of: site, for: typed, on: snapshot).map(Place.page)

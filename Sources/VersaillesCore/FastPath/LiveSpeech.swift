@@ -563,6 +563,8 @@ public struct LiveSpeechCoordinator: Sendable {
     private var segmenter = LiveSpeechSegmenter()
     private var lastPartial = ""
     private var lastChange: ContinuousClock.Instant?
+    /// When the first of the words not handed over yet was heard.
+    private var wordsSince: ContinuousClock.Instant?
     /// The recognizer says the person paused after `lastPartial` (`Transcript.endsSegment`): it is stable already.
     private var segmentEnded = false
     /// They paused after `lastPartial` and are talking again, with the new words not read yet: a clause that waits for
@@ -587,6 +589,8 @@ public struct LiveSpeechCoordinator: Sendable {
     private let applicationNames: (@Sendable () -> [String])?
     private let createsAfterPause: Bool
     private let now: @Sendable () -> ContinuousClock.Instant
+    /// The date at one moment of that clock: a clause is dated by it.
+    private let start: (date: Date, instant: ContinuousClock.Instant)
     /// Tests only: decides a clause before the grammar does (nil lets the grammar decide).
     private let decide: (@Sendable (Transcript, String?) -> FastPathDecision?)?
 
@@ -619,6 +623,7 @@ public struct LiveSpeechCoordinator: Sendable {
         self.createsAfterPause = createsAfterPause
         self.recentLine = recentLine
         self.now = now
+        start = (Date(), now())
         self.decide = decide
     }
 
@@ -657,6 +662,7 @@ public struct LiveSpeechCoordinator: Sendable {
             lastPartial = transcript.text
             lastChange = now()
             speaksAgain = false
+            if wordsSince == nil, LiveSpeechTokens(lastPartial).words.count > segmenter.consumedWords.count { wordsSince = lastChange }
         } else if transcript.endsSegment, speaksAgain {
             // What came back was no word (a cough, a door): the pause counts from here.
             lastChange = now()
@@ -674,6 +680,7 @@ public struct LiveSpeechCoordinator: Sendable {
         guard !finished, let lastChange,
               segmentEnded || lastChange.duration(to: now()) >= LiveSpeechSegmenter.stabilityDelay else { return [] }
         let unread = segmenter
+        source.said = (date(of: wordsSince ?? lastChange), date(of: now()))
         let ingested = segmenter.ingestTokens(lastPartial)
         let paused = createsAfterPause && !speaksAgain
             && lastChange.duration(to: now()) >= LiveSpeechSegmenter.pauseDelay
@@ -712,7 +719,13 @@ public struct LiveSpeechCoordinator: Sendable {
                 requests.append(opening)
             }
         }
+        let read = segmenter.consumedWords.count
+        if read != unread.consumedWords.count { wordsSince = LiveSpeechTokens(lastPartial).words.count > read ? lastChange : nil }
         return requests
+    }
+
+    private func date(of instant: ContinuousClock.Instant) -> Date {
+        start.date.addingTimeInterval(start.instant.duration(to: instant) / .seconds(1))
     }
 
     /// The panel could not run `request` (its app never came to the front), or the session set a clause turn
@@ -1060,12 +1073,14 @@ public struct LiveSpeechCoordinator: Sendable {
         var locale = "pt-BR"
         var isJudgedRequest = false
         var measured: MeasuredVoice?
+        /// When the words of a clause cut now began, and when it is cut.
+        var said: (since: Date, until: Date)?
     }
 
     private static func transcript(_ text: String, like source: Source) -> Transcript {
         let now = Date()
-        var clause = Transcript(id: UUID(), text: text, isFinal: true, locale: source.locale,
-                                startedAt: now, updatedAt: now, providerID: clauseProviderID, origin: source.origin,
+        var clause = Transcript(id: UUID(), text: text, isFinal: true, locale: source.locale, startedAt: source.said?.since ?? now,
+                                updatedAt: source.said?.until ?? now, providerID: clauseProviderID, origin: source.origin,
                                 conversation: source.conversation, isJudgedRequest: source.isJudgedRequest)
         clause.measured = source.measured
         return clause

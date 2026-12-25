@@ -5,7 +5,8 @@ import Foundation
 ///
 /// Read from what stands between the item and the words, by its form: writing or saying as a participle ("escrito", "dizendo"), as a clause of the
 /// item ("que diga", "onde está escrito", "that says"), what a text is made of ("com o texto"), or a colon. A text to be made ("um poema"), one that
-/// is somewhere ("o texto dessa página") and an answer ("quanto custa a obra") are none of it.
+/// is somewhere ("o texto dessa página"), an answer ("quanto custa a obra") and a subject ("falando os ingredientes do bolo") are none of it, and nor are
+/// words that correct others on the way ("com a Ana, não, com a Bia"): a model tells what they mean.
 public enum DictatedItem {
     /// The new item asked for at the start of `said`, and its words, as indices of the ones said. Nil when it asks for none, or gives it no words.
     /// `place`: the end of a place said at a word, "nas notas".
@@ -58,11 +59,11 @@ public enum DictatedItem {
     private static func kept(in said: LiveSpeechTokens, from index: Int) -> (words: Range<Int>, goesOn: Bool)? {
         let words = said.words
         guard index < words.count else { return nil }
-        var start = index, end = words.count
+        var start = index, end = words.count, opener: String?
         if let around = around(words, from: index) {
             (start, end) = (around.lowerBound, around.upperBound)
         } else if let opened = opened(said, at: index) {
-            start = opened
+            (start, opener) = (opened, words[opened - 1])
         } else if !opens(said, before: index) {
             return nil
         }
@@ -70,14 +71,16 @@ public enum DictatedItem {
         while let lead = leads.first(where: { NewItemRequest.words(words, at: start, are: $0) && start + $0.count < end }) { start += lead.count }
         guard start < end else { return nil }
         // "Dizendo que ele saiu", and not "dizendo que pena".
-        if start + 1 < end, WordsToWrite.withoutThat(said.text(of: start..<end)) != nil { start += 1 }
+        if start + 1 < end, WordsToWrite.withoutThat(said.text(of: start..<end)) != nil { (start, opener) = (start + 1, nil) }
         let rest = words[start..<end], isAfterAColon = opens(said, before: start)
         guard !rest.allSatisfy(pointers.contains), !WrittenComposition.isComposition(rest.joined(separator: " ")) else { return nil }
         // A password or a card said aloud stays with the model and its rules, as it was.
-        guard !WithheldRequestData.isNamed(in: Set(rest)) else { return nil }
+        guard !WithheldRequestData.isNamed(in: Set(rest)), !corrects(said, start..<end) else { return nil }
         guard !isAfterAColon else { return (start..<end, false) }
         // The answer to a question, which the screen or the web has.
         guard !WritingRequest.asksForAnAnswer(["anota"] + rest) else { return nil }
+        // "Escrito X" gives the words. "Falando X" and "com a frase X" may say what of, or which one.
+        if let opener, !writtenOnes.contains(opener), isASubject(said, start..<end, ofAText: texts.contains(opener)) { return nil }
         let order = order(after: rest, in: said)
         return (start..<(order ?? end), order != nil)
     }
@@ -93,6 +96,30 @@ public enum DictatedItem {
             left = LiveSpeechTokens(next).words.count
         } while SearchSites.isInfinitive(words[words.endIndex - left])
         return words.dropLast(left).lastIndex { !["e", "and", "depois", "then", "dai", "ai"].contains($0) }.map { $0 + 1 }
+    }
+
+    /// What is only named, for a model to write of: "os ingredientes do bolo", "mal do prefeito", "(a frase) mais famosa do Einstein". "A chave ficou na
+    /// gaveta" says something of it, and is the text.
+    private static func isASubject(_ said: LiveSpeechTokens, _ range: Range<Int>, ofAText: Bool) -> Bool {
+        let words = said.words, first = words[range.lowerBound]
+        func isOf(_ after: Int) -> Bool { range.count > after && ["de", "do", "da", "dos", "das", "sobre", "of", "about"].contains(words[range.lowerBound + after]) }
+        guard articles.contains(first) || ofAText && isOf(1) || (degrees.contains(first) || first.hasSuffix("mente")) && (isOf(1) || isOf(2)) else { return false }
+        // "As coisas que preciso comprar": what comes after a "que" only says which ones.
+        let told = range.dropFirst().prefix { !["que", "that", "which", "onde", "where"].contains(words[$0]) }
+        return !told.dropFirst().contains { index in
+            // "O preço da compra", "a diferença entre os dois": after an article or a "de" it is no verb, and nor is a preposition.
+            !joining.contains(words[index - 1]) && !joining.contains(words[index])
+                && (DictatedWords.verbs.contains(words[index]) || CalledByName.isPast(words[index]) || CalledByName.isVerbOfAnOrder(words[index])
+                    || ["é", "está"].contains(said.text(of: index..<(index + 1)).lowercased()))
+        }
+    }
+
+    /// "Com a Ana, não, com a Bia", "terça, quer dizer, quarta". The "não" of "hoje não posso" corrects nothing.
+    private static func corrects(_ said: LiveSpeechTokens, _ range: Range<Int>) -> Bool {
+        range.dropFirst().contains { at in
+            corrections.contains { NewItemRequest.words(said.words, at: at, are: $0) }
+                || ["nao", "no"].contains(said.words[at]) && said.tokens[at].punctuationAfter && said.tokens[at - 1].punctuationAfter
+        }
     }
 
     /// "Com X escrito nela", "with X written on it": what stands between. With an article it may be of something there is: "com a data escrita".
@@ -152,7 +179,8 @@ public enum DictatedItem {
     // MARK: - What a model types for it
 
     /// What a model types for `request`, with the words it left out of the ones said for the item: of "teste do pão a pagar" it may keep "pão a pagar".
-    /// `earlier`: what it has typed for the same request, since the first words may be on a line of their own. What it wrote its own way stays.
+    /// `earlier`: what it has typed for the same request, since the first words may be on a line of their own. What it wrote its own way stays, and so does
+    /// what it understood of somebody who changed their mind on the way: "com a Ana, não, com a Bia".
     public static func whole(_ typed: String, asked request: String, after earlier: String = "") -> String {
         guard let (said, range) = saidForAnItem(in: request) else { return typed }
         func words(_ text: String) -> [String] { LiveSpeechTokens(text).words.map { SpokenName.likeness(of: $0) == .whole ? SpokenName.written : $0 } }
@@ -163,11 +191,34 @@ public enum DictatedItem {
         // Up to the last of them: what ends before may go on in the next step, or leave a "por favor" out. A word or two of many are for something
         // else, as the hour of a reminder.
         guard put.count < rest.count, put.count * 2 >= rest.count, put.last == rest.last else { return typed }
-        var left: [String] = [], next = put[...]
-        for word in rest { if word == next.first { next = next.dropFirst() } else { left.append(word) } }
+        var left: [Int] = [], next = put[...]
+        for index in rest.indices { if rest[index] == next.first { next = next.dropFirst() } else { left.append(index) } }
         // Lines and commas do for an "e".
-        guard next.isEmpty, !left.allSatisfy(["e", "and"].contains) else { return typed }
+        guard next.isEmpty, !left.allSatisfy({ ["e", "and"].contains(rest[$0]) }), !tookBack(left, of: rest, inEnglish: range.lowerBound > 0 && english.contains(said.words[range.lowerBound - 1])) else { return typed }
         return FastPathEngine.kept(said, (range.lowerBound + start)..<range.upperBound)
+    }
+
+    /// Whether the words at `left`, which a model did not write, are ones the person took back, stumbled on or said twice: "na terça, aliás, | na quarta",
+    /// "então, | comprar pão", "na terça, | na quarta".
+    private static func tookBack(_ left: [Int], of words: ArraySlice<String>, inEnglish: Bool) -> Bool {
+        // With nothing before it, a "não" denies what comes next: "não mexer".
+        if left.contains(where: { at in
+            hesitations.contains(words[at]) || at > words.startIndex && words[at] == (inEnglish ? "no" : "nao") || (corrections + softerCorrections).contains { words[at...].starts(with: $0) }
+        }) { return true }
+        let lost = Set(left)
+        return left.contains { from in
+            guard !lost.contains(from - 1) else { return false }
+            // "Pra Ana e pra Bia" is both of them.
+            let run = words[from...].indices.prefix { lost.contains($0) }.map { words[$0] }
+            return from > words.startIndex && words[from - 1] == run.last && run.allSatisfy { !["e", "and", "ou", "or", "nem"].contains($0) }
+        }
+    }
+
+    /// What the item is called where it is asked for, as its own field may be: "lembrete", in "Novo lembrete".
+    public static func noun(in request: String) -> String? {
+        let words = LiveSpeechTokens(FastPathEngine().withoutTheCall(request)).words
+        guard let (start, _) = start(in: words) else { return nil }
+        return words[(start + 1)...].first { !articles.contains($0) && !["novo", "nova", "new", "outro", "outra", "another", "me", "ai"].contains($0) }.flatMap { $0.count > 3 ? $0 : nil }
     }
 
     /// The words said for an item of any kind, or to be noted, whoever makes it: "cria um lembrete dizendo X", "anota aí: X".
@@ -196,9 +247,19 @@ public enum DictatedItem {
     private static let english: Set<String> = ["written", "saying", "says", "say", "reads", "read", "text", "phrase", "sentence", "message", "word", "words", "content"]
     private static let inIt: Set<String> = ["nela", "nele", "dentro", "ai", "la", "inside"]
     private static let leads: [[String]] = [["assim"], ["o", "seguinte"], ["the", "following"], ["nela"], ["nele"], ["dentro"], ["on", "it"], ["in", "it"]]
+    private static let articles: Set<String> = [
+        "o", "a", "os", "as", "um", "uma", "uns", "umas", "the", "an", "meu", "minha", "meus", "minhas", "nosso", "nossa", "nossos", "nossas", "seu", "sua", "seus", "suas", "my", "our", "your",
+    ]
+    private static let degrees: Set<String> = ["mal", "bem", "mais", "menos", "muito", "pouco", "so", "tudo", "algo", "badly", "well", "more", "all", "everything", "something"]
+    private static let corrections: [[String]] = [["alias"], ["digo"], ["quer", "dizer"], ["ou", "melhor"], ["i", "mean"], ["or", "rather"]]
+    /// These are of many a text as well: only among words that a model left out do they correct anything.
+    private static let softerCorrections: [[String]] = [["na", "verdade"], ["melhor"], ["desculpa"], ["actually"], ["sorry"], ["wait"]]
+    private static let hesitations: Set<String> = ["entao", "tipo", "olha", "ah", "eh", "hum", "hmm", "ne", "well", "uh", "er"]
     private static let pointers: Set<String> = ["isso", "isto", "aquilo", "tudo", "it", "this", "that", "everything", "all", "por", "favor", "please", "pra", "para", "mim"]
     private static let ofIt: Set<String> = ["sobre", "de", "do", "da", "dos", "das", "em", "no", "na", "por", "pelo", "pela", "com", "para", "pra", "pro"]
     private static let ofItInEnglish: Set<String> = ["about", "of", "in", "by", "from", "on", "with", "to", "for"]
+    /// Between a thing and what it is of, for or with.
+    private static let joining = articles.union(ofIt).union(ofItInEnglish).union(["entre", "nos", "nas", "aos", "ao", "between", "at"])
     private static let ofOneThereIs: Set<String> = [
         "o", "a", "os", "as", "meu", "minha", "esse", "essa", "este", "esta", "aquele", "aquela", "desse", "dessa", "deste", "desta", "disso", "daquele", "daquela", "que",
         "nesse", "nessa", "neste", "nesta",

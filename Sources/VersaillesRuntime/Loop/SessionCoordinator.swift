@@ -663,13 +663,15 @@ public actor SessionCoordinator {
     private struct SpokenPart {
         /// When the clause was cut from the speech, which began before that.
         var cutAt: Date
+        /// When what it asked for was there: a busy Mac may take long, and they may wait to see it before going on.
+        var doneAt: Date
         var item: NewItemMade?
         var opened: AppRef?
         var launched = false
         var frontBefore: AppRef?
         var filled: ScreenElement?
-        /// The next clause of the same speech is cut within it.
-        static let speech: TimeInterval = 20
+        /// The longest silence before the next clause of the same speech.
+        static let silence: TimeInterval = 20
     }
 
     /// What the person hears after refusing.
@@ -6236,9 +6238,10 @@ public actor SessionCoordinator {
         // A dictated comment is taken out of its order before ("que lua linda" is all of it), and goes as it is.
         if step.origin == .planner, step.rationale != ActionStep.directWriteRationale, itemStep?.id != step.id, let request = currentRequestText {
             func written(_ text: String) -> String {
-                guard turnWithheldKinds.isEmpty else { return WordsToWrite.withoutTheOrder(text, asked: request) }
-                // Nor is any word left out of the ones said for a new item.
-                return DictatedItem.whole(WordsToWrite.withoutTheOrder(text, asked: request), asked: request, after: turnTypedByTheModel)
+                let words = WordsToWrite.withoutTheOrder(text, asked: request)
+                // Nor is any word left out of the ones said for a new item, in its text and in its title.
+                guard turnWithheldKinds.isEmpty, takesTheWordsOfAnItem(resolvedElement, asked: request) else { return words }
+                return DictatedItem.whole(words, asked: request, after: turnTypedByTheModel)
             }
             switch step.action {
             case let .typeText(text, into): step.action = .typeText(text: written(text), into: into)
@@ -6712,7 +6715,7 @@ public actor SessionCoordinator {
             switch step.action {
             case let .typeText(text, _), let .setValue(_, text):
                 turnFilledField = resolvedElement.flatMap { ExistingTextProtection.isMultiline($0) ? nil : $0 }
-                if step.origin == .planner { turnTypedByTheModel += text + "\n" }
+                if step.origin == .planner, let request = currentRequestText, takesTheWordsOfAnItem(resolvedElement, asked: request) { turnTypedByTheModel += text + "\n" }
             case .click, .performElementAction, .press, .openApplication, .openURL, .activate: turnFilledField = nil
             default: break
             }
@@ -9164,6 +9167,11 @@ public actor SessionCoordinator {
         return note
     }
 
+    private func takesTheWordsOfAnItem(_ field: ScreenElement?, asked request: String) -> Bool {
+        guard let field, let app = field.app ?? currentObservation?.snapshot.app else { return false }
+        return WritingPlan.isOfAnItem(field, app: app, called: DictatedItem.noun(in: request), isMessage: turnRequestedNewItem == .message)
+    }
+
     // MARK: - The rest of a speech whose beginning ran
 
     /// What the beginning of the same speech left, for the clause cut right after it, or for the final it was cut from.
@@ -9172,8 +9180,12 @@ public actor SessionCoordinator {
         guard let spokenPart else { return nil }
         guard transcript.providerID == LiveSpeechCoordinator.clauseProviderID else { return transcript.startedAt < spokenPart.cutAt ? spokenPart : nil }
         // Both are cut as they are said, so the end of the speech between them makes the second one of another.
-        let isOver = lastSpeechEnd > spokenPart.cutAt && lastSpeechEnd < transcript.startedAt
-        return !isOver && transcript.startedAt.timeIntervalSince(spokenPart.cutAt) < SpokenPart.speech ? spokenPart : nil
+        let isOver = lastSpeechEnd > spokenPart.cutAt && lastSpeechEnd < transcript.updatedAt
+        // Only the silence of the person counts, up to the first of these words: not what this Mac took, nor how long they talk.
+        // A video talks on by itself: what may be one is held to the clock.
+        let silence = [.person, .caller].contains(currentSpeaker)
+            ? transcript.startedAt.timeIntervalSince(spokenPart.doneAt) : transcript.updatedAt.timeIntervalSince(spokenPart.cutAt)
+        return !isOver && silence < SpokenPart.silence ? spokenPart : nil
     }
 
     /// As a turn ends: what a clause made or opened is for the rest of the speech it was cut from.
@@ -9182,7 +9194,7 @@ public actor SessionCoordinator {
         turnItemText = nil
         let opened = refusedShortcut == nil ? turnOpenedApplication : nil
         guard transcript.providerID == LiveSpeechCoordinator.clauseProviderID, turnItem != nil || opened != nil else { return }
-        spokenPart = SpokenPart(cutAt: transcript.startedAt, item: turnItem, opened: opened, launched: turnLaunchedIt,
+        spokenPart = SpokenPart(cutAt: transcript.updatedAt, doneAt: Date(), item: turnItem, opened: opened, launched: turnLaunchedIt,
                                 frontBefore: turnFrontBefore, filled: turnEmptyField)
     }
 

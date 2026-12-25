@@ -296,6 +296,27 @@ struct WindowsScreenSourceTests {
         }
     }
 
+    /// One window is refused by the same rule as a whole screen: password managers never go into a picture.
+    @Test func aPasswordManagerIsRefusedAsAScopedPicture() {
+        let manager = AppRef(bundleID: "c:\\exemplo\\bitwarden.exe", name: "Bitwarden", pid: 424242)
+        let ordinary = AppRef(bundleID: "c:\\exemplo\\navegador.exe", name: "Navegador", pid: 424243)
+        #expect(captureWindowRefused(app: manager))
+        #expect(!captureWindowRefused(app: ordinary))
+    }
+
+    /// "Could not check" is not "no fields": the window is covered whole, and with no safe frame there is no cover.
+    @Test func anUncheckedWindowIsCoveredWholeAndWithoutAFrameHasNoCover() {
+        let frame = Rect(x: 10, y: 20, width: 300, height: 200)
+        #expect(passwordCover(count: -1, numbers: [], whole: frame) == [frame])
+        #expect(passwordCover(count: -1, numbers: [], whole: nil) == nil)
+        #expect(passwordCover(count: 0, numbers: [], whole: frame) == [])
+        let numbers = [Double](repeating: 1, count: 256)
+        let full = passwordCover(count: 64, numbers: numbers, whole: frame)
+        #expect(full?.count == 65 && full?.last == frame)
+        let two = passwordCover(count: 2, numbers: numbers, whole: frame)
+        #expect(two == [Rect(x: 1, y: 1, width: 1, height: 1), Rect(x: 1, y: 1, width: 1, height: 1)])
+    }
+
     /// On a desktop the person can see, nothing is in the way.
     @Test(.enabled(if: hasScreen)) func aDesktopInReachHasNoReason() {
         #expect(ScreenOutOfReach.now() == nil)

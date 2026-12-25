@@ -60,20 +60,49 @@ func hiddenRects() -> [Rect] {
     return hidden.rects + passwordFields(in: hidden.toAsk)
 }
 
+/// The frame of a window as Windows gives it, when it has one with area.
+func wholeWindowRect(_ window: HWND) -> Rect? {
+    var frame = RECT()
+    guard GetWindowRect(window, &frame) else { return nil }
+    let rect = Rect(x: Double(frame.left), y: Double(frame.top), width: Double(frame.right - frame.left), height: Double(frame.bottom - frame.top))
+    return rect.size.width > 0 && rect.size.height > 0 ? rect : nil
+}
+
+/// What one native answer means for covering. A negative count is "could not check": the whole window is covered
+/// when its frame is known, and nil when there is no safe area to cover with. A complete read covers only the
+/// fields found, except that a full list (64) covers the window too, because the rest would go unpainted.
+func passwordCover(count: Int, numbers: [Double], whole: Rect?) -> [Rect]? {
+    guard count >= 0 else { return whole.map { [$0] } }
+    let written = min(count, numbers.count / 4)
+    var rects = (0..<written).map { Rect(x: numbers[4 * $0], y: numbers[4 * $0 + 1], width: numbers[4 * $0 + 2], height: numbers[4 * $0 + 3]) }
+    if count >= 64, let whole { rects.append(whole) }
+    return rects
+}
+
 /// Where the password fields of one window are, asked of its program through UI Automation with the IsPassword
-/// condition and the bounding rectangle cached by Windows. The reader stops at 64 fields: a full list means the
-/// rest would go unpainted, so the whole window is covered.
-func passwordRects(of window: HWND) -> [Rect] {
+/// condition and the bounding rectangle cached by Windows; nil when they could not be checked and the window has
+/// no safe frame, which the caller must treat as no picture at all.
+func passwordRects(of window: HWND) -> [Rect]? {
     var numbers = [Double](repeating: 0, count: 4 * 64)
     let count = Int(versailles_uia_password_rects(UInt(bitPattern: window), &numbers, 64))
-    var rects = (0..<count).map { Rect(x: numbers[4 * $0], y: numbers[4 * $0 + 1], width: numbers[4 * $0 + 2], height: numbers[4 * $0 + 3]) }
-    if count >= 64 {
-        var frame = RECT()
-        if GetWindowRect(window, &frame) {
-            rects.append(Rect(x: Double(frame.left), y: Double(frame.top), width: Double(frame.right - frame.left), height: Double(frame.bottom - frame.top)))
-        }
+    return passwordCover(count: count, numbers: numbers, whole: wholeWindowRect(window))
+}
+
+/// The fields of one window, or an error when they could not be checked safely.
+func passwordCover(of window: HWND) throws -> [Rect] {
+    guard let rects = passwordRects(of: window) else {
+        throw VersaillesError.system(operation: "capture.passwords", code: 0)
     }
     return rects
+}
+
+/// Whether a one-window picture of this app is refused outright: the same exclusion a whole screen applies,
+/// Versailles' own windows and the password managers.
+func captureWindowRefused(app: AppRef) -> Bool {
+    CaptureExclusion.leavesOut(
+        processID: app.pid, bundleIdentifier: app.bundleID, name: app.name,
+        ownProcessID: OwnWindows.process, ownBundleIdentifier: OwnWindows.program, excludeOwnWindows: true
+    )
 }
 
 /// Asked of all at the same time: each is another program, which takes from 1 to 250 ms.
@@ -82,8 +111,9 @@ func passwordFields(in windows: [HWND]) -> [Rect] {
     nonisolated(unsafe) var found: [Rect] = []
     DispatchQueue.concurrentPerform(iterations: asked.count) { index in
         guard let window = HWND(bitPattern: asked[index]) else { return }
-        let rects = passwordRects(of: window)
-        lock.withLock { found += rects }
+        // Best effort for the warmup list: an unchecked window with no safe frame contributes nothing here; a
+        // picture that must not show it is refused where it is taken.
+        if let rects = passwordRects(of: window) { lock.withLock { found += rects } }
     }
     return found
 }
@@ -397,8 +427,9 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
     }
 
     /// The password fields of these windows: from the cache where it is still fresh, asked of their programs, all at
-    /// the same time, for the rest.
-    func cachedPasswordFields(of windows: [ShownWindow]) -> [Rect] {
+    /// the same time, for the rest. A window that could not be checked is covered whole; when even its frame is not
+    /// safe there is no picture, and this throws.
+    func cachedPasswordFields(of windows: [ShownWindow]) throws -> [Rect] {
         let now = ContinuousClock.now
         var rects: [Rect] = [], missing: [ShownWindow] = []
         passwordCacheLock.withLock {
@@ -414,10 +445,15 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         guard !missing.isEmpty else { return rects }
         let asked = missing.map { UInt(bitPattern: $0.handle) }, frames = missing.map(\.frame), askedLock = NSLock()
         nonisolated(unsafe) var fresh: [(handle: HWND, frame: Rect, rects: [Rect])] = []
+        nonisolated(unsafe) var unchecked = false
         DispatchQueue.concurrentPerform(iterations: asked.count) { index in
             guard let window = HWND(bitPattern: asked[index]) else { return }
-            let found = passwordRects(of: window)
-            askedLock.withLock { fresh.append((window, frames[index], found)) }
+            // The frame Windows gave for this listed window is the safe area when it cannot be checked; a window
+            // whose own frame is not safe makes the picture impossible, and is refused below.
+            let found = passwordRects(of: window) ?? (frames[index].size.width > 0 && frames[index].size.height > 0 ? [frames[index]] : nil)
+            askedLock.withLock {
+                if let found { fresh.append((window, frames[index], found)) } else { unchecked = true }
+            }
         }
         let at = ContinuousClock.now
         passwordCacheLock.withLock {
@@ -426,6 +462,7 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
                 rects += entry.rects
             }
         }
+        if unchecked { throw VersaillesError.system(operation: "capture.passwords", code: 0) }
         return rects
     }
 
@@ -453,7 +490,7 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         let beforeHidden = hidden(among: before, excludeOwnWindows: config.excludeOwnWindows)
         // Only the windows that appear in this display can appear in its picture: asking the others buys nothing.
         let displayRect = Rect(x: Double(display.left), y: Double(display.top), width: Double(display.width), height: Double(display.height))
-        let beforeSecrets = cachedPasswordFields(of: before.filter { beforeHidden.toAsk.contains($0.handle) && $0.frame.intersection(displayRect) != nil })
+        let beforeSecrets = try cachedPasswordFields(of: before.filter { beforeHidden.toAsk.contains($0.handle) && $0.frame.intersection(displayRect) != nil })
         windowsMs += Self.ms(listed)
         let own = config.excludeOwnWindows ? before.filter { $0.app.pid == OwnWindows.process }.map(\.handle) : []
         let captureStarted = ContinuousClock.now
@@ -472,7 +509,7 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         // What Windows left out is already not in the picture: painting it over would cover what is behind it.
         // A window whose exclusion Windows refused is not absent, and is painted here as before.
         let beforePaint = hidden(among: before, absent: absent, excludeOwnWindows: config.excludeOwnWindows)
-        let afterSecrets = cachedPasswordFields(of: afterShown.filter { after.toAsk.contains($0.handle) && $0.frame.intersection(displayRect) != nil })
+        let afterSecrets = try cachedPasswordFields(of: afterShown.filter { after.toAsk.contains($0.handle) && $0.frame.intersection(displayRect) != nil })
         pixels.paint(beforePaint.rects + after.rects + beforeSecrets + afterSecrets)
         if config.showsCursor { pixels.drawCursor() }
         paintMs = Self.ms(paintStarted)
@@ -514,6 +551,8 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         if let reason = outOfReach { throw reason }
         guard pid != OwnWindows.process else { throw VersaillesError.invalidInput("capture.window") }
         guard let window = largestVisibleWindow(pid: pid) else { throw VersaillesError.system(operation: "capture.window", code: 0) }
+        // The same rule as a whole screen: a window of Versailles, or of a password manager, never goes into a picture.
+        guard !captureWindowRefused(app: window.appRef) else { throw VersaillesError.invalidInput("capture.window") }
         let displays = collectDisplays(), center = window.frame.center
         let index = displays.firstIndex { display in
             center.x >= Double(display.left) && center.x < Double(display.left + display.width)
@@ -522,9 +561,11 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         let left = Int32(window.frame.minX.rounded()), top = Int32(window.frame.minY.rounded())
         let pixels = try ScreenPixels(RECT(left: left, top: top, right: left + Int32(window.frame.size.width.rounded()),
                                            bottom: top + Int32(window.frame.size.height.rounded())))
+        // As on a whole screen: the fields are measured before the picture and after it, and both places are covered.
+        let before = try passwordCover(of: window.handle)
         try pixels.take(window.handle)
         // Of the window itself: what covers it is not in the picture.
-        pixels.paint(passwordFields(in: [window.handle]))
+        pixels.paint(before + (try passwordCover(of: window.handle)))
         return try frame(of: pixels, display: DisplayID(rawValue: UInt32(index + 1)), maxDimension: maxDimension, format: format)
     }
 

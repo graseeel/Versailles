@@ -153,7 +153,7 @@ extension WindowsSessionAssembly {
         let elsewhere = await registry.speechToTextProvider()
         let speechToText = test.recognizer ?? onThisComputer(elsewhere) ?? UnavailableSpeechToTextProvider()
         VoiceInTheRoom.compareWords(with: speechToText)
-        let textToSpeech = await registry.textToSpeechProvider() ?? WindowsSapiTextToSpeechProvider()
+        let textToSpeech = await registry.textToSpeechProvider() ?? WindowsTextToSpeechProvider()
         let called = CalledVoiceIO(VoicePipeline(dependencies: .init(
             audioInput: listening.requests,
             speechToText: speechToText,

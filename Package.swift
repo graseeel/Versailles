@@ -176,6 +176,7 @@ targets += [
             .linkedLibrary("d3d11"),
             .linkedLibrary("dxgi"),
             .linkedLibrary("windowsapp"),
+            .linkedLibrary("runtimeobject"),
         ]
     ),
     .target(name: "VersaillesWindows", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "PortableAccelerate", "CWinUIA", "CWinNative"], path: "Sources", exclude: allBut("VersaillesWindows", shared, in: "Sources"), sources: ["VersaillesWindows"] + shared),

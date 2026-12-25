@@ -1,4 +1,4 @@
-// WASAPI capture/render + SAPI speech synthesis.
+// WASAPI capture/render.
 //
 // Threading model:
 //  - input: a dedicated capture thread owns the IAudioClient and sleeps
@@ -7,7 +7,6 @@
 //    stop/close are expected on one thread); a mutex serializes the
 //    WASAPI calls so stop() from another thread can interrupt a blocked
 //    write within one sleep tick.
-//  - SAPI: synchronous Speak() into a SpMemoryStream; PCM is copied out.
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -21,7 +20,6 @@
 #include <mmreg.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
-#include <sapi.h>
 
 #include <algorithm>
 #include <atomic>
@@ -547,199 +545,6 @@ void versailles_win_audio_output_stop(void* handle) {
 void versailles_win_audio_output_close(void* handle) {
     versailles_win_audio_output_stop(handle);
     delete static_cast<AudioOutputState*>(handle);
-}
-
-} // extern "C"
-
-// ----------------------------------------------------------------- SAPI ----
-
-namespace {
-
-std::wstring utf8ToWide(const char* text) {
-    if (!text || !*text) return std::wstring();
-    const int len = MultiByteToWideChar(CP_UTF8, 0, text, -1, nullptr, 0);
-    if (len <= 0) return std::wstring();
-    std::wstring out(static_cast<size_t>(len), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, text, -1, out.data(), len);
-    out.resize(static_cast<size_t>(len - 1));
-    return out;
-}
-
-bool wideContainsCI(const wchar_t* haystack, const char* needleUtf8) {
-    if (!haystack || !needleUtf8 || !*needleUtf8) return false;
-    const std::wstring needle = utf8ToWide(needleUtf8);
-    if (needle.empty()) return false;
-    // Case-insensitive substring search on the ASCII-folded forms.
-    std::wstring hayLower;
-    hayLower.reserve(std::wcslen(haystack));
-    for (const wchar_t* p = haystack; *p; ++p) {
-        wchar_t c = *p;
-        if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
-        hayLower.push_back(c);
-    }
-    std::wstring needleLower;
-    needleLower.reserve(needle.size());
-    for (wchar_t c : needle) {
-        if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
-        needleLower.push_back(c);
-    }
-    return hayLower.find(needleLower) != std::wstring::npos;
-}
-
-// Extracts a contiguous byte span from a GetData VARIANT (SAFEARRAY of
-// bytes or BSTR).
-bool variantBytes(const VARIANT& var, const uint8_t*& data, size_t& size) {
-    data = nullptr;
-    size = 0;
-    if (var.vt == (VT_ARRAY | VT_UI1) && var.parray) {
-        SAFEARRAY* sa = var.parray;
-        LONG lbound = 0, ubound = -1;
-        if (FAILED(SafeArrayGetLBound(sa, 1, &lbound)) ||
-            FAILED(SafeArrayGetUBound(sa, 1, &ubound))) {
-            return false;
-        }
-        const size_t count = static_cast<size_t>(ubound - lbound + 1);
-        if (count == 0) return false;
-        void* pv = nullptr;
-        if (FAILED(SafeArrayAccessData(sa, &pv)) || !pv) return false;
-        data = static_cast<const uint8_t*>(pv) + static_cast<size_t>(lbound);
-        size = count;
-        SafeArrayUnaccessData(sa);
-        return true;
-    }
-    if (var.vt == VT_BSTR && var.bstrVal) {
-        data = reinterpret_cast<const uint8_t*>(var.bstrVal);
-        size = static_cast<size_t>(SysStringByteLen(var.bstrVal));
-        return size > 0;
-    }
-    return false;
-}
-
-} // namespace
-
-extern "C" {
-
-int versailles_win_sapi_synthesize(
-    const char* text_utf8,
-    const char* locale_utf8,
-    int16_t** out_samples,
-    size_t* out_sample_count,
-    int* out_sample_rate) {
-    try {
-        if (!text_utf8 || !*text_utf8 || !out_samples || !out_sample_count || !out_sample_rate) return 1;
-        *out_samples = nullptr;
-        *out_sample_count = 0;
-        *out_sample_rate = 0;
-        useCOM();
-        int result = 2;
-
-        ComPtr<ISpVoice> voice;
-        ComPtr<ISpStream> memStream;
-        ComPtr<ISpeechMemoryStream> memAuto;
-        ComPtr<ISpeechAudioFormat> format;
-        ComPtr<ISpStreamFormat> streamFormat;
-        WAVEFORMATEX* wfx = nullptr;
-        VARIANT data{};
-        VariantInit(&data);
-        const uint8_t* pcmBytes = nullptr;
-        size_t pcmSize = 0;
-        BSTR spoken = nullptr;
-
-        if (FAILED(CoCreateInstance(CLSID_SpVoice, nullptr, CLSCTX_INPROC_SERVER,
-                                    IID_ISpVoice, ppv(voice))) || !voice) goto done;
-        if (FAILED(CoCreateInstance(CLSID_SpMemoryStream, nullptr, CLSCTX_INPROC_SERVER,
-                                    IID_ISpStream, ppv(memStream))) || !memStream) goto done;
-        if (FAILED(memStream->QueryInterface(IID_ISpeechMemoryStream, ppv(memAuto))) || !memAuto) goto done;
-        if (FAILED(memAuto->get_Format(format.out())) || !format) goto done;
-        if (FAILED(format->put_Type(SAFT24kHz16BitMono))) goto done;
-        if (FAILED(memAuto->putref_Format(format.get()))) goto done;
-
-        // Prefer a voice whose token id mentions the requested locale
-        // (token ids look like "...\\TTS_MS_EN-US_ZIRA_11.0").
-        if (locale_utf8 && *locale_utf8) {
-            ComPtr<ISpObjectTokenCategory> category;
-            ComPtr<IEnumSpObjectTokens> tokens;
-            if (SUCCEEDED(CoCreateInstance(CLSID_SpObjectTokenCategory, nullptr, CLSCTX_INPROC_SERVER,
-                                           IID_ISpObjectTokenCategory, ppv(category))) && category &&
-                SUCCEEDED(category->SetId(SPCAT_VOICES, FALSE)) &&
-                SUCCEEDED(category->EnumTokens(nullptr, nullptr, tokens.out())) && tokens) {
-                ULONG count = 0;
-                if (SUCCEEDED(tokens->GetCount(&count))) {
-                    for (ULONG i = 0; i < count; ++i) {
-                        ComPtr<ISpObjectToken> token;
-                        if (FAILED(tokens->Item(i, token.out())) || !token) continue;
-                        LPWSTR id = nullptr;
-                        if (FAILED(token->GetId(&id)) || !id) continue;
-                        const bool match = wideContainsCI(id, locale_utf8);
-                        CoTaskMemFree(id);
-                        if (match) {
-                            voice->SetVoice(token.get());
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        if (FAILED(voice->SetOutput(memStream.get(), TRUE))) goto done;
-
-        {
-            const std::wstring wide = utf8ToWide(text_utf8);
-            if (wide.empty()) goto done;
-            spoken = SysAllocStringLen(wide.c_str(), static_cast<UINT>(wide.size()));
-            if (!spoken) goto done;
-            if (FAILED(voice->Speak(spoken, SPF_DEFAULT, nullptr))) goto done;
-        }
-
-        if (FAILED(memAuto->GetData(&data))) goto done;
-        if (!variantBytes(data, pcmBytes, pcmSize) || pcmSize == 0) goto done;
-
-        if (SUCCEEDED(memStream->QueryInterface(IID_ISpStreamFormat, ppv(streamFormat))) && streamFormat) {
-            GUID formatId{};
-            streamFormat->GetFormat(&formatId, &wfx);
-        }
-        if (!wfx) goto done;
-        {
-            const int channels = wfx->nChannels > 0 ? wfx->nChannels : 1;
-            const int rate = wfx->nSamplesPerSec;
-            const size_t frames = pcmSize / static_cast<size_t>(wfx->nBlockAlign > 0 ? wfx->nBlockAlign : channels * 2);
-            if (rate <= 0 || frames == 0) goto done;
-
-            std::vector<int16_t> pcm(frames * static_cast<size_t>(channels));
-            if (wfx->wFormatTag == WAVE_FORMAT_IEEE_FLOAT && wfx->wBitsPerSample == 32) {
-                const float* src = reinterpret_cast<const float*>(pcmBytes);
-                for (size_t i = 0; i < pcm.size(); ++i) pcm[i] = floatToPcm16(src[i]);
-            } else if (wfx->wFormatTag == WAVE_FORMAT_PCM && wfx->wBitsPerSample == 16) {
-                const size_t count = std::min(pcm.size(), pcmSize / 2);
-                std::memcpy(pcm.data(), pcmBytes, count * 2);
-                pcm.resize(count);
-            } else {
-                goto done;
-            }
-            if (pcm.empty()) goto done;
-
-            int16_t* copy = static_cast<int16_t*>(std::malloc(pcm.size() * sizeof(int16_t)));
-            if (!copy) goto done;
-            std::memcpy(copy, pcm.data(), pcm.size() * sizeof(int16_t));
-            *out_samples = copy;
-            *out_sample_count = pcm.size();
-            *out_sample_rate = rate;
-            result = 0;
-        }
-
-done:
-        if (wfx) CoTaskMemFree(wfx);
-        if (spoken) SysFreeString(spoken);
-        VariantClear(&data);
-        format.reset();
-        streamFormat.reset();
-        memAuto.reset();
-        memStream.reset();
-        voice.reset();
-        return result;
-    } catch (...) {
-        return 2;
-    }
 }
 
 } // extern "C"

@@ -25,6 +25,7 @@ private struct HearsWhatIsSaid: ParakeetTranscribing {
     private let suite = "versailles-win-tests-\(UUID().uuidString)"
     /// Keeps the time of the room going when no microphone is open.
     private let leave: @Sendable () -> Void
+    private var escapes: Int64 = 0
     /// Up to where the room may play, in milliseconds.
     private var end = 0
     private static let turn = 2_000
@@ -104,6 +105,12 @@ private struct HearsWhatIsSaid: ParakeetTranscribing {
     }
     private func moment(_ ms: Int) -> UInt64 { began + UInt64(ms) * 1_000_000 }
 
+    /// Pressed in another app, minutes after the one before: never twice in a row.
+    func escape() {
+        escapes += 1
+        assembly.input.hub.deliver(kind: 0, x: 0, y: 0, timestampMs: escapes * 60_000)
+    }
+
     func isListening() async -> Bool { await session.state == .listening }
     func isAsked() async -> Bool { await session.hasPendingConfirmation && invocation.situation().canAnswer }
     func answers() -> Bool { assembly.uiOverlay?.presentedHint == HeldAnswer.speakNow }
@@ -168,6 +175,23 @@ extension WindowsPillTests {
         await talk.assembly.startListening()
         await talk.say(talk.request, until: talk.isAsked)
         await talk.say(end) { await !talk.session.hasPendingConfirmation }
+        await talk.say(until: talk.isClosed)
+        #expect(await talk.hands.steps == 0 && !talk.assembly.isConversing)
+        await talk.over()
+    }
+    /// The pill has no keyboard, so Escape goes to the app in front, whichever it is, and "Ativar escuta" hears it too.
+    @Test(.timeLimit(.minutes(1))) @MainActor func escapeEndsTheConversation() async throws {
+        let talk = try await Conversation()
+        await talk.assembly.startListening()
+        await talk.say(until: talk.isListening)
+        talk.escape()
+        await talk.say(until: talk.isClosed)
+        #expect(!talk.assembly.isConversing)
+        // In the middle of a request it ends both.
+        await talk.assembly.startListening()
+        await talk.say(talk.request, until: talk.isAsked)
+        talk.escape()
+        await talk.say { await !talk.session.hasPendingConfirmation }
         await talk.say(until: talk.isClosed)
         #expect(await talk.hands.steps == 0 && !talk.assembly.isConversing)
         await talk.over()

@@ -75,7 +75,15 @@ actor OpenConversation {
         case .idle:
             let isRead = toRead
             (stop, toRead) = (nil, false)
-            waiting = Task { await goOn(after: isRead ? reading : pause, inItsPlace: isRead) }
+            let (isConversing, ended) = (voice.isConversing, voice.conversationsEnded)
+            waiting = Task {
+                guard isConversing else {
+                    voice.endConversation()
+                    if voice.isOpen { await voice.stopListening() }
+                    return
+                }
+                await goOn(after: isRead ? reading : pause, inItsPlace: isRead, unlessEndedSince: ended)
+            }
         default:
             // Interrupted by a new request: that one goes on.
             (stop, toRead) = (nil, false)
@@ -83,13 +91,13 @@ actor OpenConversation {
     }
 
     /// `inItsPlace`: something is on the pill to be read.
-    private func goOn(after wait: Duration, inItsPlace isRead: Bool) async {
-        guard voice.isConversing else {
-            voice.endConversation()
-            if voice.isOpen { await voice.stopListening() }
-            return
-        }
+    private func goOn(after wait: Duration, inItsPlace isRead: Bool, unlessEndedSince ended: Int) async {
         guard (try? await Task.sleep(for: wait)) != nil, !Task.isCancelled else { return }
+        guard voice.conversationsEnded == ended else {
+            // Closed meanwhile by the person, with the session at rest: nothing else tells.
+            if voice.isOpen { await voice.stopListening() }
+            return await session.over()
+        }
         guard session.hearsHere() else {
             voice.endConversation()
             if voice.isOpen { await voice.stopListening() }

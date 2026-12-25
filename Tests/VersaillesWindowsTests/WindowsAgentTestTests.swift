@@ -59,7 +59,7 @@ final class JumpingClock: AgentTestAudioClock, @unchecked Sendable {
 @Suite("App tested with a recording")
 struct WindowsAgentTestTests {
     /// A folder of its own, a recording in it, and an app that touches nothing of the person's.
-    private struct Bench {
+    fileprivate struct Bench {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("versailles-teste-\(UUID().uuidString)", isDirectory: true)
         /// The room is quiet until the session listens (`speaks`): the recording goes by in a moment, and a microphone opened ahead of a
         /// session that a busy computer makes slowly does not wait for ever.
@@ -229,6 +229,104 @@ struct WindowsAgentTestTests {
         #expect(app.listeningProblem == nil, "the name can be listened for; it is off until the test turns it on")
     }
 
+    @Test @MainActor func aTestIsNeverHeardInTheRoom() async throws {
+        let bench = try Bench(), assembly = bench.assembly(bench.recording())
+        defer { bench.end() }
+        let app = WindowsAgentTestHost(try WindowsAgentTest(bench.options()), assembly, press: {}) { _ in }
+        assembly.use(await app.hooks(registry: ProviderRegistry()) { _ in })
+        #expect(assembly.sessionConfiguration().silentMode)
+    }
+
+    @Test("with no voice model, the script of the test says each sentence, and nothing for what has no voice", .timeLimit(.minutes(1)))
+    @MainActor func theScriptSaysTheWords() async throws {
+        let bench = try Bench(), wav = try bench.file(), script = bench.folder.appendingPathComponent("roteiro.json")
+        defer { bench.end() }
+        func words(_ json: String) throws -> (any SpeechToTextProvider)? {
+            try Data(json.utf8).write(to: script)
+            var options = bench.options(AgentTestAudioOptions(file: wav, mode: .open))
+            options.providerScript = script
+            return WindowsAgentTestHost(try WindowsAgentTest(options), bench.assembly(bench.recording()), press: {}) { _ in }.wordsOfTheScript()
+        }
+        #expect(try words(#"{"version": 1}"#) == nil, "the voice of the app hears then")
+        let recognizer = try #require(try words(#"{"version": 1, "hears": ["abre o navegador", "fecha"]}"#))
+        let session = try await recognizer.makeSession(locale: "pt-BR", format: AgentTestRoom.format)
+        var said = session.transcripts.makeAsyncIterator()
+        func sentence(loud: Bool) async throws {
+            let samples = (0..<16_000).flatMap { index -> [UInt8] in
+                let bits = UInt16(bitPattern: loud ? Int16(8_000 * sin(Double(index) * 2 * .pi * 440 / 16_000)) : 0)
+                return [UInt8(bits & 0xFF), UInt8(bits >> 8)]
+            }
+            try await session.append(AudioChunk(format: AgentTestRoom.format, data: Data(samples), hostTimeNanos: 0))
+            try await session.finishInput()
+        }
+        try await sentence(loud: true)
+        #expect(try await said.next()?.text == "abre o navegador")
+        try await sentence(loud: false)
+        try await sentence(loud: true)
+        #expect(try await said.next()?.text == "fecha")
+        // The list ended.
+        try await sentence(loud: true)
+        await session.cancel()
+        #expect(try await said.next() == nil)
+    }
+
+    @Test func theReportComesWithTheLogAndWithoutKeys() async throws {
+        let bench = try Bench(), options = bench.options(), folder = options.reportDirectory
+        defer { bench.end() }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let raw = folder.appendingPathComponent(WindowsAgentTest.rawLogName)
+        // Invented for this test.
+        let key = "abcdefghijklmnopqrstuvwxyz012345"
+        try Data("[versailles] pedido\nAuthorization: Bearer \(key)\n".utf8).write(to: raw)
+        #expect(await WindowsAgentTest.write("no voice", options))
+        let log = try String(contentsOf: folder.appendingPathComponent("log.txt"), encoding: .utf8)
+        #expect(log.contains("[versailles] pedido") && !log.contains(key))
+        #expect(!FileManager.default.fileExists(atPath: raw.path))
+        let report = try JSONDecoder.agentTest.decode(AgentTestReport.self, from: Data(contentsOf: folder.appendingPathComponent("result.json")))
+        #expect(report.outcome == .error && report.error == "no voice" && report.command == "que horas são")
+        #expect(await !WindowsAgentTest.write("no voice", AgentTestOptions(command: "", reportDirectory: raw.appendingPathComponent("nada"))))
+    }
+
+    /// Beside the tests, in the folder of the build.
+    private static let app = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("VersaillesWinApp.exe")
+
+    @Test("opened by its icon, with no console, the app still keeps its log",
+          .enabled(if: FileManager.default.fileExists(atPath: Self.app.path)), .timeLimit(.minutes(1)))
+    func theInstalledAppKeepsItsLog() async throws {
+        let bench = try Bench(), folder = bench.options().reportDirectory
+        defer { bench.end() }
+        // Ends before any window: there is no such recording.
+        let missing = bench.folder.appendingPathComponent("nada.wav").path
+        #expect(await exitCode(of: ["--agent-test-audio", missing, "--agent-test-report", folder.path]) == 1)
+        #expect(try String(contentsOf: folder.appendingPathComponent("log.txt"), encoding: .utf8).contains("agent test: error"))
+    }
+
+    private func exitCode(of arguments: [String]) async -> DWORD? {
+        let environment = ProcessInfo.processInfo.environment.merging(on) { $1 }.map { "\($0)=\($1)\0" }.sorted().joined() + "\0"
+        var block = Array(environment.utf16), line = Array(([Self.app.path] + arguments).map { "\"\($0)\"" }.joined(separator: " ").utf16) + [0]
+        var startup = STARTUPINFOW(), process = PROCESS_INFORMATION()
+        startup.cb = DWORD(MemoryLayout<STARTUPINFOW>.size)
+        guard CreateProcessW(nil, &line, nil, nil, false, DWORD(DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT), &block, nil, &startup, &process),
+              let running = process.hProcess else { return nil }
+        CloseHandle(process.hThread)
+        defer { CloseHandle(running) }
+        let address = UInt(bitPattern: running)
+        let ended = await withCheckedContinuation { over in
+            Thread.detachNewThread { over.resume(returning: WaitForSingleObject(HANDLE(bitPattern: address), 40_000) == WAIT_OBJECT_0) }
+        }
+        var code = DWORD(0)
+        guard ended, GetExitCodeProcess(running, &code) else {
+            TerminateProcess(running, 1)
+            return nil
+        }
+        return code
+    }
+}
+
+/// They open a pill of their own: a program has one, and these take turns with the others that do.
+extension WindowsPillTests {
+    private typealias Bench = WindowsAgentTestTests.Bench
+
     @Test("holding through a pause keeps the request; the release sends it", .timeLimit(.minutes(1)))
     @MainActor func holdingSendsTheRequestAtTheRelease() async throws {
         let bench = try Bench(), clock = JumpingClock(until: .zero)
@@ -363,99 +461,6 @@ struct WindowsAgentTestTests {
     /// Only the time limit of the test ends a wait for what never comes.
     @MainActor private static func until(_ condition: @MainActor () async -> Bool) async {
         while await !condition(), !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) }
-    }
-
-    @Test @MainActor func aTestIsNeverHeardInTheRoom() async throws {
-        let bench = try Bench(), assembly = bench.assembly(bench.recording())
-        defer { bench.end() }
-        let app = WindowsAgentTestHost(try WindowsAgentTest(bench.options()), assembly, press: {}) { _ in }
-        assembly.use(await app.hooks(registry: ProviderRegistry()) { _ in })
-        #expect(assembly.sessionConfiguration().silentMode)
-    }
-
-    @Test("with no voice model, the script of the test says each sentence, and nothing for what has no voice", .timeLimit(.minutes(1)))
-    @MainActor func theScriptSaysTheWords() async throws {
-        let bench = try Bench(), wav = try bench.file(), script = bench.folder.appendingPathComponent("roteiro.json")
-        defer { bench.end() }
-        func words(_ json: String) throws -> (any SpeechToTextProvider)? {
-            try Data(json.utf8).write(to: script)
-            var options = bench.options(AgentTestAudioOptions(file: wav, mode: .open))
-            options.providerScript = script
-            return WindowsAgentTestHost(try WindowsAgentTest(options), bench.assembly(bench.recording()), press: {}) { _ in }.wordsOfTheScript()
-        }
-        #expect(try words(#"{"version": 1}"#) == nil, "the voice of the app hears then")
-        let recognizer = try #require(try words(#"{"version": 1, "hears": ["abre o navegador", "fecha"]}"#))
-        let session = try await recognizer.makeSession(locale: "pt-BR", format: AgentTestRoom.format)
-        var said = session.transcripts.makeAsyncIterator()
-        func sentence(loud: Bool) async throws {
-            let samples = (0..<16_000).flatMap { index -> [UInt8] in
-                let bits = UInt16(bitPattern: loud ? Int16(8_000 * sin(Double(index) * 2 * .pi * 440 / 16_000)) : 0)
-                return [UInt8(bits & 0xFF), UInt8(bits >> 8)]
-            }
-            try await session.append(AudioChunk(format: AgentTestRoom.format, data: Data(samples), hostTimeNanos: 0))
-            try await session.finishInput()
-        }
-        try await sentence(loud: true)
-        #expect(try await said.next()?.text == "abre o navegador")
-        try await sentence(loud: false)
-        try await sentence(loud: true)
-        #expect(try await said.next()?.text == "fecha")
-        // The list ended.
-        try await sentence(loud: true)
-        await session.cancel()
-        #expect(try await said.next() == nil)
-    }
-
-    @Test func theReportComesWithTheLogAndWithoutKeys() async throws {
-        let bench = try Bench(), options = bench.options(), folder = options.reportDirectory
-        defer { bench.end() }
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let raw = folder.appendingPathComponent(WindowsAgentTest.rawLogName)
-        // Invented for this test.
-        let key = "abcdefghijklmnopqrstuvwxyz012345"
-        try Data("[versailles] pedido\nAuthorization: Bearer \(key)\n".utf8).write(to: raw)
-        #expect(await WindowsAgentTest.write("no voice", options))
-        let log = try String(contentsOf: folder.appendingPathComponent("log.txt"), encoding: .utf8)
-        #expect(log.contains("[versailles] pedido") && !log.contains(key))
-        #expect(!FileManager.default.fileExists(atPath: raw.path))
-        let report = try JSONDecoder.agentTest.decode(AgentTestReport.self, from: Data(contentsOf: folder.appendingPathComponent("result.json")))
-        #expect(report.outcome == .error && report.error == "no voice" && report.command == "que horas são")
-        #expect(await !WindowsAgentTest.write("no voice", AgentTestOptions(command: "", reportDirectory: raw.appendingPathComponent("nada"))))
-    }
-
-    /// Beside the tests, in the folder of the build.
-    private static let app = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("VersaillesWinApp.exe")
-
-    @Test("opened by its icon, with no console, the app still keeps its log",
-          .enabled(if: FileManager.default.fileExists(atPath: Self.app.path)), .timeLimit(.minutes(1)))
-    func theInstalledAppKeepsItsLog() async throws {
-        let bench = try Bench(), folder = bench.options().reportDirectory
-        defer { bench.end() }
-        // Ends before any window: there is no such recording.
-        let missing = bench.folder.appendingPathComponent("nada.wav").path
-        #expect(await exitCode(of: ["--agent-test-audio", missing, "--agent-test-report", folder.path]) == 1)
-        #expect(try String(contentsOf: folder.appendingPathComponent("log.txt"), encoding: .utf8).contains("agent test: error"))
-    }
-
-    private func exitCode(of arguments: [String]) async -> DWORD? {
-        let environment = ProcessInfo.processInfo.environment.merging(on) { $1 }.map { "\($0)=\($1)\0" }.sorted().joined() + "\0"
-        var block = Array(environment.utf16), line = Array(([Self.app.path] + arguments).map { "\"\($0)\"" }.joined(separator: " ").utf16) + [0]
-        var startup = STARTUPINFOW(), process = PROCESS_INFORMATION()
-        startup.cb = DWORD(MemoryLayout<STARTUPINFOW>.size)
-        guard CreateProcessW(nil, &line, nil, nil, false, DWORD(DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT), &block, nil, &startup, &process),
-              let running = process.hProcess else { return nil }
-        CloseHandle(process.hThread)
-        defer { CloseHandle(running) }
-        let address = UInt(bitPattern: running)
-        let ended = await withCheckedContinuation { over in
-            Thread.detachNewThread { over.resume(returning: WaitForSingleObject(HANDLE(bitPattern: address), 40_000) == WAIT_OBJECT_0) }
-        }
-        var code = DWORD(0)
-        guard ended, GetExitCodeProcess(running, &code) else {
-            TerminateProcess(running, 1)
-            return nil
-        }
-        return code
     }
 }
 

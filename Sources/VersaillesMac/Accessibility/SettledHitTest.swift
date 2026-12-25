@@ -1,0 +1,61 @@
+import VersaillesCore
+
+/// Whether a point reaches an element, asked of an application whose first answer may be old or a guess.
+///
+/// A browser built on Chromium answers a hit test at once with what it already knows: what the last question found,
+/// while the point is inside that, else a guess by the boxes of the page. What is really drawn there is looked up
+/// meanwhile and only serves the next question; for a part of a slider it is thrown away. So after one question that
+/// found the page itself, every point of a progress bar answers "the page" for good, and a bar with something over it
+/// answers "the bar" at first.
+enum SettledHitTest {
+    /// How long the application gets to find what is really at a point: 3 to 10 ms, and up to 40 on a busy page.
+    static let lookup = Duration.milliseconds(25)
+    /// How many controls elsewhere are asked about before the element counts as covered.
+    static let tries = 3
+    /// How many answers in a row have to name the element after the first one.
+    static let confirmations = 2
+
+    /// After an answer that is not the element: a question about a small control elsewhere takes the old answer away, and
+    /// the point is asked about again. Asking presses and moves nothing.
+    static func reaches(
+        clearing places: [Point], ask: (Point) throws -> Void, isReached: () throws -> Bool,
+        sleep: (Duration) async throws -> Void
+    ) async throws -> Bool {
+        for place in places.prefix(tries) {
+            try ask(place)
+            try await sleep(lookup)
+            if try isReached() { return try await holds(isReached: isReached, sleep: sleep) }
+        }
+        return false
+    }
+
+    /// After an answer that is the element: what is drawn over it is only named by the answers that follow.
+    static func holds(isReached: () throws -> Bool, sleep: (Duration) async throws -> Void) async throws -> Bool {
+        for _ in 0..<confirmations {
+            try await sleep(lookup)
+            guard try isReached() else { return false }
+        }
+        return true
+    }
+
+    /// The middle of the small controls nearest to `point`, outside `target`: what is found there is not found again at the
+    /// point. Another slider would leave the old answer where it is.
+    static func places(on screen: [ScreenElement], awayFrom target: Rect?, point: Point) -> [Point] {
+        let window = screen.first { $0.role == .window || $0.rawRole == "AXWindow" }?.frame
+        return screen.compactMap { element -> Point? in
+            guard small.contains(element.role), let frame = element.frame, !frame.contains(point),
+                  (4...largest).contains(frame.size.width), (4...largest).contains(frame.size.height),
+                  target?.contains(frame.center) != true, window?.contains(frame.center) != false else { return nil }
+            return frame.center
+        }
+        .sorted { distance($0, point) < distance($1, point) }
+        .prefix(tries).map { $0 }
+    }
+
+    private static let small: Set<ElementRole> = [.button, .checkbox, .link]
+    private static let largest: Double = 160
+
+    private static func distance(_ a: Point, _ b: Point) -> Double {
+        (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)
+    }
+}

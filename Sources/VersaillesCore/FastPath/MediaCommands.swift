@@ -568,8 +568,8 @@ enum MediaCommands {
         for start in words.indices.dropFirst() {
             guard let time = moment(words, at: start) else { continue }
             var before = Array(words[1..<start])
-            while let last = before.last, ["o", "the"].contains(last) { before.removeLast() }
-            guard let marker = before.last, destinationWords.contains(marker) else { continue }
+            while let last = before.last, ["o", "os", "the"].contains(last) { before.removeLast() }
+            guard let marker = before.last, destinationWords.contains(marker) || marker == "pros" else { continue }
             let rest = before.dropLast() + words[time.end...]
             guard only(Array(rest), seekFiller.union(mediaNouns).union(["back"])) else { continue }
             return .seekTo(seconds: time.seconds)
@@ -596,6 +596,8 @@ enum MediaCommands {
         "posicao", "e", "and",
         // "Coloque a duração da música no meio": the length of the media is where the middle is.
         "duracao", "duration",
+        // "Vai lá pro meio", "go back to the beginning", "fast forward to the end": the place is what counts.
+        "la", "back", "forward",
     ]
 
     private static func seek(_ words: [String]) -> ScreenIntent? {
@@ -606,8 +608,8 @@ enum MediaCommands {
         var fraction: Double?
         var anchorWords: Set<String> = []
         let halfWords: Set<String> = ["metade", "meio", "halfway", "half", "middle"]
-        let startWords: Set<String> = ["comeco", "inicio", "beginning", "start"]
-        let endWords: Set<String> = ["final", "fim", "end"]
+        let startWords: Set<String> = ["comeco", "comecinho", "inicio", "beginning", "start"]
+        let endWords: Set<String> = ["final", "finalzinho", "fim", "end"]
         if let half = rest.first(where: { halfWords.contains($0) }) {
             fraction = 0.5
             anchorWords = [half]
@@ -621,9 +623,9 @@ enum MediaCommands {
             guard namesMedia else { return nil }
             fraction = 1
             anchorWords = [end]
-        } else if let quarters = quarterFraction(rest) {
-            fraction = quarters.fraction
-            anchorWords = quarters.words
+        } else if let part = partOfTheWhole(rest) {
+            fraction = part.fraction
+            anchorWords = part.words
         } else if let index = rest.firstIndex(where: { Int($0) != nil }), let value = Int(rest[index]) {
             let after = rest.dropFirst(index + 1)
             let isPercent = after.first == "percent" || after.first == "porcento"
@@ -640,13 +642,18 @@ enum MediaCommands {
         return .seek(fraction: fraction)
     }
 
-    private static func quarterFraction(_ words: [String]) -> (fraction: Double, words: Set<String>)? {
-        if contains(words, ["3", "quartos"]) || contains(words, ["3", "quarters"]) || contains(words, ["three", "quarters"]) {
-            return (0.75, ["3", "quartos", "quarters", "three"])
-        }
-        if contains(words, ["um", "quarto"]) || contains(words, ["1", "quarto"]) || contains(words, ["a", "quarter"])
-            || contains(words, ["1", "quarter"]) || contains(words, ["one", "quarter"]) {
-            return (0.25, ["um", "1", "quarto", "a", "quarter", "one"])
+    /// "Três quartos", "um terço", "two thirds", and "pra 1/3", which loses its bar in normalization.
+    private static func partOfTheWhole(_ words: [String]) -> (fraction: Double, words: Set<String>)? {
+        let counts = ["um": 1, "a": 1, "one": 1, "dois": 2, "two": 2, "tres": 3, "three": 3]
+        let parts = ["terco": 3, "tercos": 3, "third": 3, "thirds": 3, "quarto": 4, "quartos": 4, "quarter": 4, "quarters": 4]
+        for index in words.indices.dropLast() {
+            let (count, part, after) = (words[index], words[index + 1], words.dropFirst(index + 2).first)
+            guard let taken = counts[count] ?? Int(count), let whole = parts[part] ?? Int(part),
+                  taken > 0, taken < whole, whole <= 10 else { continue }
+            // "Pula 2, 3 vídeos" counts them.
+            guard parts[part] != nil || !destinationWords.isDisjoint(with: words[..<index])
+                || ["do", "da", "of"].contains(after) else { continue }
+            return (Double(taken) / Double(whole), [count, part])
         }
         return nil
     }

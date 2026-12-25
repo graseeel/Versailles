@@ -2993,12 +2993,14 @@ public actor SessionCoordinator {
             )
             if let redecisionReason {
                 await transition(to: .thinking, detail: nil, expectedGeneration: generation)
-                if ActionExecutor.isUnderWindow(redecisionReason), turnIsAboutPlayer {
+                let isUnderWindow = ActionExecutor.isUnderWindow(redecisionReason)
+                if isUnderWindow || ActionExecutor.isOutOfReach(redecisionReason), turnIsAboutPlayer {
                     // Another window: the pointer over the player brings nothing back, and the bar's own steps were tried.
-                    diagnose("player control under another window; asking the text model")
+                    // Out of reach: the pointer was there already, and every other way to the bar was tried.
+                    diagnose("player control \(isUnderWindow ? "under another window" : "out of reach"); asking the text model")
                     await handOffToPlanner(
                         transcript: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps,
-                        generation: generation, note: PlayerControls.underWindowNote)
+                        generation: generation, note: isUnderWindow ? PlayerControls.underWindowNote : PlayerControls.coveredNote)
                     return
                 }
                 if ActionExecutor.isCovered(redecisionReason), turnIsAboutPlayer {

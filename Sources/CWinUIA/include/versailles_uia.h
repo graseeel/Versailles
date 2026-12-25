@@ -62,8 +62,8 @@ int versailles_uia_same_window(const char* one_runtime_id, const char* other_run
 int versailles_uia_is_descendant_of(const char* ancestor_runtime_id, const char* descendant_runtime_id);
 
 // What an element of the last reading says of itself, to ask again and again: NULL when it is not known any more. Every one that is
-// held is let go. {"gone":bool,"name":string?,"selected":bool?,"state":number?,"address":string?}; NULL when it does not answer.
-// "state" is the one of a switch or of a bar, and "address" the one of a page: never the text of a field.
+// held is let go. {"gone":bool,"name":string?,"selected":bool?,"state":number?,"address":string?,"loaded":bool?}; NULL when it
+// does not answer. "state" is the one of a switch or of a bar, "address" and "loaded" the ones of a page: never the text of a field.
 void* versailles_uia_hold(const char* runtime_id);
 char* versailles_uia_signs(void* held);
 void versailles_uia_let_go(void* held);

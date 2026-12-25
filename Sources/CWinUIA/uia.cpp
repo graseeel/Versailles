@@ -2165,8 +2165,11 @@ void* versailles_uia_hold(const char* runtime_id) {
                                           UIA_IsRangeValuePatternAvailablePropertyId, UIA_RangeValueValuePropertyId}) {
             held->questions->AddProperty(property);
         }
-        // Of a page, its address. Of anything else it is a text, which someone may have typed.
-        if (held->isPage) held->questions->AddProperty(UIA_ValueValuePropertyId);
+        // Of a page, its address and whether it is all loaded. Of anything else it is a text, which someone may have typed.
+        if (held->isPage) {
+            held->questions->AddProperty(UIA_ValueValuePropertyId);
+            held->questions->AddProperty(UIA_AriaPropertiesPropertyId);
+        }
         return held.release();
     } catch (...) {
         return nullptr;
@@ -2181,7 +2184,7 @@ char* versailles_uia_signs(void* held_element) {
         const HRESULT answer = held->element->BuildUpdatedCache(held->questions.get(), now.out());
         if (answer == static_cast<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE)) return dupJson("{\"gone\":true}");
         if (FAILED(answer) || !now) return nullptr;
-        std::string name, address;
+        std::string name, address, aria;
         bool can = false, selected = false;
         int toggle = -1;
         double number = 0;
@@ -2198,7 +2201,11 @@ char* versailles_uia_signs(void* held_element) {
                    && cachedDouble(now.get(), UIA_RangeValueValuePropertyId, number)) {
             out += ",\"state\":" + std::to_string(number);
         }
-        if (held->isPage && cachedString(now.get(), UIA_ValueValuePropertyId, address)) out += ",\"address\":\"" + jsonEscape(address) + "\"";
+        if (held->isPage) {
+            if (cachedString(now.get(), UIA_ValueValuePropertyId, address)) out += ",\"address\":\"" + jsonEscape(address) + "\"";
+            if (cachedString(now.get(), UIA_AriaPropertiesPropertyId, aria))
+                out += std::string(",\"loaded\":") + (aria.find("busy=true") != std::string::npos ? "false" : "true");
+        }
         return dupJson(out + "}");
     } catch (...) {
         return nullptr;

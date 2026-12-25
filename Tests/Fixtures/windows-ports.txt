@@ -12,7 +12,6 @@ TabSearch.onReport: T55
 TurnRouterEngine.tabSearch: T55
 
 [3 eyes]
-ElementSigns.isLoaded: T10
 
 [3b picture]
 

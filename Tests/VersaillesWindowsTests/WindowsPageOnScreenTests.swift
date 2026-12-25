@@ -90,6 +90,13 @@ private let browser = ProcessInfo.processInfo.environment["VERSAILLES_PAGE_TEST"
         #expect(whole.windowIdentity != nil && whole.windowIdentity == controls.windowIdentity)
     }
 
+    @Test func thePageSaysWhetherItHasLoaded() async throws {
+        _ = try await element("Responder", .button)
+        let page = try #require(try await page().elements.first { $0.rawRole == "AXWebArea" })
+        let signs = await reader.signs(of: [page.id])
+        #expect(await signs?().first??.isLoaded == true)
+    }
+
     @Test func whichControlIsAtAPlace() async throws {
         let link = try await element("Ver o anúncio", .link), button = try await element("Responder", .button)
         #expect(await reader.isAnotherControl(at: try #require(button.frame).center, inside: button) == false)

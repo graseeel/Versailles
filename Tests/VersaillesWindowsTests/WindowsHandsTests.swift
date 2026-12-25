@@ -28,7 +28,8 @@ private final class Hands: @unchecked Sendable {
     /// The keys Windows has as down in the end.
     var keysDown: Set<Int32> { lock.withLock { down } }
 
-    func driver(agentTag: UInt = 7) -> WindowsInputDriver {
+    /// `focused`: the field that has the keyboard, as a number.
+    func driver(agentTag: UInt = 7, focused: UInt = 0) -> WindowsInputDriver {
         WindowsInputDriver(
             agentTag: agentTag, sink: { inputs in self.lock.withLock { inputs.forEach(self.take) } },
             modifiers: .init(
@@ -40,7 +41,7 @@ private final class Hands: @unchecked Sendable {
                         return self.held.map { Set($0.map { WORD($0) }) }
                     }
                 }),
-            focusedWindow: { nil },
+            focusedWindow: { HWND(bitPattern: focused) },
             pause: { pause in self.lock.withLock { self.recorded.append(.pause(pause)) } })
     }
 
@@ -103,6 +104,22 @@ private final class Hands: @unchecked Sendable {
         let wheels = steps.compactMap { if case let .wheel(turn) = $0 { turn } else { nil } }
         let sideways = steps.compactMap { if case let .sideways(turn) = $0 { turn } else { nil } }
         #expect(wheels.count == 1 && wheels[0] < 0 && sideways.count == 1 && sideways[0] < 0)
+    }
+
+    // MARK: Enter
+
+    /// In Run, in Save as and in an old form it wrote a line break that nobody saw, and the step was told as done.
+    @Test(arguments: [("EDIT", 0, true), ("EDIT", ES_MULTILINE, false), ("RICHEDIT50W", 0, true), ("RICHEDIT50W", ES_MULTILINE, false),
+                      ("BUTTON", ES_MULTILINE, true)] as [(String, Int32, Bool)])
+    func enterConfirmsWhereThereIsOneLine(_ kind: String, _ style: Int32, _ isPressed: Bool) async throws {
+        LoadLibraryW(wideString("Msftedit.dll"))
+        let stage = Stage { let top = Stage.top(); return [top, Stage.child(kind, "calc", of: top, style)] }
+        let field = UInt(bitPattern: try #require(stage.made.last))
+        let hands = Hands()
+        try await hands.driver(focused: field).execute(.press(KeyCombo(key: "return", modifiers: [])))
+        #expect(hands.steps == (isPressed ? [.down(VK_RETURN), .up(VK_RETURN)] : []))
+        let written = GetWindowTextLengthW(HWND(bitPattern: field))
+        #expect(isPressed ? written == 4 : written > 4, "the line break is in the text only where there are many")
     }
 
     // MARK: clicks and drags

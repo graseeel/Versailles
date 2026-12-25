@@ -1,0 +1,157 @@
+import CWinNative
+import Foundation
+import VersaillesRuntime
+import WinSDK
+
+typealias WindowsUpdateInstallError = UpdateRefusal
+
+/// Checks a Windows installer and puts it in, or puts the previous folder back.
+struct WindowsUpdateInstall: Sendable {
+    let folder: WindowsUpdateFolder
+    let current: AppVersionNumber
+    let publicKey: [UInt8]
+    let app: URL
+    let verify: @Sendable (Data, Data, [UInt8]) -> Bool
+
+    init(folder: WindowsUpdateFolder, current: AppVersionNumber, publicKey: [UInt8], app: URL,
+         verify: @escaping @Sendable (Data, Data, [UInt8]) -> Bool = UpdateReleaseSignature.verify) {
+        self.folder = folder
+        self.current = current
+        self.publicKey = publicKey
+        self.app = app
+        self.verify = verify
+    }
+
+    /// Signature, name and newer version, size and digest, in that order. Anything else: the download goes.
+    func check(installer: URL, version: AppVersionNumber, size: Int, digest: String, list: Data, signature: Data) throws {
+        guard verify(list, signature, publicKey) else { throw UpdateRefusal.brokenSignature }
+        let name = UpdateFeed.fileName(of: version, on: .windows)
+        guard installer.lastPathComponent == name else { throw UpdateRefusal.wrongName }
+        guard version > current else { throw UpdateRefusal.wrongVersion }
+        guard UpdateFeed.digest(of: name, in: list) == digest else { throw UpdateRefusal.wrongDigest }
+        guard !folder.isSwapped(installer) else { throw UpdateRefusal.swappedFolder }
+        let bytes = (try? FileManager.default.attributesOfItem(atPath: installer.path)[.size] as? NSNumber)?.intValue
+        guard bytes == size else { throw UpdateRefusal.wrongSize }
+        guard WindowsVoiceModels.sha256(installer) == digest else { throw UpdateRefusal.wrongDigest }
+    }
+
+    func prepare(_ installer: URL, version: AppVersionNumber, size: Int, digest: String, list: Data, signature: Data) throws {
+        try check(installer: installer, version: version, size: size, digest: digest, list: list, signature: signature)
+        do {
+            try folder.discardReady()
+            guard !folder.isSwapped(folder.ready) else { throw UpdateRefusal.swappedFolder }
+            try FileManager.default.createDirectory(at: folder.ready, withIntermediateDirectories: true)
+            let kept = folder.installer(named: installer.lastPathComponent)
+            try FileManager.default.copyItem(at: installer, to: kept)
+            try list.write(to: folder.ready.appending(path: installer.lastPathComponent + ".sha256"))
+            try signature.write(to: folder.ready.appending(path: installer.lastPathComponent + ".sha256.sig"))
+            try check(installer: kept, version: version, size: size, digest: digest, list: list, signature: signature)
+        } catch {
+            try? folder.discardReady()
+            throw error
+        }
+    }
+
+    func readyVersion() throws -> AppVersionNumber? {
+        guard !folder.isSwapped(folder.ready) else { throw UpdateRefusal.swappedFolder }
+        guard let name = try FileManager.default.contentsOfDirectory(atPath: folder.ready.path)
+            .first(where: { $0.hasPrefix("Versailles-Setup-") && $0.hasSuffix(".exe") }) else { return nil }
+        let installer = folder.installer(named: name)
+        let versionText = String(name.dropFirst("Versailles-Setup-".count).dropLast(4))
+        do {
+            guard let version = AppVersionNumber(versionText),
+                  let list = try? Data(contentsOf: folder.ready.appending(path: name + ".sha256")),
+                  let signature = try? Data(contentsOf: folder.ready.appending(path: name + ".sha256.sig")),
+                  let digest = UpdateFeed.digest(of: name, in: list),
+                  let size = (try? FileManager.default.attributesOfItem(atPath: installer.path)[.size] as? NSNumber)?.intValue
+            else { throw UpdateRefusal.unreadable }
+            try check(installer: installer, version: version, size: size, digest: digest, list: list, signature: signature)
+            return version
+        } catch {
+            try? folder.discardReady()
+            throw error
+        }
+    }
+
+    /// Rechecked at the moment of opening. The old folder is kept until the new one says it is open.
+    func install(_ version: AppVersionNumber, reopen: Bool) throws {
+        guard let ready = try readyVersion(), ready == version else { throw UpdateRefusal.unreadable }
+        let name = UpdateFeed.fileName(of: version, on: .windows)
+        let installer = folder.installer(named: name)
+        guard !folder.isSwapped(installer) else { throw UpdateRefusal.swappedFolder }
+        try copyApp(to: folder.previous)
+        let exchange = WindowsUpdateFolder.Exchange(from: current.description, to: version.description, app: app,
+                                                    folder: folder.previous, reopen: reopen)
+        try folder.clearReopen()
+        if reopen { try WindowsUpdateHandoff.askToReopen(folder) }
+        try folder.write(exchange)
+        try folder.clearConfirmed()
+        guard try WindowsUpdateHandoff.startFollowing(exchange, installer: installer) else {
+            try? folder.write(nil)
+            throw UpdateRefusal.installerDidNotStart
+        }
+    }
+
+    func copyApp(to destination: URL) throws {
+        guard !folder.isSwapped(app), !folder.isSwapped(destination) else { throw UpdateRefusal.swappedFolder }
+        if FileManager.default.fileExists(atPath: destination.path) {
+            try FileManager.default.removeItem(at: destination)
+        }
+        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: app, to: destination)
+        guard !folder.isSwapped(destination) else { throw UpdateRefusal.swappedFolder }
+    }
+
+    /// The new version did not open: the old folder goes back, and that version is not offered again.
+    @discardableResult
+    func undo(_ exchange: WindowsUpdateFolder.Exchange) -> Bool {
+        do {
+            guard !folder.isSwapped(exchange.app), !folder.isSwapped(exchange.folder),
+                  WindowsSettings.installedVersion(beside: exchange.folder.appending(path: "Versailles.exe")) == exchange.from
+            else { throw UpdateRefusal.swapFailed }
+            let damaged = folder.root.appending(path: "Versailles-update-damaged-" + UUID().uuidString)
+            if FileManager.default.fileExists(atPath: exchange.app.path) {
+                try FileManager.default.moveItem(at: exchange.app, to: damaged)
+            }
+            do {
+                try FileManager.default.moveItem(at: exchange.folder, to: exchange.app)
+            } catch {
+                if FileManager.default.fileExists(atPath: damaged.path), !FileManager.default.fileExists(atPath: exchange.app.path) {
+                    try? FileManager.default.moveItem(at: damaged, to: exchange.app)
+                }
+                throw error
+            }
+            if FileManager.default.fileExists(atPath: damaged.path) { try FileManager.default.removeItem(at: damaged) }
+            writeDisplayVersion(exchange.from)
+            try folder.refuse(exchange.to)
+            try folder.write(nil)
+            try folder.discardReady()
+            try folder.clearConfirmed()
+            return true
+        } catch { return false }
+    }
+
+    func confirm(_ exchange: WindowsUpdateFolder.Exchange) throws {
+        guard !folder.isSwapped(exchange.folder) else { throw UpdateRefusal.swappedFolder }
+        try folder.write(nil)
+        if FileManager.default.fileExists(atPath: exchange.folder.path) { try FileManager.default.removeItem(at: exchange.folder) }
+        try folder.discardReady()
+        try folder.clearConfirmed()
+    }
+
+    private func writeDisplayVersion(_ version: String) {
+        let key = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{9F4C2D8E-4E7B-4B9E-A5C7-7D4F12B3E109}_is1"
+        key.withCString(encodedAs: UTF16.self) { path in
+            var handle: HKEY?
+            guard RegOpenKeyExW(HKEY_CURRENT_USER, path, 0, REGSAM(KEY_SET_VALUE), &handle) == ERROR_SUCCESS, let handle
+            else { return }
+            defer { RegCloseKey(handle) }
+            version.withCString(encodedAs: UTF16.self) { value in
+                _ = "DisplayVersion".withCString(encodedAs: UTF16.self) { name in
+                    RegSetValueExW(handle, name, 0, DWORD(REG_SZ), UnsafeRawPointer(value).assumingMemoryBound(to: BYTE.self),
+                                   DWORD((version.utf16.count + 1) * 2))
+                }
+            }
+        }
+    }
+}

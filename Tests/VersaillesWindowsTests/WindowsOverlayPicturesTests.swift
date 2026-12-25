@@ -202,9 +202,10 @@ extension WindowsPillTests {
     }
 
     /// Every state of the pill, of the open microphone and of the bar, for the eye. `VERSAILLES_PILL_PICTURES=<folder>`, and only
-    /// this test: the theme is of the whole program. `VERSAILLES_PILL_LANGUAGE=pt-BR` or `en-US` takes one language, so a run
-    /// stays short on a desktop that is shared. `VERSAILLES_PILL_THEMES` (of `claro`, `escuro`, `vidro`, the glass of "same as
-    /// Windows") and `VERSAILLES_PILL_SCALES` (percent) narrow or widen what is taken.
+    /// this test: the theme is of the whole program. `VERSAILLES_PILL_LANGUAGE=pt-BR` or `en-US` takes one language, and
+    /// `VERSAILLES_PILL_STATES=08,13` only those states, so a run stays short on a desktop that is shared.
+    /// `VERSAILLES_PILL_THEMES` (of `claro`, `escuro`, `vidro`, the glass of "same as Windows") and `VERSAILLES_PILL_SCALES`
+    /// (percent) narrow or widen what is taken.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VERSAILLES_PILL_PICTURES"] != nil), arguments: ["pt-BR", "en-US"])
     func picturesOfEveryState(_ language: String) async throws {
         let environment = ProcessInfo.processInfo.environment
@@ -259,7 +260,9 @@ extension WindowsPillTests {
             backdrop.goBehind(window == bar ? glass(behind: bar) ?? bar : window)
             try await Task.sleep(for: .milliseconds(milliseconds))
         }
+        let only = ProcessInfo.processInfo.environment["VERSAILLES_PILL_STATES"]?.split(separator: ",")
         func shot(_ state: String, _ window: HWND) async throws {
+            if let only, !only.contains(where: { state.hasPrefix($0) }) { return }
             try await settle(window)
             let began = Date()
             try take(window, window == bar ? glass(behind: bar) : nil, state)
@@ -290,6 +293,10 @@ extension WindowsPillTests {
         try await settle(pill, 300)
         await overlay.inviteSpokenAnswer(say("Diga “sim” ou “não”", "Say “yes” or “no”"), to: request.id)
         try await shot("08-confirmacao", pill)
+        // What the held shortcut hears, while it is being said.
+        overlay.showAnswerWords(say("pode apagar", "yes, delete it"))
+        try await shot("08b-confirmacao-resposta", pill)
+        overlay.showAnswerWords(nil)
         asked.cancel()
         _ = await asked.value
         await overlay.hide()

@@ -40,12 +40,16 @@ public final class TraceLogFile: @unchecked Sendable {
     }
 
     /// Queues a raw line; redaction, formatting, optional stderr output and disk write all happen off the caller's thread.
+    /// `alsoWrite` gets every line, as the standard error does on the Mac: an agent test keeps its log from there. Only the
+    /// file asks `isEnabled`.
     public func append(_ line: String, alsoWrite: (@Sendable (String) -> Void)? = nil) {
         let stamp = uptime()
         queue.async { [self] in
-            guard isEnabled() else { return }
+            let isKept = isEnabled()
+            guard isKept || alsoWrite != nil else { return }
             let formatted = format(line, at: stamp)
             alsoWrite?(formatted)
+            guard isKept else { return }
             write(Data("\(formatted)\n".utf8))
         }
     }

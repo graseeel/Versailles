@@ -124,6 +124,18 @@ struct TraceLogFileTests {
         #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent(TraceLogFile.activeFilename).path))
     }
 
+    /// The log of an agent test is the standard error of the app, as on the Mac: whoever ran it asked for it.
+    @Test func whileDisabledTheOutputStillGetsTheLineAndTheFileDoesNot() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = TraceLogFile(directoryURL: directory, isEnabled: { false }, uptime: { 7.5 }), output = LockedBox("")
+        file.append("pedido senha: secret-value") { output.set($0) }
+        file.flush()
+        #expect(output.get().hasPrefix("t=7.500 pedido"))
+        #expect(!output.get().contains("secret-value"))
+        #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent(TraceLogFile.activeFilename).path))
+    }
+
     @Test func appendRunsRedactionAndCallbackOffCallerThread() throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

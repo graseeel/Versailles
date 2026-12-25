@@ -666,6 +666,37 @@ public enum SpokenMessages: Sendable {
             : "I couldn't put the window on the \(half == .left ? "left" : "right"): this app or this version of macOS has no such command in the Window menu."
     }
 
+    // MARK: - One item, deleted
+
+    /// "Apaguei a nota “Mercado”. Ela fica em Apagadas Recentemente." `place`: where the window says that deleted things stay. `canUndo`: the
+    /// application offers to take it back.
+    static func itemDeleted(
+        _ kind: AskedDeletion.Kind?, name: String?, place: String?, canUndo: Bool = false, preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        let pt = isPortuguese(preferredLanguages), noun = (kind ?? .item).portuguese
+        let kept = place.map { pt ? " \(noun.hasPrefix("a ") ? "Ela" : "Ele") fica em \($0)." : " It stays in \($0)." }
+            ?? (canUndo ? pt ? " ⌘Z traz de volta." : " ⌘Z brings it back." : "")
+        return (pt ? "Apaguei " : "Deleted ") + deletedItem(kind, name, portuguese: pt) + "." + kept
+    }
+
+    static func itemNotDeleted(_ kind: AskedDeletion.Kind?, name: String?, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        let pt = isPortuguese(preferredLanguages), what = deletedItem(kind, name, portuguese: pt)
+        return pt ? "Não consegui apagar \(what)." : "I couldn't delete \(what)."
+    }
+
+    /// The application asks something of its own before it deletes.
+    static func itemAskedAboutByItsApplication(_ app: String, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "O app \(app) pediu uma confirmação: responda na janela dele."
+            : "\(app) is asking you to confirm: answer in its window."
+    }
+
+    /// Not called by a name that holds something private.
+    private static func deletedItem(_ kind: AskedDeletion.Kind?, _ name: String?, portuguese: Bool) -> String {
+        let what = kind ?? .item
+        let shown = name.flatMap { PrivacyRedactor().redactText($0).text == $0 ? " “\(shortened($0, maxCharacters: 60))”" : nil } ?? ""
+        return (portuguese ? what.portuguese : "the \(what.english)") + shown
+    }
+
     // MARK: - One item of the screen
 
     /// "Curti o post de Débora Lima." `item` is `ItemRequest.item(named:…)`.

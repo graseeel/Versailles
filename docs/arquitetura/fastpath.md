@@ -359,6 +359,18 @@ O título é o que vem depois de "chamada", "com o título", "com título", "int
 
 O que garante que a nota de antes não muda está em [`ciclo.md`](ciclo.md) §2.
 
+### 3.10 Apagar um item
+
+"Apaga essa nota", "joga fora esse lembrete", "exclui a nota do mercado", "delete this file". O `AskedDeletion.thing(in:)` (Core) lê a fala. O `ItemDeletion` (Runtime) acha o item e o jeito de apagar na árvore da janela da frente. Nenhum modelo participa.
+
+- **Qual item.** O dito pelo nome, se só um se chama assim, inteiro ou em parte. Com "essa", "isso" ou só "a nota", o único escolhido na lista mais à direita, que é também o que está aberto ao lado. As pastas à esquerda não contam.
+- **Como.** Só com o que o item ou o app oferece, nesta ordem: a ação da própria linha ("lixo", nas Notas); o comando do menu para o item escolhido; a tecla Delete, só com o foco na lista (`DeletingKeyGuard`). A ação e o comando são reconhecidos pelos verbos e nomes de apagar, nunca pelo app. Com o cursor num texto, um "Apagar" sozinho no menu fala do texto e não serve.
+- **Uma vez só.** Outro jeito só é tentado enquanto nada foi enviado. Depois disso, o item escolhido já pode ser o seguinte.
+- **Conferência.** O item tem de sair da lista, em até 2 segundos. Aí a pílula diz que apagou e onde ele fica ("Apagadas Recentemente", lido depois de apagar, porque a pasta pode só aparecer então), ou que ⌘Z traz de volta, quando o menu do app oferece isso. Se não saiu, diz que não conseguiu. Se o app fizer uma pergunta dele, quem responde é a pessoa.
+- **Vai ao modelo**, como antes: vários ou nenhum escolhido, dois com o mesmo nome, "tudo", "a última", "a de ontem", "a outra", "aquela", "a do lixo", um pedaço de texto, uma pasta, uma página da web, uma janela com uma pergunta aberta, e "isso" com o cursor num texto. O foco é o que o próprio app informa: nas Notas, a linha escolhida também se diz com ele. Também quando a fala pode ser de outra linha: "apaga a nota mãe", com uma nota "Mãe" na lista.
+
+Quando é o modelo que aperta Delete e a trava recusa, porque o foco ficou no texto, a ação da própria linha faz o que a tecla faria, se a fala pediu para apagar um item.
+
 ## 4. Normalização
 
 Toda comparação do FastPath roda sobre a **forma normalizada** do enunciado. A normalização é local, determinística e sem rede; o texto original é preservado para `type` (§3.4) e para o log.

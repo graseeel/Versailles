@@ -92,6 +92,7 @@ public enum ConfirmationCategoryPolicy {
                 // Delete on a list item: Notes and Mail keep what it removes ("Apagadas Recentemente", Lixo).
                 return .deleteRecoverably
             }
+            if case let .performElementAction(_, name) = action, AskedDeletion.deletes(name) { return .deleteRecoverably }
             if case let .press(combo) = action, combo.modifiers == [.command] {
                 switch combo.key {
                 case "w", "q", "d": return .closeOrQuit   // Cmd+D is "Don't Save" in a save sheet.
@@ -446,6 +447,9 @@ public enum ConfirmationCategoryPolicy {
             return asksToClose(step, target: context.target, intent: intent)
         case .deleteRecoverably where intent.deletesOnlyWords:
             return intent.categories.contains(category) && context.target.element.map { writing.contains($0.role) } == true
+        case .deleteRecoverably where intent.asksToDeleteAll && deletesAnItem(step.action, context.target.element):
+            // "Apaga todas as notas" may take more than whoever says it has in mind, one after another.
+            return false
         case .deleteRecoverably where !intent.acts.contains(.deleteRecoverably):
             return intent.acts.contains(.clear) && PermanentErasure.clears(context.target.element)
         case .payOrBuy where !intent.asksToPay && PaidFollow.pays(context.target):
@@ -454,6 +458,15 @@ public enum ConfirmationCategoryPolicy {
         case .payOrBuy, .deletePermanently, .deleteRecoverably, .copyAndPaste, .terminalAndSystemSettings,
              .passwordManagersAndInstallers:
             return intent.categories.contains(category)
+        }
+    }
+
+    /// Whether what goes is a thing kept on its own, and not some text: by the key, or by a way of its own. A button is pressed by its name.
+    private static func deletesAnItem(_ action: Action, _ element: ScreenElement?) -> Bool {
+        switch action {
+        case .press: element.map { !writing.contains($0.role) } == true
+        case let .performElementAction(_, name): AskedDeletion.deletes(name)
+        default: false
         }
     }
 

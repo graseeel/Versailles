@@ -224,6 +224,13 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             }
         }
 
+        // "Apaga essa nota": the item and what deletes it are on the screen (`ItemDeletion`).
+        if fast.route != .ignore, !fast.stop, fast.intent == nil, fast.actions.isEmpty,
+           let step = itemDeletionStep(transcript, on: snapshot, generation: context.snapshotGeneration) {
+            metrics.totalDuration = started.duration(to: clock.now)
+            return .steps([step], metrics: metrics, route: .local)
+        }
+
         // A sum for the calculator asked for by name is typed there.
         if fast.route != .ignore, !fast.stop,
            let request = CalculatorRequest.read(transcript.text, locale: transcript.locale) {
@@ -1660,7 +1667,7 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
             guard transcript.mentionedApplications.isEmpty,
                   evaluate(partial: transcript, context: context).actions.isEmpty,
                   localScreenSteps(transcript, on: snapshot, generation: context.snapshotGeneration, earlier: context.earlier) == nil,
-                  windowSteps(transcript, on: snapshot) == nil,
+                  windowSteps(transcript, on: snapshot) == nil, itemDeletionStep(transcript, on: snapshot, generation: nil) == nil,
                   !typesIntoAField(transcript, evaluate(partial: transcript, context: context), on: snapshot),
                   !snapshot.elements.isEmpty || SearchSites.webSearchPage(forUtterance: transcript.text) == nil else {
                 return .localRoute

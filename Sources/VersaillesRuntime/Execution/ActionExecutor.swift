@@ -1940,8 +1940,18 @@ public struct ActionExecutor: Sendable {
             return Self.selectionAttribute
         }
 
+        // A mouse click needs the element on a screen: bring it into view first, and click where it then is,
+        // never at the centre of a frame the window cuts off.
+        var target = element
+        if target.actions.contains("AXScrollToVisible"), let frame = target.frame {
+            let screens = await input.pointerSurroundings().screens
+            if !screens.isEmpty, !screens.contains(where: { $0.contains(frame.center) }) {
+                try? await accessibility.perform("AXScrollToVisible", on: target.id)
+                if let live = try? await accessibility.pin(target) { target = live }
+            }
+        }
         try await clickWithTheMouse(
-            element, approvedID: approvedID, button: button, count: count, reason: mouseReason, context: context)
+            target, approvedID: approvedID, button: button, count: count, reason: mouseReason, context: context)
         return nil
     }
 

@@ -20,6 +20,7 @@
 // The SQLite that comes with Windows.
 #include <winsqlite/winsqlite3.h>
 
+#include "versailles_win_hands.h"
 #include "versailles_win_keys.h"
 #include "versailles_win_settings.h"
 

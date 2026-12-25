@@ -60,8 +60,8 @@ extension WindowsSettings {
             guard let language = SpeechLanguage(rawValue: value) else { return .quiet }
             defaults.set(language.rawValue, forKey: SpeechLanguage.defaultsKey)
             _ = outside.sessionPartsChanged()
-        case "followUp.enabled": defaults.set(on, forKey: WakeSettings.followUpEnabledKey)
-        case "followUp.seconds": Int(value).map { defaults.set(WakeSettings(followUpSeconds: $0).followUpSeconds, forKey: WakeSettings.followUpSecondsKey) }
+        case "wake.enabled", "wake.phrases", "wake.sensitivity", "followUp.enabled", "followUp.seconds":
+            takeWake(id, value)
         case "sound.lowers": defaults.set(on, forKey: ListeningVolume.enabledKey)
         case "words": keep(words: value)
         case "replies.silent":
@@ -77,6 +77,27 @@ extension WindowsSettings {
         default: return .elsewhere
         }
         return .shown
+    }
+
+    private func takeWake(_ id: String, _ value: String) {
+        var wake = WakeSettings.load(from: defaults)
+        switch id {
+        case "wake.enabled": wake.isEnabled = value == "1"
+        case "wake.phrases":
+            let phrases = value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            guard phrases.allSatisfy({ WakeSettings.problem(with: $0) == nil }) else { return }
+            wake.setPhrases(phrases)
+        case "wake.sensitivity":
+            guard let sensitivity = WakeSensitivity(rawValue: value) else { return }
+            wake.sensitivity = sensitivity
+        case "followUp.enabled": wake.followUpEnabled = value == "1"
+        case "followUp.seconds":
+            guard let seconds = Int(value) else { return }
+            wake.setFollowUpSeconds(seconds)
+        default: return
+        }
+        wake.save(to: defaults)
+        outside.wakeChanged(wake)
     }
 
     func closeVoice() { (hearing.asked, hearing.refused, hearing.refusedReply, hearing.leftWordsOut) = (nil, nil, nil, false) }
@@ -186,6 +207,16 @@ extension WindowsSettings {
             .group(text("Voz pela internet", "Voice over the internet")),
         ] + speechLines
         lines += [
+            .group(WakeSettingsText.title(preferredLanguages: languages)),
+            .row(WakeSettingsText.toggle(preferredLanguages: languages),
+                 WakeSettingsText.explanation(preferredLanguages: languages, on: .windows)),
+            .toggle("wake.enabled", wake.isEnabled),
+            .row(WakeSettingsText.phrasesTitle(preferredLanguages: languages),
+                 WakeSettingsText.phrasesHint(preferredLanguages: languages)),
+            .text("wake.phrases", value: wake.phrases.joined(separator: ", "), width: 260, hint: ""),
+            .row(WakeSettingsText.sensitivityTitle(preferredLanguages: languages)),
+            .list("wake.sensitivity", value: wake.sensitivity.rawValue, width: 200,
+                  WakeSensitivity.allCases.map { .init(value: $0.rawValue, title: WakeSettingsText.sensitivity($0, preferredLanguages: languages)) }),
             .group(text("Enquanto você fala", "While you speak")),
             .row(SpeechLanguage.settingTitle(preferredLanguages: languages)),
             .list("speech.language", value: SpeechLanguage.current(in: defaults).rawValue, width: 200,

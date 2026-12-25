@@ -339,6 +339,7 @@ struct Window {
     HWND recorder = nullptr;   // while it records
     UINT held = 0, pressed = 0; // the modifiers down now, and all since it began
     UINT physicalHeld = 0, physicalPressed = 0; // the same, with left and right apart
+    bool ordinaryKeySeen = false; // a non-modifier went down: this is not a modifier-only chord
 
     std::vector<Item>& items() {
         static std::vector<Item> none; // before the first description
@@ -1190,15 +1191,18 @@ void stopRecording() {
     if (const Item* item = itemOf(g->recorder)) setText(item->window, item->text);
     g->recorder = nullptr;
     g->held = g->pressed = g->physicalHeld = g->physicalPressed = 0;
+    g->ordinaryKeySeen = false;
 }
 
 void recorded(UINT modifiers, UINT key) {
     const Item* item = itemOf(g->recorder);
     const std::wstring id = item ? item->id : L"";
     const UINT physical = g->physicalPressed;
+    const bool isChord = key == 0 && physical && !g->ordinaryKeySeen
+        && (physical & (physical - 1)) != 0; // at least two physical modifiers
     stopRecording();
     auto value = std::to_wstring(modifiers) + L"," + std::to_wstring(key);
-    if (key == 0 && physical) value += L"," + std::to_wstring(physical);
+    if (isChord) value += L"," + std::to_wstring(physical);
     tell(id, value);
 }
 
@@ -1260,12 +1264,16 @@ bool recording(HWND window, UINT message, WPARAM key, LPARAM how, LRESULT& answe
         }
         if (const UINT modifier = modifierOf(key)) { g->held |= modifier; g->pressed |= modifier; }
         else if (key == VK_ESCAPE && !g->held) stopRecording();
-        else recorded(g->held, static_cast<UINT>(key));
+        else {
+            g->ordinaryKeySeen = true;
+            recorded(g->held, static_cast<UINT>(key));
+        }
         return true;
     }
     case WM_KEYUP: case WM_SYSKEYUP: {
         const UINT physical = physicalModifierOf(key, how);
         if (physical) g->physicalHeld &= ~physical;
+        else if (!modifierOf(key)) g->ordinaryKeySeen = true; // a common key came up without its down: another program has the combination
         g->held &= ~modifierOf(key);
         // A combination another program has never gets here: only its modifiers do.
         if (modifierOf(key) && !g->held && g->pressed) recorded(g->pressed, 0);
@@ -1916,6 +1924,7 @@ void heard(HWND control, UINT code) {
         g->recorder = control;
         g->held = (GetKeyState(VK_MENU) < 0 ? MOD_ALT : 0) | (GetKeyState(VK_CONTROL) < 0 ? MOD_CONTROL : 0) | (GetKeyState(VK_SHIFT) < 0 ? MOD_SHIFT : 0);
         g->physicalHeld = g->physicalPressed = 0;
+        g->ordinaryKeySeen = false;
         for (const UINT vk : {VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LSHIFT, VK_RSHIFT, VK_LWIN, VK_RWIN}) {
             if (GetAsyncKeyState(static_cast<int>(vk)) < 0) {
                 const UINT bit = physicalModifierVk(vk);

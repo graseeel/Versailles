@@ -331,10 +331,10 @@ extension WindowsSessionAssembly {
         controller.secondReader = makeSecondReader()
     }
 
-    /// Whether what an order heard over sound is about exists here (tabs stay nil until `OpenTabsReading` lands).
+    /// Whether what an order heard over sound is about exists here.
     func isItsTargetHere(_ request: String, measured: MeasuredVoice?) async -> Bool {
         guard let fastPath = stateLock.withLock({ self.fastPath }) else { return false }
-        let target = TargetHere(applications: namedApplications(), reader: accessibility, tabs: nil,
+        let target = TargetHere(applications: namedApplications(), reader: accessibility, tabs: WindowsOpenTabs(reader: accessibility),
                                 secondsSinceLastKey: { [weak input] in input?.secondsSinceLastKey })
         return await HeardVoice.hasItsTarget(request, measured: measured, on: target,
                                              fastPath: fastPath, locale: WakeSettings.recognizerLocale())

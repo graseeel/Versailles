@@ -8,16 +8,12 @@
 # makes it true takes it out.
 
 [0 base]
-TabSearch.onReport: T55
-TurnRouterEngine.tabSearch: T55
 
 [3 eyes]
 
 [3b picture]
 
 [4 hands and apps]
-TabSearchSurface: T48
-TargetHere.tabs: T48
 
 [5 sound]
 

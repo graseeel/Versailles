@@ -191,7 +191,7 @@ extension WindowsSessionAssembly {
         }
     }
 
-    func makeVoice(registry: ProviderRegistry) async -> CalledVoiceIO {
+    func makeVoice(registry: ProviderRegistry, voiceMemory: MicrophoneVoiceMemory? = nil) async -> CalledVoiceIO {
         let test = stateLock.withLock { self.test }
         let elsewhere = await registry.speechToTextProvider()
         let local = localSpeechToText(reserve: elsewhere)
@@ -201,13 +201,19 @@ extension WindowsSessionAssembly {
         let onlyHere: (any OnDeviceSpeechRecognizing)? = test.recognizer == nil ? local?.waiting : (test.recognizer as? WindowsParakeetProvider)?.onlyHere
         let here = WindowsParakeetProvider.knows(Self.speechLocale()) ? onlyHere : nil
         let textToSpeech = await registry.textToSpeechProvider() ?? WindowsTextToSpeechProvider()
+        let memory = voiceMemory ?? MicrophoneVoiceMemory()
         let called = CalledVoiceIO(VoicePipeline(dependencies: .init(
             audioInput: listening.requests,
             speechToText: OnlyTheRequestLeaves(asked: speechToText, waiting: here),
             textToSpeech: textToSpeech,
             audioOutput: voice.assistantSpeakers,
             hostTime: { WindowsAudioInput.hostTimeNanos() },
-            releasedAt: { [tail] in tail.releasedAt }
+            releasedAt: { [tail] in tail.releasedAt },
+            voiceHeard: { [weak self] level in
+                // A recording says nothing of the microphone of this computer.
+                guard self?.voice.microphone is AgentTestAudioInput == false else { return }
+                memory.learn(level)
+            }
         )), soundPlaying: { CoreAudioPlaybackProbe.anotherProcessIsAudible() != false },
             isRequest: { [weak self, accessibility] words, soundPlaying in
                 if self?.isForTheConversation(words, soundPlaying: soundPlaying) == true { return true }

@@ -34,7 +34,6 @@ TabSearchSurface: T48
 [6 recognizer]
 
 [7 microphone, shortcut and speech]
-VoicePipeline.Dependencies.voiceHeard: V14
 
 [8a conversation by the shortcut]
 InvocationFastPathProviding: V45

@@ -42,6 +42,8 @@ private final class SearchBrowser: TabSearchSurface, MenuCommandPressing, @unche
         var onSleep: (@Sendable (inout State) -> Void)?
         /// Whether the search was open at each time what it changed was put back.
         var putBack: [Bool] = []
+        /// And at each time the search was waited for to leave.
+        var left: [Bool] = []
     }
 
     private let lock = NSLock()
@@ -148,6 +150,7 @@ private final class SearchBrowser: TabSearchSurface, MenuCommandPressing, @unche
 
 extension SearchBrowser {
     func putBack(in app: AppRef) async { with { $0.putBack.append($0.isOpen) } }
+    func leaves(_ app: AppRef) async { with { $0.left.append($0.isOpen) } }
 }
 
 private final class Reports: @unchecked Sendable {
@@ -550,6 +553,7 @@ struct TabSearchTests {
         #expect(app.sent == ["type brasil", "press escape"])
         #expect(!app.isOpen)
         #expect(app.with { $0.putBack } == [true], "put back before it closes")
+        #expect(app.with { $0.left } == [false], "a request that is stopped waits for it too")
     }
 
     @Test func whatTheSearchChangedIsPutBackHoweverItEnds() async throws {
@@ -558,6 +562,7 @@ struct TabSearchTests {
             let app = SearchBrowser(wikipedia, change: change)
             _ = try await search(app).run(name: TabStrip.words(name), query: name, closing: false, in: browser)
             #expect(app.with { $0.putBack } == [isOpen], "\(name)")
+            #expect(app.with { $0.left } == [false], "\(name): nothing comes next before it left")
         }
     }
 

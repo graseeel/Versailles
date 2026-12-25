@@ -273,8 +273,9 @@ extension WindowsSessionAssembly {
         }
         await requests.begins(opensMicrophone: true)
         uiHost?.showInvocation(focusVoice: true)
-        stateLock.withLock { voiceState.called }?.press(origin: .wakePhrase)
-        await session.beginListening(locale: Self.speechLocale())
+        await stateLock.withLock { voiceState.called }?.press(origin: .wakePhrase) {
+            await session.beginListening(locale: Self.speechLocale())
+        }
         await requests.cameBack(goesOn: false)
         return true
     }

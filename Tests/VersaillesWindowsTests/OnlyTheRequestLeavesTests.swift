@@ -147,6 +147,23 @@ struct OnlyTheRequestLeavesTests {
         try await voice.startListening(locale: "pt-BR", format: format)
         #expect(microphone.asked.withLock { $0 } == [true, false, false, false], "nor does the name, which a video can say")
     }
+
+    /// With the screen locked the session refuses to listen, and nobody opened a microphone for that press.
+    @Test("a press that opened nothing does not vouch for the next microphone")
+    func aRefusedPress() async throws {
+        let microphone = Microphone(), voice = CalledVoiceIO(microphone)
+        await voice.press(conversation: true) {}
+        #expect(!voice.isConversing)
+        try await voice.startListening(locale: "pt-BR", format: format)
+        #expect(voice.listensFor == .answer)
+        // One that came while the other was being refused is a request all the same.
+        await voice.press { voice.press() }
+        try await voice.startListening(locale: "pt-BR", format: format)
+        #expect(voice.listensFor == .request(held: false))
+        await voice.press(held: true) { try? await voice.startListening(locale: "pt-BR", format: format) }
+        #expect(voice.listensFor == .request(held: true))
+        #expect(microphone.asked.withLock { $0 } == [false, true, true])
+    }
 }
 
 /// The time of the recorded room, for the listening that waits in it.

@@ -479,8 +479,9 @@ extension WindowsSessionAssembly {
             return say(trouble)
         }
         lastVoiceTrouble.forget()
-        stateLock.withLock { voiceState.called }?.press(held: held, conversation: conversation)
-        await currentSession()?.beginListening(locale: nil)
+        await stateLock.withLock { voiceState.called }?.press(held: held, conversation: conversation) {
+            await currentSession()?.beginListening(locale: nil)
+        }
         await requests.cameBack(goesOn: false)
     }
 

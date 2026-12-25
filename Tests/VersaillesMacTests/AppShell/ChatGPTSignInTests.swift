@@ -296,6 +296,15 @@ struct ChatGPTSignInFlowTests {
         await listener.close()
     }
 
+    @Test func theReturnPageUsesTheFontOfTheSystem() {
+        #if canImport(Network)
+        let font = "-apple-system,sans-serif"
+        #else
+        let font = "'Segoe UI',sans-serif"
+        #endif
+        #expect(String(decoding: CallbackHTTP.response(200, ""), as: UTF8.self).contains("font:17px \(font);"))
+    }
+
     @Test func theSignOutMessageNamesTheComputer() {
         #expect(ChatGPTSignInModel.unconfirmedSignOut(on: .mac).contains("Mac"))
         let windows = ChatGPTSignInModel.unconfirmedSignOut(on: .windows)

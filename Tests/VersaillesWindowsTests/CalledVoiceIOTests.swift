@@ -29,6 +29,16 @@ private let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: 
 
 @Suite("Voice after pressing Falar")
 struct CalledVoiceIOTests {
+    /// The name is not needed here, and may be written as a word that nobody knows.
+    @Test(arguments: [
+        ("Versais, quanto é doze vezes sete?", "quanto é doze vezes sete?"), ("Ver sais. Abre o navegador", "Abre o navegador"),
+        ("Their sails, open the browser", "open the browser"), ("Amanhã, abre o navegador", nil), ("Rafael, abre o navegador", nil),
+        ("Versais", nil), ("Versais.", nil), ("abre o navegador", nil), ("First, open the browser", nil),
+    ] as [(String, String?)])
+    func whatSoundsLikeTheNameIsNoPartOfTheRequest(said: String, request: String?) {
+        #expect(CalledVoiceIO.withoutTheName(said, names: ["Versailles", "Oi Versailles"]) == request)
+    }
+
     @Test("the sentence after the press is a request; later ones pass only when they are for the assistant")
     func marksAndFilters() async throws {
         let source = Source()

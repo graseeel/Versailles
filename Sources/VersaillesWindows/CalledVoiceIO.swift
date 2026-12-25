@@ -19,6 +19,7 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     private let isRequest: @Sendable (_ words: String, _ soundPlaying: Bool) async -> Bool
     /// Before the session gets words. False: the person types instead.
     private let wordsCount: @Sendable () -> Bool
+    private let names: @Sendable () -> [String]
     private let lock = NSLock()
     private var opening = Next.answer
     private var called = RequestOrigin.shortcut
@@ -31,11 +32,13 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
 
     init(_ base: any VoiceIO, soundPlaying: @escaping @Sendable () async -> Bool = { false },
          isRequest: @escaping @Sendable (_ words: String, _ soundPlaying: Bool) async -> Bool = { _, _ in true },
-         wordsCount: @escaping @Sendable () -> Bool = { true }) {
+         wordsCount: @escaping @Sendable () -> Bool = { true },
+         names: @escaping @Sendable () -> [String] = { WakeSettings.load().phrases }) {
         self.base = base
         self.soundPlaying = soundPlaying
         self.isRequest = isRequest
         self.wordsCount = wordsCount
+        self.names = names
     }
 
     /// The person pressed the button, or said the name: a conversation starts, and the next microphone to open is for their
@@ -86,7 +89,21 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
         }
     }
 
-    private func judged(_ heard: Transcript) async -> Transcript? {
+    /// "Versais, quanto é 2 mais 2?": once the conversation is open nobody needs the name, and a recognizer may write it as a word
+    /// the grammar does not know. Before a mark, what only sounds like it goes. Nil when `text` opens with nothing like it.
+    static func withoutTheName(_ text: String, names: [String]) -> String? {
+        guard let mark = text.firstIndex(where: { ",.!?".contains($0) }), !NameInTheSound.isForSomebodyElse(text) else { return nil }
+        let words = TextNormalizer.normalize(String(text[..<mark])).split(separator: " ").map(String.init)
+        let rest = text[mark...].drop { !$0.isLetter && !$0.isNumber }
+        let isTheName = (1...3).contains(words.count) && names.contains { name in
+            TextNormalizer.normalize(name).split(separator: " ").last.map { SoundOfAName.isNear(words, to: String($0)) } == true
+        }
+        return isTheName && !rest.isEmpty ? String(rest) : nil
+    }
+
+    private func judged(_ said: Transcript) async -> Transcript? {
+        var heard = said
+        if heard.isFinal, let request = Self.withoutTheName(heard.text, names: names()) { heard.text = request }
         var transcript = heard
         let (saidFor, answers, called, overSound) = lock.withLock {
             defer { if heard.isFinal { next = .anybody } }

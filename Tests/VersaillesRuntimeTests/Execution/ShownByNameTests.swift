@@ -168,17 +168,64 @@ extension ShownByNameTests {
 @Suite("Play by name: what points at the screen")
 struct PointedPlayTests {
     @Test("the name without the words that point", arguments: [
-        ("coloque esse vídeo do KamiKit ali", "KamiKit"), ("Coloque esse vídeo do Came Kit ali.", "Came Kit"), ("bota aquele clipe da Marina Sena aí", "Marina Sena"),
+        ("coloque esse vídeo do KamiKit ali", "KamiKit"), ("Coloque esse vídeo do Came Kit ali.", "Came Kit"), ("bota aquele clipe da Marina Sena ali", "Marina Sena"),
         ("toca essa música do Djavan que está aparecendo", "Djavan"), ("coloca o vídeo do KamiKit que tá na tela", "KamiKit"), ("toca esse vídeo ali do KamiKit", "KamiKit"),
-        ("coloca o vídeo do gato bem ali embaixo", "gato"), ("coloca o vídeo do KamiKit aqui", "KamiKit"), ("toca aquela do Djavan", "Djavan"),
-        ("coloca esse vídeo do KamiKit pra mim ali", "KamiKit"), ("bota aí pra mim aquele vídeo do KamiKit", "KamiKit"), ("coloca por favor o vídeo do KamiKit que está aparecendo", "KamiKit"),
-        ("play that KamiKit video", "KamiKit"), ("play that one by KamiKit", "KamiKit"), ("play the song by Adele that is showing", "Adele"), ("put on this video from KamiKit please", "KamiKit"),
+        ("coloca o vídeo do gato bem ali embaixo", "gato"), ("coloca o vídeo do KamiKit aqui", "KamiKit"), ("toca aquela do Djavan na tela", "Djavan"),
+        ("coloca esse vídeo do KamiKit pra mim ali", "KamiKit"), ("bota aí pra mim esse vídeo do KamiKit", "KamiKit"), ("coloca por favor o vídeo do KamiKit que está aparecendo", "KamiKit"),
+        ("play this KamiKit video", "KamiKit"), ("play that one by KamiKit over there", "KamiKit"), ("play the song by Adele that is showing", "Adele"), ("put on this video from KamiKit please", "KamiKit"),
     ])
     func points(_ text: String, _ name: String) {
         let play = Shelf.play(text)
         #expect(play?.query == name)
         #expect(play?.isPointed == true)
         #expect(play?.page == nil)
+    }
+
+    @Test("“that one”, with no place, is known and may not be in view: it is searched for", arguments: [
+        ("toca aquela música da Adele", "Adele"), ("coloca aquele vídeo do Porta dos Fundos", "Porta dos Fundos"), ("bota aquele clipe da Marina Sena aí", "Marina Sena"), ("toca aquela do Djavan", "Djavan"),
+        ("bota aí pra mim aquele vídeo do KamiKit", "KamiKit"), ("põe aquela música Evidências", "Evidências"), ("toca aquele som do Emicida", "Emicida"), ("toca aquela música estou aqui", "estou aqui"),
+        ("play that song by Adele", "Adele"), ("play that KamiKit video", "KamiKit"), ("play that one by KamiKit", "KamiKit"), ("play that new Drake song", "new Drake"), ("play that song wish you were here", "wish you were here"),
+    ])
+    func known(_ text: String, _ name: String) {
+        let play = Shelf.play(text)
+        #expect(play?.query == name)
+        #expect(play?.isPointed == false)
+        #expect(play?.page != nil)
+    }
+
+    @Test("of several things, any will do", arguments: [
+        ("toca as músicas da Marília Mendonça", true), ("toca as músicas da Adele", true), ("coloca os vídeos do Porta dos Fundos", true), ("toca aquelas músicas do Djavan", true), ("toca as músicas da adele", true),
+        ("play the songs by Adele", true), ("play those videos by KamiKit", true), ("coloca esses vídeos da Marília Mendonça ali", false), ("coloca os vídeos do casamento", false), ("play these videos by KamiKit", false),
+    ])
+    func several(_ text: String, _ isSearched: Bool) {
+        let play = Shelf.play(text)
+        #expect(play?.asksWhich == false)
+        #expect(play?.isPlural == true)
+        #expect((play?.page != nil) == isSearched)
+    }
+
+    @Test("a time, once more, another one or a side is no name: nothing is searched", arguments: [
+        "coloca o vídeo a partir do minuto 2", "coloca o vídeo desde o minuto 2", "toca a partir do minuto 2", "toca a música a partir de 1:30", "coloca o vídeo do Djavan a partir do minuto 2", "coloca o vídeo a partir da metade",
+        "toca Evidências desde o começo", "toca Djavan em 10 minutos", "toca de novo essa música", "toca a música de novo", "coloca de novo esse vídeo", "toca outra vez essa música", "toca essa música novamente", "toca novamente",
+        "toca mais uma vez", "coloca o vídeo do canto direito", "toca o vídeo na direita", "toca aqui", "toca o vídeo ali", "toca aquela música que está na tela da Adele",
+        "play the video from minute 2", "play from 1:30", "play the song from the start", "play again this song", "play this song again", "play the song once more", "play the other video", "play the other one", "put on the other video",
+        "play another video", "play the video on the right", "play the video on the left side", "play the one at the top", "play the video in the middle", "play here",
+    ])
+    func noNameAtAll(_ text: String) {
+        #expect(Shelf.play(text) == nil)
+    }
+
+    @Test("names with the same words in them are searched whole", arguments: [
+        ("toca a música estou aqui", "estou aqui"), ("toca a música vou estar ali", "vou estar ali"), ("toca a música diz que eu estou aqui", "diz que eu estou aqui"), ("coloca a música Oceano do Djavan aqui", "Oceano do Djavan aqui"),
+        ("play the song wish you were here", "wish you were here"), ("play the song hello there", "hello there"), ("play From the Start", "From the Start"), ("play 4 Minutes by Madonna", "4 Minutes by Madonna"),
+        ("toca 2 minutos pro fim do mundo", "2 minutos pro fim do mundo"), ("toca 1979", "1979"), ("play One", "One"), ("play On Top", "On Top"), ("toca Mais Uma Vez", "Mais Uma Vez"), ("toca Outra Vez do Roberto Carlos", "Outra Vez do Roberto Carlos"),
+        ("toca Começar de Novo", "Começar de Novo"), ("toca de novo Evidências", "Evidências"), ("play Here We Go Again", "Here We Go Again"),
+    ])
+    func wholeNames(_ text: String, _ name: String) {
+        let play = Shelf.play(text)
+        #expect(play?.query == name)
+        #expect(play?.isPointed == false)
+        #expect(play?.page != nil)
     }
 
     @Test("names that only look as if they pointed are searched whole", arguments: [
@@ -255,7 +302,7 @@ struct ShownByNameRoutingTests {
 
     @Test("the one in view is pressed, with no search and no model", arguments: [
         ("coloque esse vídeo do Came Kit ali", "press t0"), ("coloca o vídeo do KamiKit", "press t0"), ("toca Djavan", "press t2"), ("coloca a música Por Supuesto da Marina Sena", "press t3"),
-        ("play that KamiKit video", "press t0"),
+        ("play that KamiKit video", "press t0"), ("Coloque esse vídeo do Came Kit ali", "press t0"),
     ])
     func pressed(_ text: String, _ done: String) async throws {
         let jev = Jev(nil)
@@ -298,6 +345,37 @@ struct ShownByNameRoutingTests {
         // "Toca KamiKit" takes any: it goes on as before, and nothing is asked or guessed.
         #expect(try await outcome("toca KamiKit", on: page, jev: jev).hasPrefix("press") == false)
         #expect(try await outcome("toca KamiKit", on: page).hasPrefix("Qual") == false)
+    }
+
+    private static let two = Shelf.page([("Infiel", "Marília Mendonça"), ("Supera", "Marília Mendonça"), ("Oceano", "Djavan")])
+
+    @Test("what was heard before and is not in view opens its search, with no question and no model", arguments: [
+        "toca aquela música da Adele", "coloca aquele vídeo do Porta dos Fundos", "bota aquele clipe da Marina Lima aí", "põe aquela música Evidências", "play that song by Adele", "play that new Drake song", "toca aquela da Adele",
+    ])
+    func knownAndNotInView(_ text: String) async throws {
+        let jev = Jev(.choice(key: "item_1", scores: ["item_1": 1])), empty = AccessibilitySnapshot(app: Shelf.browser, windowTitle: "Página", elements: [], capturedAt: Date(timeIntervalSince1970: 1))
+        #expect(try await outcome(text, jev: jev) == "open")
+        #expect(try await outcome(text, on: empty, jev: jev) == "open")
+        #expect(await jev.asked.isEmpty)
+    }
+
+    @Test("in view, it is pressed there", arguments: [("toca aquela música do Djavan", "press t2"), ("bota aquele vídeo da geladeira aí", "press t0"), ("play that song by Djavan", "press t2"), ("coloca a música Oceano ali", "press t2")])
+    func knownAndInView(_ text: String, _ done: String) async throws {
+        #expect(try await outcome(text) == done)
+    }
+
+    @Test("of several things nobody is asked which", arguments: [
+        ("toca as músicas da Marília Mendonça", "open"), ("coloca os vídeos da Marília Mendonça", "open"), ("play the songs by Marília Mendonça", "open"), ("coloca esses vídeos da Marília Mendonça ali", "press t0"),
+        ("toca as músicas do Djavan", "press t2"), ("toca as músicas da Adele", "open"),
+    ])
+    func ofSeveralThings(_ text: String, _ done: String) async throws {
+        #expect(try await outcome(text, on: Self.two) == done)
+    }
+
+    @Test("a place that ends a name is of the name", arguments: ["toca a música estou aqui", "play the song wish you were here", "toca a música vou estar ali", "toca Estou aqui"])
+    func aNameThatEndsInAPlace(_ text: String) async throws {
+        let page = Shelf.page([("Estou cansado", "Canal do Zé"), ("Wish you were mine", "Som Bom"), ("Vou estar com você", "Banda Um")])
+        #expect(try await outcome(text, on: page) == "open")
     }
 
     @Test("the site named is the one in front, or it is searched there")
@@ -370,5 +448,53 @@ struct WhichToPlayTests {
         #expect(two.picked(by: "o do KamiKit", on: Shelf.page()) == nil)
         // The page moved on: what was offered is not there to be pressed.
         #expect(two.picked(by: "o segundo", on: Shelf.page(Array(Shelf.cards.prefix(3)))) == nil)
+    }
+}
+
+/// One under another: where each is on the page tells which.
+private enum Column {
+    static let page = Shelf.results([("Gato tenta abrir a geladeira", "KamiKit"), ("Solo de baixo", "Djavan"), ("Tour pela nave do jogo", "Nerd Cabuloso")], title: "VideoTube")
+    static let offer = ShownByName.Offer(titles: ["Gato tenta abrir a geladeira", "Solo de baixo", "Tour pela nave do jogo"])
+}
+
+extension WhichToPlayTests {
+    @Test("by where it is", arguments: [
+        ("o de baixo", 2), ("o de cima", 0), ("o do meio", 1), ("O de baixo.", 2), ("pode ser o de baixo", 2), ("quero o de cima", 0), ("toca o de baixo", 2), ("coloca o vídeo do meio", 1), ("a música de baixo", 2),
+        ("the bottom one", 2), ("the top one", 0), ("the one in the middle", 1), ("play the bottom one", 2), ("the video at the top", 0),
+        ("o Solo de baixo", 1), ("o do Djavan", 1),
+    ])
+    func byItsPlace(_ answer: String, _ card: Int) {
+        #expect(Column.offer.picked(by: answer, on: Column.page)?.element.id.rawValue == "t\(card)")
+    }
+
+    @Test("among those offered, or else those in view; when several fit, the model reads the answer", arguments: [
+        (["Oceano", "Tour pela nave do jogo"], "o de baixo", 4), (["Oceano", "Tour pela nave do jogo"], "o de cima", 2), (["Oceano", "Tour pela nave do jogo"], "o do meio", nil),
+        (Shelf.cards.prefix(3).map { $0.title }, "o do meio", 1), (Shelf.cards.prefix(3).map { $0.title }, "o de baixo", nil), (Shelf.cards.map { $0.title }, "o de baixo", nil), (Shelf.cards.map { $0.title }, "the middle one", nil),
+    ] as [([String], String, Int?)])
+    func inAGrid(_ titles: [String], _ answer: String, _ card: Int?) {
+        #expect(ShownByName.Offer(titles: titles).picked(by: answer, on: Shelf.page())?.element.id.rawValue == card.map { "t\($0)" })
+    }
+
+    @Test func theOnlyOneBelowThoseOffered() {
+        let page = Shelf.page(Array(Shelf.cards.prefix(4))), offer = ShownByName.Offer(titles: Shelf.cards.prefix(2).map(\.title))
+        #expect(offer.picked(by: "o de baixo", on: page)?.element.id.rawValue == "t3")
+    }
+
+    @Test("an order of its own, and what may still be the answer", arguments: [
+        ("aumenta o volume", true), ("próxima aba", true), ("próxima música", true), ("volta pro começo do vídeo", true), ("volume up", true), ("next tab", true), ("next song", true),
+        ("o próximo", false), ("play", false), ("toca esse vídeo", false), ("toca o segundo", false), ("o de baixo", false), ("Oceano", false), ("o do KamiKit", false), ("the top one", false), ("toca o vídeo da nave", false),
+    ])
+    func anOrderOfItsOwn(_ text: String, _ isOne: Bool) {
+        #expect(RecentConversation.isAnotherOrder(said(text), than: offer, with: FastPathEngine()) == isOne)
+        // What this Mac said itself orders nothing.
+        var played = said(text)
+        played.measured = .loudspeaker
+        #expect(!RecentConversation.isAnotherOrder(played, than: offer, with: FastPathEngine()))
+    }
+
+    @Test("a side is no name, whatever the titles say; nor is a word that only points", arguments: ["o da esquerda", "o da direita", "a da direita", "the one on the left", "the right one", "o do lado", "o outro", "esse aqui", "the other one"])
+    func aSideIsTheModels(_ answer: String) {
+        let page = Shelf.page([("Mão esquerda no violão", "Aula Boa"), ("Drible pela direita", "Bola na Rede"), ("Left and right", "Outro Lado"), ("Esse cara aqui", "The Other One")])
+        #expect(ShownByName.Offer(titles: ShownByName(page).items.map(\.title)).picked(by: answer, on: page) == nil)
     }
 }

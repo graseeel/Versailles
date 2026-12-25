@@ -3,11 +3,87 @@ import Foundation
 import Testing
 import VersaillesCore
 import VersaillesPlatform
+import WinSDK
 @testable import VersaillesWindows
+
+private final class LockedCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func next() -> Int { lock.withLock { count += 1; return count } }
+}
+
+/// A small square of one colour in a corner of the screen, for as long as a test lasts.
+private final class ColouredSquare: @unchecked Sendable {
+    private(set) var window: HWND?
+
+    init() {
+        let ready = DispatchSemaphore(value: 0)
+        Thread.detachNewThread { [self] in
+            wideString("VersaillesTestSquare").withUnsafeBufferPointer { name in
+                var kind = WNDCLASSW()
+                kind.lpszClassName = name.baseAddress
+                kind.hInstance = GetModuleHandleW(nil)
+                kind.hbrBackground = CreateSolidBrush(0x00FF_00FF)
+                kind.lpfnWndProc = { window, message, wide, long in
+                    if message == UINT(WM_DESTROY) { PostQuitMessage(0) }
+                    return DefWindowProcW(window, message, wide, long)
+                }
+                RegisterClassW(&kind)
+                window = CreateWindowExW(DWORD(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW), name.baseAddress, nil,
+                                         DWORD(WS_POPUP) | DWORD(WS_VISIBLE), 0, 0, 24, 24, nil, nil, GetModuleHandleW(nil), nil)
+            }
+            ready.signal()
+            var message = MSG()
+            while GetMessageW(&message, nil, 0, 0) { DispatchMessageW(&message) }
+        }
+        ready.wait()
+    }
+
+    func close() { PostMessageW(window, UINT(WM_CLOSE), 0, 0) }
+}
+
+/// A window with a password field, magenta around it, for as long as a test lasts.
+private final class PasswordFieldWindow: @unchecked Sendable {
+    private(set) var window: HWND?
+    private(set) var field: HWND?
+
+    init() {
+        let ready = DispatchSemaphore(value: 0)
+        Thread.detachNewThread { [self] in
+            wideString("VersaillesTestPassword").withUnsafeBufferPointer { name in
+                var kind = WNDCLASSW()
+                kind.lpszClassName = name.baseAddress
+                kind.hInstance = GetModuleHandleW(nil)
+                kind.hbrBackground = CreateSolidBrush(0x00FF_00FF)
+                kind.lpfnWndProc = { window, message, wide, long in
+                    if message == UINT(WM_DESTROY) { PostQuitMessage(0) }
+                    return DefWindowProcW(window, message, wide, long)
+                }
+                RegisterClassW(&kind)
+                window = CreateWindowExW(DWORD(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW), name.baseAddress, nil,
+                                         DWORD(WS_POPUP) | DWORD(WS_VISIBLE), 40, 40, 220, 80, nil, nil, GetModuleHandleW(nil), nil)
+                wideString("Edit").withUnsafeBufferPointer { edit in
+                    field = CreateWindowExW(0, edit.baseAddress, wideString("segredo"),
+                                            DWORD(WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL),
+                                            10, 20, 200, 28, window, nil, GetModuleHandleW(nil), nil)
+                }
+            }
+            ready.signal()
+            var message = MSG()
+            while GetMessageW(&message, nil, 0, 0) { DispatchMessageW(&message) }
+        }
+        ready.wait()
+    }
+
+    func close() { PostMessageW(window, UINT(WM_CLOSE), 0, 0) }
+}
+
+/// Not so in a service, which is what a connection from another computer runs the suites as.
+private let hasScreen = OpenInputDesktop(0, false, DWORD(DESKTOP_READOBJECTS)).map { CloseDesktop($0) } ?? false
 
 @Suite("WindowsScreenSource")
 struct WindowsScreenSourceTests {
-    private func captureConfig(format: CaptureFormat, maxDimension: Int = 512) -> CaptureConfiguration {
+    private func captureConfig(format: CaptureFormat, maxDimension: Int = 512, excludeOwnWindows: Bool = false) -> CaptureConfiguration {
         CaptureConfiguration(
             display: nil,
             maxDimension: maxDimension,
@@ -15,7 +91,7 @@ struct WindowsScreenSourceTests {
             idleFPS: 1,
             activeFPS: 2,
             changeThreshold: 0,
-            excludeOwnWindows: false,
+            excludeOwnWindows: excludeOwnWindows,
             showsCursor: false
         )
     }
@@ -64,55 +140,169 @@ struct WindowsScreenSourceTests {
         #expect(size(0.3) > 0 && size(0.3) < size(0.9))
     }
 
-    @Test("maskRects fills target pixels and leaves the rest untouched")
-    func maskRectsFills() {
-        // 4x4 RGBA buffer, all pixels start as opaque red.
-        var rgba = [UInt8](repeating: 0, count: 4 * 4 * 4)
-        for index in stride(from: 0, to: rgba.count, by: 4) {
-            rgba[index] = 0xFF
-            rgba[index + 3] = 0xFF
-        }
-        // Capture origin at (0,0): mask the 2x2 block at screen (1,1).
-        WindowsScreenSource.maskRects(
-            [Rect(x: 1, y: 1, width: 2, height: 2)],
-            in: &rgba, width: 4, height: 4, originX: 0, originY: 0
-        )
-        func pixel(_ x: Int, _ y: Int) -> (UInt8, UInt8, UInt8, UInt8) {
-            let i = (y * 4 + x) * 4
-            return (rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3])
-        }
-        #expect(pixel(1, 1) == (0x18, 0x18, 0x1C, 0xFF))
-        #expect(pixel(2, 2) == (0x18, 0x18, 0x1C, 0xFF))
-        #expect(pixel(0, 0) == (0xFF, 0x00, 0x00, 0xFF))
-        #expect(pixel(3, 3) == (0xFF, 0x00, 0x00, 0xFF))
+    // MARK: Small letters
+
+    /// Their strokes are one point wide. One point of every so many was taken, and all of these lines were lost.
+    @Test func everyPointOfTheScreenCountsInTheSmallerPicture() throws {
+        let page = try pixels(0, 0, 100)
+        for line in 0..<10 as Range<Int32> { PatBlt(page.dc, 10 * line + 3, 0, 1, 100, DWORD(BLACKNESS)) }
+        GdiFlush()
+        let small = try page.reduced(maxDimension: 40)
+        try #require(small.width == 40 && small.height == 40)
+        let row = (0..<40).map { small.buffer[(20 * 40 + $0) * 4] }
+        #expect(row.indices.allSatisfy { (row[$0] < 230) == ($0 % 4 == 1) }, "\(row)")
+        #expect(try page.reduced(maxDimension: 768) === page && page.reduced(maxDimension: 0) === page)
     }
 
-    @Test("maskRects clips partial and negative-origin rects safely")
-    func maskRectsClips() {
-        var rgba = [UInt8](repeating: 0xAA, count: 4 * 4 * 4)
-        // Rect straddling the top-left corner in screen space; capture
-        // origin is (10, 10) so only the bottom-right quadrant lands inside.
-        WindowsScreenSource.maskRects(
-            [Rect(x: 8, y: 8, width: 4, height: 4)],
-            in: &rgba, width: 4, height: 4, originX: 10, originY: 10
-        )
-        // Screen (10,10)-(11,11) -> buffer (0,0)-(1,1) masked; (8,8)-(9,9) clipped away.
-        #expect(rgba[0] == 0x18 && rgba[3] == 0xFF)
-        #expect(rgba[((1 * 4 + 1) * 4)] == 0x18)
-        // Bottom-right pixel untouched.
-        #expect(rgba[((3 * 4 + 3) * 4)] == 0xAA)
+    /// Painted before the picture is made smaller: at either size, the secret is still covered.
+    @Test(arguments: [50, 25])
+    func aPaintedSecretStaysCoveredWhenThePictureIsMadeSmaller(maxDimension: Int) throws {
+        let page = try pixels(0, 0, 100)
+        page.paint([Rect(x: 20, y: 20, width: 40, height: 40)])
+        let small = try page.reduced(maxDimension: maxDimension)
+        let x = 40 * Int(small.width) / 100, y = 40 * Int(small.height) / 100
+        let first = (y * Int(small.width) + x) * 4
+        #expect(Array(small.buffer[first..<first + 3]) == [0x1C, 0x18, 0x18], "\(maxDimension): \(Array(small.buffer[first..<first + 3]))")
     }
 
-    @Test("maskRects tolerates empty and zero-area rect lists")
-    func maskRectsDegenerate() {
-        var rgba = [UInt8](repeating: 0xAA, count: 4 * 4 * 4)
-        WindowsScreenSource.maskRects([], in: &rgba, width: 4, height: 4, originX: 0, originY: 0)
-        WindowsScreenSource.maskRects(
-            [Rect(x: 1, y: 1, width: 0, height: 0), Rect(x: -50, y: -50, width: 2, height: 2)],
-            in: &rgba, width: 4, height: 4, originX: 0, originY: 0
-        )
-        #expect(rgba.allSatisfy { $0 == 0xAA })
-        // Malformed buffers must not crash either.
-        WindowsScreenSource.maskRects([Rect(x: 0, y: 0, width: 4, height: 4)], in: &rgba, width: 0, height: 0, originX: 0, originY: 0)
+    /// Blue comes first on the screen, and red in the file.
+        let page = try pixels(0, 0, 2)
+        page.paint([Rect(x: 1, y: 0, width: 1, height: 2)])
+        let white: [UInt8] = [0xFF, 0xFF, 0xFF, 0xFF], painted: [UInt8] = [0x18, 0x18, 0x1C, 0xFF]
+        #expect(page.rgba == white + painted + white + painted)
+    }
+
+    // MARK: Whose windows are not seen
+
+    /// The person goes on seeing it, and so does the picture where it is asked for.
+    @Test(.enabled(if: hasScreen)) func aWindowOfVersaillesIsNotInThePictureAndStaysOnTheScreen() throws {
+        let square = ColouredSquare(), source = WindowsScreenSource(outOfReach: { nil })
+        defer { square.close() }
+        let colour: [UInt8] = [0xFF, 0, 0xFF], painted: [UInt8] = [0x1C, 0x18, 0x18]
+        func middle(excluded: Bool) throws -> [UInt8] {
+            let pixels = try source.take(captureConfig(format: .png, excludeOwnWindows: excluded)).0
+            let first = (12 * Int(pixels.width) + 12) * 4
+            return Array(pixels.buffer[first..<first + 3])
+        }
+        var tries = 0
+        while try middle(excluded: false) != colour, tries < 100 { tries += 1; DwmFlush() } // it was only just opened
+        #expect(try middle(excluded: false) == colour)
+        let behind = try middle(excluded: true)
+        #expect(behind != colour && behind != painted, "what is behind it shows in its place: \(behind)")
+        #expect(try middle(excluded: false) == colour)
+        var affinity: DWORD = 1
+        #expect(GetWindowDisplayAffinity(square.window, &affinity) && affinity == DWORD(WDA_NONE), "a call can still show it")
+    }
+
+    private func window(_ number: Int, _ name: String, _ frame: Rect = Rect(x: 0, y: 0, width: 100, height: 100), pid: Int32 = 1_000_000,
+                        seeThrough: Bool = false) throws -> ShownWindow {
+        ShownWindow(handle: try #require(HWND(bitPattern: number)), frame: frame,
+                    app: AppRef(bundleID: "c:\\exemplo\\\(name.lowercased()).exe", name: name, pid: pid), kind: "Exemplo", isSeeThrough: seeThrough)
+    }
+
+    /// Windows leaves Settings out of the picture, and what is behind it shows there in its place.
+    @Test func aPasswordManagerBehindSettingsIsPainted() throws {
+        let settings = try window(1, "Versailles", pid: OwnWindows.process), vault = try window(2, "Bitwarden")
+        #expect(hidden(among: [settings, vault], absent: [settings.handle], excludeOwnWindows: true).rects == [vault.frame])
+        // Seen, it covers the other one.
+        let seen = hidden(among: [settings, vault], excludeOwnWindows: false)
+        #expect(seen.rects.isEmpty && seen.toAsk == [settings.handle])
+    }
+
+    /// A Windows that cannot leave a window out of a picture: it is painted over, and another Versailles that is open too.
+    @Test func aWindowOfVersaillesThatStayedInThePictureIsPainted() throws {
+        let settings = try window(1, "Versailles", pid: OwnWindows.process)
+        var other = try window(2, "Versailles", Rect(x: 200, y: 0, width: 50, height: 50))
+        other.app.bundleID = OwnWindows.program
+        let page = try window(3, "Navegador", Rect(x: 0, y: 0, width: 300, height: 300))
+        let hidden = hidden(among: [settings, other, page], excludeOwnWindows: true)
+        #expect(hidden.rects == [settings.frame, other.frame] && hidden.toAsk == [page.handle])
+    }
+
+    // MARK: When there is no screen to picture
+
+    @Test func whatIsOverTheScreen() {
+        func reason(locked: Bool = false, _ desktop: String? = "Default", front: String? = "Exemplo") -> ScreenOutOfReach? {
+            .reason(isLocked: locked, desktop: desktop, front: front)
+        }
+        #expect(reason() == nil && reason(front: nil) == nil && reason("") == nil)
+        #expect(reason(nil) == .systemWindow && reason("Winlogon") == .systemWindow)
+        #expect(reason(locked: true, nil) == .locked && reason("Screen-saver") == .locked)
+        #expect(reason(front: "Credential Dialog Xaml Host") == .systemWindow)
+    }
+
+    @Test(arguments: ScreenOutOfReach.allCases)
+    func aScreenNobodySeesGivesTheReasonAndNoPicture(_ reason: ScreenOutOfReach) async {
+        let config = captureConfig(format: .png)
+        let source: any ScreenSource = WindowsScreenSource(outOfReach: { reason })
+        #expect(source.outOfReach == reason, "asked before each reading of the screen too")
+        await #expect(throws: reason) { try await source.capture(config) }
+        #expect(throws: reason) { try WindowsScreenSource(outOfReach: { reason }).captureWindow(pid: 1, maxDimension: 512) }
+        // It came while the picture was taken.
+        let asked = LockedCount()
+        await #expect(throws: reason) { try await WindowsScreenSource(outOfReach: { asked.next() > 1 ? reason : nil }).capture(config) }
+    }
+
+    /// On a desktop the person can see, nothing is in the way.
+    @Test(.enabled(if: hasScreen)) func aDesktopInReachHasNoReason() {
+        #expect(ScreenOutOfReach.now() == nil)
+        #expect(versailles_win_is_locked() == 0)
+    }
+
+    // MARK: What is painted over
+
+    private func pixels(_ left: Int32, _ top: Int32, _ size: Int32 = 4) throws -> ScreenPixels {
+        let pixels = try ScreenPixels(RECT(left: left, top: top, right: left + size, bottom: top + size))
+        PatBlt(pixels.dc, 0, 0, size, size, DWORD(WHITENESS))
+        GdiFlush()
+        return pixels
+    }
+
+    private func isPainted(_ pixels: ScreenPixels, _ x: Int, _ y: Int) -> Bool {
+        let first = (y * Int(pixels.width) + x) * 4
+        return Array(pixels.buffer[first..<first + 3]) == [0x1C, 0x18, 0x18]
+    }
+
+    /// The field is painted on the picture of the screen, and stays covered after it is made smaller.
+    @Test(.enabled(if: hasScreen), arguments: [512, 256])
+    func aPasswordFieldIsPaintedAtMoreThanOneScale(maxDimension: Int) throws {
+        let box = PasswordFieldWindow(), source = WindowsScreenSource(outOfReach: { nil })
+        defer { box.close() }
+        let field = try #require(box.field)
+        var frame = RECT()
+        try #require(GetWindowRect(field, &frame))
+        let middle = (x: Int(frame.left + frame.right) / 2, y: Int(frame.top + frame.bottom) / 2)
+        var pixels: ScreenPixels?
+        for _ in 0..<50 {
+            pixels = try source.take(captureConfig(format: .png, maxDimension: maxDimension, excludeOwnWindows: false)).0
+            if let pixels, isPainted(pixels, middle.x - Int(pixels.frame.left), middle.y - Int(pixels.frame.top)) { break }
+            DwmFlush()
+        }
+        let taken = try #require(pixels)
+        #expect(isPainted(taken, middle.x - Int(taken.frame.left), middle.y - Int(taken.frame.top)))
+        let small = try taken.reduced(maxDimension: maxDimension)
+        let x = (middle.x - Int(taken.frame.left)) * Int(small.width) / Int(taken.width)
+        let y = (middle.y - Int(taken.frame.top)) * Int(small.height) / Int(taken.height)
+        let first = (y * Int(small.width) + x) * 4
+        let colour = Array(small.buffer[first..<first + 3])
+        #expect(colour[0] < 40 && colour[1] < 40 && colour[2] < 40, "\(maxDimension): \(colour)")
+    }
+
+    /// The part is given on the screen, and the picture may be of another display.
+    @Test(arguments: [0, -1280] as [Int32])
+    func onlyThatPartIsPainted(corner: Int32) throws {
+        let pixels = try pixels(corner, corner)
+        let start = Double(corner)
+        pixels.paint([Rect(x: start + 1.2, y: start + 1, width: 1.2, height: 2)])
+        for y in 0..<4 { for x in 0..<4 { #expect(isPainted(pixels, x, y) == ((1...2).contains(x) && (1...2).contains(y)), "\(x) \(y)") } }
+    }
+
+    @Test func whatIsOutsideThePictureIsNoTrouble() throws {
+        let pixels = try pixels(10, 10)
+        pixels.paint([
+            Rect(x: 8, y: 8, width: 4, height: 4), Rect(x: 12, y: 12, width: 0, height: 0), Rect(x: -50, y: -50, width: 2, height: 2),
+            Rect(x: 13, y: -.greatestFiniteMagnitude, width: 1, height: .greatestFiniteMagnitude),
+        ])
+        for y in 0..<4 { for x in 0..<4 { #expect(isPainted(pixels, x, y) == (x < 2 && y < 2), "\(x) \(y)") } }
     }
 }

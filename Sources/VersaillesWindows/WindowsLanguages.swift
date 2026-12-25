@@ -1,3 +1,4 @@
+import CWinNative
 import Foundation
 import VersaillesCore
 import WinSDK
@@ -24,4 +25,10 @@ public func adoptWindowsLanguages() {
     guard GetUserPreferredUILanguages(DWORD(MUI_LANGUAGE_NAME), &count, &names, &size) else { return }
     let languages = names.split(separator: 0).map { String(decoding: $0, as: UTF16.self) }
     if !languages.isEmpty { Locale.windowsLanguages = languages }
+}
+
+/// The zone is the Windows key, not its translated name. The C runtime and Foundation start with it before any date is read.
+public func adoptWindowsTimeZone() {
+    versailles_win_adopt_time_zone()
+    NSTimeZone.resetSystemTimeZone()
 }

@@ -153,6 +153,13 @@ func allBut(_ own: String, _ files: [String], in root: String) -> [String] {
     })
     return (inside("") + folders.sorted().flatMap(inside)).filter { $0 != own && !folders.contains($0) && !files.contains($0) }
 }
+let foundationICUFlags = ProcessInfo.processInfo.environment["SDKROOT"].map { sdk in
+    (
+        include: ["-I", sdk + "/usr/include"],
+        library: ["-L", sdk + "/usr/lib/swift/windows/x86_64"]
+    )
+}
+
 targets += [
     .target(
         name: "CWinUIA",
@@ -164,7 +171,9 @@ targets += [
         name: "CWinNative",
         dependencies: [],
         path: "Sources/CWinNative",
-        linkerSettings: [
+        cxxSettings: foundationICUFlags.map { [.unsafeFlags($0.include)] } ?? [],
+        linkerSettings: (foundationICUFlags.map { [.unsafeFlags($0.library)] } ?? [])
+            + [.linkedLibrary("_FoundationICU"),
             .linkedLibrary("user32"),
             .linkedLibrary("gdi32"),
             .linkedLibrary("windowscodecs"),

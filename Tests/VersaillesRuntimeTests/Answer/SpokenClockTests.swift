@@ -136,6 +136,15 @@ struct SpokenClockTests {
         #expect(await testClock(language: "en-US").answer(said, locale: "en-US") == expected)
     }
 
+    @Test(arguments: [
+        ("HH:mm", true), ("H:mm", true), ("HH':'mm", true), ("HH 'h' mm", true), ("hh:mm", false), ("h:mm a", false),
+        ("h:mm tt", false), ("h':'mm 'às'", false), ("h:mm 'a'", false), ("hh''mm", false), ("h:mm B", false),
+        (nil, true),
+    ])
+    func theHourCycleComesFromTheShortTimePattern(_ format: String?, _ expected: Bool) {
+        #expect(is24Hour(shortTimeFormat: format) == expected)
+    }
+
     @Test func theHourIsWrittenAsTheMacHasIt() async {
         #expect(await testClock(uses24Hour: false).answer("que horas são", locale: "pt-BR") == "8:12 PM")
         #expect(await testClock(language: "en-US", uses24Hour: false).answer("what time is it in Tokyo", locale: "en-US")

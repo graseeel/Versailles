@@ -101,6 +101,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
     static let speculativeRound = -2
     /// Tells the time and the date; its clock, zone and language are replaced in tests.
     var spokenClock = SpokenClock()
+    /// The host's short-time pattern, when it does not come from Foundation's current locale.
+    public var shortTimeFormat: @Sendable () -> String? = { nil }
     /// Internal clock seam for deterministic timeout tests (no public API change).
     var decisionClock: RouterClock = .continuous
     /// Internal clock seam for the wait on the text model, like `decisionClock` (no public API change).
@@ -1727,7 +1729,9 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
     }
 
     private func clockAnswer(to transcript: Transcript) async -> String? {
-        await spokenClock.answer(transcript.text, locale: transcript.locale, wakeWords: Set(fastPath.config.wakeWordVariants))
+        var clock = spokenClock
+        if let format = shortTimeFormat() { clock.uses24Hour = { is24Hour(shortTimeFormat: format) } }
+        return await clock.answer(transcript.text, locale: transcript.locale, wakeWords: Set(fastPath.config.wakeWordVariants))
     }
 
     private static func asFinal(_ partial: Transcript) -> Transcript {

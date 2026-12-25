@@ -20,10 +20,12 @@ extension WindowsSessionAssembly {
         let online = hasVoice ? nil : (try? configurationStore.load()).flatMap(WindowsProviderForm.speech)
         var hasItsKey = false
         if let ref = online?.secretRef { hasItsKey = (try? await secrets.secret(for: ref)) != nil }
-        // A recording in its place is always there.
-        let device = microphone as? WindowsAudioInput
-        let permissions = WindowsPermissionsProvider(hasMicrophone: { device?.isThere ?? true })
-        return VoiceTrouble.known(hasVoice: hasVoice, online: online, hasItsKey: hasItsKey, microphone: await permissions.status(.microphone))
+        // A recording in its place is always there, and needs no permission.
+        var microphone = PermissionStatus.granted
+        if let device = self.microphone as? WindowsAudioInput {
+            microphone = await WindowsPermissionsProvider(hasMicrophone: { device.isThere }).status(.microphone)
+        }
+        return VoiceTrouble.known(hasVoice: hasVoice, online: online, hasItsKey: hasItsKey, microphone: microphone)
     }
 
     /// On the pill for as long as it takes to read, and kept for Settings.

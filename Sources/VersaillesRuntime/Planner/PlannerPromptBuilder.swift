@@ -70,6 +70,9 @@ public struct PlannerPromptConfiguration: Hashable, Sendable {
 public struct PlannerPromptBuilder: Sendable {
     public var configuration: PlannerPromptConfiguration
     public var privacyRedactor: PrivacyRedactor
+    /// The system the fixed text and the hints are written for, from the configuration the assembly chose.
+    private var system: HostSystem { configuration.isWindows ? .windows : .mac }
+
     /// Tells what a request asks of the last text; the router's own, which knows the applications.
     var fastPath = FastPathEngine()
     /// For the day and the hour a request about time is told (`RequestHints`).
@@ -124,14 +127,14 @@ public struct PlannerPromptBuilder: Sendable {
                              closingLine: notesInsteadOfThinking && isLaterRound ? Self.laterRoundLine : Self.closingLine)),
         ]
         // Out only while nothing was done: a request that began is for the assistant.
-        if transcript.goesOn == .perhaps { userContent.append(.text(isLaterRound ? Self.saidBefore : Self.wayOut + Self.cue(for: transcript.text, after: earlier.last))) }
+        if transcript.goesOn == .perhaps { userContent.append(.text(isLaterRound ? Self.saidBefore : Self.wayOut(on: system) + Self.cue(for: transcript.text, after: earlier.last))) }
         // The loop's own words about the previous answer (`RoutingContext.plannerNote`): built from the parser's
         // reasons and the kept steps' verbs, never from screen or request text. Absent on ordinary rounds, so
         // their prompt is byte for byte what it was.
         // N2: a request that names withheld data (a password, a card) also carries the fixed sentence that
         // the model may neither ask for it nor use it, on every round, the first one included.
         let withheld = PlannerRoundPolicy.withheldDataNote(WithheldRequestData.kinds(in: transcript.text))
-        let hints = RequestHints.note(for: transcript.text, isInAField: FieldFinder.withTheFocus(on: snapshot) != nil, isWindows: configuration.isWindows,
+        let hints = RequestHints.note(for: transcript.text, isInAField: FieldFinder.withTheFocus(on: snapshot) != nil, on: system,
                                       now: transcript.updatedAt, calendar: calendar)
         // The text of a field that goes with a hint may have been written by anybody: it is data as the rest of the screen, never in the block
         // below, which is the only one that the fixed text does not call so.
@@ -197,13 +200,16 @@ public struct PlannerPromptBuilder: Sendable {
 
     /// The way out for words that nobody said are for the assistant (`GoingOn.perhaps`), in a part of its own after the request. The
     /// word counts only in the answer to a request that carries this (`offersWayOut`).
-    private static let wayOut = """
-        WHOM <user> IS FOR is not known: nobody called you, the microphone was only still open, and people there may be talking to each other. Judge by the last line of <earlier> and by this screen:
-        - It says what to do, change, take back, send or tell next there, goes on with the last request ("and …", "X too"), asks about what is there, or answers what you asked: it is for you, plan it as always. "This", "it" and "who" are what is open, selected or playing on this screen. A question about what is shown is answered from this screen (# screen), never searched. To take back what was done, press cmd+z: never write an old text again from memory. What to tell somebody is written as said to them ("tell him it's ready" is "It's ready", "diz que tá pronto" is "Tá pronto").
-        - It is about their own things, plans or people, none of them in <earlier> nor on this screen, or it is a remark, a greeting, talk or half a sentence: write only this line, with no note:
-        \(notForItLine)
-        Never answer talk or a remark, and never ask what it meant: that line is the answer.
-        """
+    private static func wayOut(on system: HostSystem) -> String {
+        let undo = system == .windows ? "ctrl+z" : "cmd+z"
+        return """
+            WHOM <user> IS FOR is not known: nobody called you, the microphone was only still open, and people there may be talking to each other. Judge by the last line of <earlier> and by this screen:
+            - It says what to do, change, take back, send or tell next there, goes on with the last request ("and …", "X too"), asks about what is there, or answers what you asked: it is for you, plan it as always. "This", "it" and "who" are what is open, selected or playing on this screen. A question about what is shown is answered from this screen (# screen), never searched. To take back what was done, press \(undo): never write an old text again from memory. What to tell somebody is written as said to them ("tell him it's ready" is "It's ready", "diz que tá pronto" is "Tá pronto").
+            - It is about their own things, plans or people, none of them in <earlier> nor on this screen, or it is a remark, a greeting, talk or half a sentence: write only this line, with no note:
+            \(notForItLine)
+            Never answer talk or a remark, and never ask what it meant: that line is the answer.
+            """
+    }
     /// What the model takes for half a sentence, or for the plans of somebody there, and the words themselves tell from it: "na sexta",
     /// "and pay the rent".
     private static func cue(for said: String, after last: RecentConversation.Exchange?) -> String {
@@ -255,7 +261,8 @@ public struct PlannerPromptBuilder: Sendable {
 
     /// Whether the answer to `request` may be that its words are not for the assistant.
     static func offersWayOut(_ request: GenerationRequest) -> Bool {
-        request.messages.last?.content.contains { if case let .text(text) = $0 { text.hasPrefix(wayOut) } else { false } } == true
+        let openings = [wayOut(on: .mac), wayOut(on: .windows)]
+        return request.messages.last?.content.contains { if case let .text(text) = $0 { openings.contains { text.hasPrefix($0) } } else { false } } == true
     }
 
     /// What was said before, for the model to know what the request points at. The newest exchanges have the room first.
@@ -393,7 +400,8 @@ public struct PlannerPromptBuilder: Sendable {
     private static let noProseRule = "- No prose, markdown, bullets, numbering, comments, or code fences."
 
     /// Without it Gemini 3.5 Flash Lite takes the computer for a Mac: `cmd+shift+3` for a picture of the screen (23/12/2026).
-    /// The notes name the Mac's keys, as the rest of the app does, and in Windows the model is told to write that system's.
+    /// The hints and the loop's notes now name this system's keys at their source; this only guards a note built
+    /// elsewhere, so no `cmd+` reaches the model on Windows.
     private static func withWindowsKeys(_ note: String) -> String {
         note.replacingOccurrences(of: "cmd+up", with: "ctrl+home").replacingOccurrences(of: "cmd+", with: "ctrl+")
             .replacingOccurrences(of: "the Mac completes", with: "the app completes")

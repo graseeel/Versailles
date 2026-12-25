@@ -863,6 +863,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             updatedAt: now,
             providerID: FastPathEngine.typedProviderID
         )
+        // The screen is read as the bar opens, and the bar takes the keyboard: that reading has no field in focus, and "corrige o
+        // texto" would find none. On the Mac the panel leaves the focus where it is.
+        await screenObserver.forgetReading()
         await session.runTurn(transcript: transcript)
     }
 

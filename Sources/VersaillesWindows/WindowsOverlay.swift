@@ -1,4 +1,5 @@
 import CWinNative
+import CWinUIA
 import Foundation
 import WinSDK
 import VersaillesCore
@@ -126,9 +127,19 @@ public final class WindowsUIHost: @unchecked Sendable {
     /// Only for the test that a refused replacement leaves the previous listener working.
     var shortcutForTest: WindowsGlobalShortcut? { shortcut }
     private var presenceListeners: [Foundation.UUID: @Sendable (SessionPresence.Signal) -> Void] = [:]
+    private let narration: WindowsNarration?
 
     /// - Parameter enableShell: with the tray icon. Everything else exists either way.
-    public init(enableShell: Bool = false, languages: [String] = Locale.preferredLanguages) {
+    public init(enableShell: Bool = false, languages: [String] = Locale.preferredLanguages,
+                narration: WindowsNarration? = nil) {
+        if narration == nil {
+            self.narration = WindowsNarration { surface, text in
+                guard let window = Self.ownWindow(surface == .pill ? "VersaillesPill" : "VersaillesInvocationBar") else { return }
+                _ = text.withCString { versailles_uia_notify(UInt(bitPattern: window), $0) }
+            }
+        } else {
+            self.narration = narration
+        }
         shortcut = WindowsGlobalShortcut { [weak self] _, phase, at in
             guard let handler = self?.onShortcut else { return false }
             handler(phase, at)
@@ -185,6 +196,21 @@ public final class WindowsUIHost: @unchecked Sendable {
 
     deinit {
         stop()
+    }
+
+    /// One of our own top-level windows with that class, never another process's window.
+    private static func ownWindow(_ className: String) -> HWND? {
+        var window: HWND?, pid = DWORD(0)
+        while true {
+            window = className.withCString(encodedAs: UTF16.self) { FindWindowExW(nil, window, $0, nil) }
+            guard let window else { return nil }
+            GetWindowThreadProcessId(window, &pid)
+            if pid == GetCurrentProcessId() { return window }
+        }
+    }
+
+    private func announce(_ text: String?, on surface: WindowsNarration.Surface) {
+        narration?.show(text, on: surface)
     }
 
     private static let actionCallback: versailles_win_ui_action_callback = { actionID, payload, context in
@@ -327,6 +353,20 @@ public final class WindowsUIHost: @unchecked Sendable {
         let state: AgentState? = stateCode == 6 ? .interrupted : stateCode == 7 ? .error : nil
         let hold = state.flatMap { PillReadingTime.hold(for: $0, detail: detail) }
         withHandle { versailles_win_ui_overlay_show($0, Int32(stateCode), title, detail, Self.milliseconds(hold ?? .zero)) }
+        let fallback: String? = switch stateCode {
+        case 1: AgentState.listening.dobraTitle
+        case 2: AgentState.thinking.dobraTitle
+        case 3: AgentState.acting.dobraTitle
+        case 5: appText("Falando", "Speaking")
+        case 6: AgentState.interrupted.dobraTitle
+        case 7: AgentState.error.dobraTitle
+        default: nil
+        }
+        let spoken = [detail, title, fallback].first {
+            guard let text = $0 else { return false }
+            return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        } ?? nil
+        announce(spoken, on: .pill)
     }
 
     /// Something short from the app itself, with nothing going on: read once, it leaves by itself. False when the place is
@@ -334,6 +374,7 @@ public final class WindowsUIHost: @unchecked Sendable {
     func overlayNotice(title: String, text: String) -> Bool {
         var shown = false
         withHandle { shown = versailles_win_ui_overlay_notice($0, title, text, Self.milliseconds(PillReadingTime.error)) != 0 }
+        if shown { announce("\(title). \(text)", on: .pill) }
         return shown
     }
 
@@ -361,18 +402,22 @@ public final class WindowsUIHost: @unchecked Sendable {
         withHandle {
             versailles_win_ui_overlay_confirm($0, requestID, summary, risk, Int32(timeoutSeconds))
         }
+        announce(summary, on: .pill)
     }
 
     public func overlayConfirmHint(_ text: String) {
         withHandle { versailles_win_ui_overlay_confirm_hint($0, text) }
+        announce(text, on: .pill)
     }
 
     public func overlayConfirmInvitation(_ text: String?) {
         withHandle { versailles_win_ui_overlay_confirm_invitation($0, text) }
+        announce(text, on: .pill)
     }
 
     public func overlayAnswer(_ text: String, isComplete: Bool) {
         withHandle { versailles_win_ui_overlay_answer($0, text, isComplete ? 1 : 0) }
+        if isComplete { announce(text, on: .pill) }
     }
 
     /// The time to read a whole answer is over.
@@ -403,10 +448,12 @@ public final class WindowsUIHost: @unchecked Sendable {
     /// Shows "Ainda transcrevendo / Esc cancela" (A30): thinking ring, stop button, and Esc cancels.
     public func overlayTranscribing() {
         withHandle { versailles_win_ui_overlay_transcribing($0) }
+        announce(appText("Ainda transcrevendo. Esc cancela.", "Still transcribing. Esc cancels."), on: .pill)
     }
 
     public func overlayHide() {
         withHandle { versailles_win_ui_overlay_hide($0) }
+        narration?.hide(.pill)
     }
 
     /// True when `(x, y)` lands on one of our overlay windows (pill, card,
@@ -428,6 +475,7 @@ public final class WindowsUIHost: @unchecked Sendable {
 
     public func showInvocation(focusVoice: Bool) {
         withHandle { versailles_win_ui_show_invocation($0, focusVoice ? 1 : 0) }
+        narration?.hide(.invocationBar)
     }
 
     /// Words were heard: the bar leaves, so the request finds the person's app in front. False when the person is typing.
@@ -439,10 +487,12 @@ public final class WindowsUIHost: @unchecked Sendable {
 
     public func hideInvocation() {
         withHandle { versailles_win_ui_hide_invocation($0) }
+        narration?.hide(.invocationBar)
     }
 
     public func invocationSetStatus(_ status: String) {
         withHandle { versailles_win_ui_invocation_set_status($0, status) }
+        announce(status, on: .invocationBar)
     }
 
     /// Optional hint under the typing field teaching hold-to-talk (A29); `nil` or empty removes it.

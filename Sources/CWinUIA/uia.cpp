@@ -1747,6 +1747,24 @@ DWORD WINAPI hearWindows(LPVOID parameter) {
 
 extern "C" {
 
+int versailles_uia_notify(uintptr_t hwnd, const char* text_utf8) {
+    BOOL active = FALSE;
+    if (!hwnd || !text_utf8 || !*text_utf8
+        || !SystemParametersInfoW(SPI_GETSCREENREADER, 0, &active, 0) || !active) return 0;
+    IRawElementProviderSimple* provider = nullptr;
+    if (FAILED(UiaHostProviderFromHwnd(reinterpret_cast<HWND>(hwnd), &provider)) || !provider) return 0;
+    BSTR text = bstrFromUtf8(text_utf8);
+    BSTR activity = SysAllocString(L"Versailles");
+    const HRESULT result = text && activity
+        ? UiaRaiseNotificationEvent(provider, NotificationKind_ItemAdded,
+                                    NotificationProcessing_ImportantMostRecent, text, activity)
+        : E_OUTOFMEMORY;
+    if (text) SysFreeString(text);
+    if (activity) SysFreeString(activity);
+    provider->Release();
+    return SUCCEEDED(result) ? 1 : 0;
+}
+
 char* versailles_uia_snapshot_for_window(uintptr_t hwnd, int max_elements, int max_in_page, int max_depth, int interactive_only, int include_offscreen) {
     return versailles_uia_snapshot_for_windows(&hwnd, 1, max_elements, max_in_page, max_depth, interactive_only, include_offscreen, 0);
 }

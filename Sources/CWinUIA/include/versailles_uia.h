@@ -111,6 +111,9 @@ void versailles_uia_events_stop(void* handle);
 int versailles_uia_perform(const char* runtime_id, const char* action);
 int versailles_uia_set_value(const char* runtime_id, const char* value_utf8);
 int versailles_uia_set_focus(const char* runtime_id);
+// Tells the screen reader what changed in one of our windows, without moving focus.
+// 1 = sent, 0 = no window, no provider or no screen reader active.
+int versailles_uia_notify(uintptr_t hwnd, const char* text_utf8);
 
 void versailles_uia_free(char* text);
 

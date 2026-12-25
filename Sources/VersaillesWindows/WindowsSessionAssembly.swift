@@ -170,6 +170,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         }
         await stopPresence()
         stopFollowing()
+        await cancelSpokenTestListening()
         await requests.leave()
         stopWake()
         if let current {

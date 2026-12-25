@@ -120,11 +120,15 @@ extension WindowsSettings {
         }
     }
 
-    func closeVoice() {
+    func closeVoice() async {
         (hearing.asked, hearing.refused, hearing.refusedReply, hearing.leftWordsOut) = (nil, nil, nil, false)
         hearing.wakeTestTask?.cancel()
         hearing.wakeTestTask = nil
-        if hearing.wakeTest.isTesting { Task { await outside.setWakeTesting(false) } }
+        if hearing.wakeTest.isTesting {
+            hearing.wakeTest.isTesting = false
+            outside.showLevel(0)
+            await outside.setWakeTesting(false)
+        }
     }
 
     /// While the test runs, the page follows the microphone and stops it at the common limit.

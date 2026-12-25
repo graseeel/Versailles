@@ -484,7 +484,7 @@ public actor WindowsSettings {
         welcome = false
         report.task?.cancel()
         report.open = false
-        closeVoice()
+        await closeVoice()
         closeShortcut()
         await closeProviders()
     }

@@ -44,6 +44,23 @@ struct WindowsLoopbackTests {
         }
     }
 
+    /// Without a choice of the person, the sound only goes down when the filter cannot hear what plays.
+    @Test func theSoundOnlyGoesDownWhenTheFilterCannotHearWhatPlays() throws {
+        let suite = "Versailles.WindowsLoopbackTests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let heard = WindowsLoopbackCapture(device: NativeLoopback(hasOutput: { true }, start: { _, _, _ in nil }, stop: { _ in }))
+        let unheard = WindowsLoopbackCapture(device: NativeLoopback(hasOutput: { false }, start: { _, _, _ in nil }, stop: { _ in }))
+        #expect(!ListeningVolume.rule(defaults: defaults,
+                                      separatesVoice: { SystemAudioReference.Driver.windows(heard).mayCapture() })())
+        #expect(ListeningVolume.rule(defaults: defaults,
+                                     separatesVoice: { SystemAudioReference.Driver.windows(unheard).mayCapture() })())
+        defaults.set(true, forKey: ListeningVolume.enabledKey)
+        #expect(ListeningVolume.rule(defaults: defaults,
+                                     separatesVoice: { SystemAudioReference.Driver.windows(heard).mayCapture() })(),
+                "the person's choice rules")
+    }
+
     @Test func theHearReportSaysWhatItHeard() {
         #expect(WindowsLoopbackHear.line(.init(heardSound: true, seconds: 3, loudest: 0.25, why: nil))
             == "ouvi som, por 3.0 s, com volume 0.250")

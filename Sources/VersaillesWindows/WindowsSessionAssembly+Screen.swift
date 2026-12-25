@@ -109,7 +109,8 @@ extension WindowsSessionAssembly {
     /// The installed applications, with what only the system knows of them.
     func namedApplications() -> any FastPathApplicationResolving {
         // "abre o X": a short name that is no installed app opens the site the browsers' history knows by it.
-        let sites = historySites
+        // The type is spelled out for the test of the ports, which reads this file as text.
+        let sites: BrowserHistorySites = historySites
         // As on the Mac, nothing of the histories is read before the welcome, which has their switch, is over.
         if welcomeIsOver { sites.setupFinished() }
         return DefaultBrowserApplicationResolver(

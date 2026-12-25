@@ -472,6 +472,9 @@ struct ItemLists {
     func calls(_ item: ScreenElement, _ name: [String], inPart: Bool) -> Bool? {
         guard let own = self.name(of: item) else { return nil }
         if Self.calls(own).contains(name) { return true }
+        // The list calls it without its ending, and the person said the whole name: "teste-apagar-um.txt" there.
+        if name.count > 1, let last = name.last, (2...5).contains(last.count), last.allSatisfy({ $0.isLetter }),
+           Self.calls(own).contains(Array(name.dropLast())) { return true }
         // "O lembrete das 3" is told by its time.
         guard inPart, name.contains(where: { $0.contains(where: \.isLetter) }) else { return nil }
         return Set(name).isSubset(of: AskedDeletion.telling(own)) ? false : nil

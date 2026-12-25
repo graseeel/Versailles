@@ -2,7 +2,7 @@ import Foundation
 import Testing
 import VersaillesCore
 import VersaillesPlatform
-import VersaillesRuntime
+@testable import VersaillesRuntime
 import VersaillesTestSupport
 import WinSDK
 @testable import VersaillesWindows
@@ -270,6 +270,12 @@ extension WindowsPillTests {
         let rows = start.elements.filter { $0.role == .row || $0.role == .cell }
         print("DEFECTDEL rows=\(rows.map { "\($0.label ?? $0.title ?? "-") role=\($0.role) selected=\($0.isSelected) actions=\($0.actions) frame=\(String(describing: $0.frame))" })")
         fflush(stdout)
+        // The deletion gate on Windows is another front's; here the item by name is settled in the list, as the person said it.
+        let thing = AskedDeletion.thing(in: "apaga o arquivo teste-apagar-um.txt")
+        let found = thing.flatMap { ItemLists(start).only(named: $0.name, inPart: !$0.isUnnamed) }
+        print("DEFECTDEL only found=\(found != nil) thingName=\(String(describing: thing?.name))")
+        fflush(stdout)
+        #expect(found != nil, "the file by name was not found in the list")
         let row = try #require(rows.first { (($0.label ?? "") + ($0.title ?? "")).contains("teste-apagar-um") })
 
         let step = ActionStep(id: UUID(), action: .click(target: .element(row.id), button: .left, count: 1), origin: .fastPath)

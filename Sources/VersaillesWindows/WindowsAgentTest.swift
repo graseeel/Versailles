@@ -161,6 +161,7 @@ public struct WindowsAgentTest: Sendable {
 
     /// `log.txt` first, then `result.json`: with the result there, the report is whole.
     static func write(_ report: AgentTestReport, to folder: URL) -> Bool {
+        WindowsTrace.flush()
         let raw = folder.appendingPathComponent(rawLogName)
         let log = (try? Data(contentsOf: raw)).map { String(decoding: $0, as: UTF8.self) } ?? ""
         do {

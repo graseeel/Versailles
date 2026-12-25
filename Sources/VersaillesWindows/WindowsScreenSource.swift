@@ -409,7 +409,10 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         if let reason = outOfReach { throw reason }
         let paintStarted = ContinuousClock.now
         let after = hidden(among: shownWindows(), absent: absent, excludeOwnWindows: config.excludeOwnWindows)
-        pixels.paint(beforeHidden.rects + after.rects + beforeSecrets + passwordFields(in: after.toAsk))
+        // What Windows left out is already not in the picture: painting it over would cover what is behind it.
+        // A window whose exclusion Windows refused is not absent, and is painted here as before.
+        let beforePaint = hidden(among: before, absent: absent, excludeOwnWindows: config.excludeOwnWindows)
+        pixels.paint(beforePaint.rects + after.rects + beforeSecrets + passwordFields(in: after.toAsk))
         if config.showsCursor { pixels.drawCursor() }
         paintMs = Self.ms(paintStarted)
         lock.withLock {

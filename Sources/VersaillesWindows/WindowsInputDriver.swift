@@ -183,6 +183,8 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     private let hands = OSAllocatedUnfairLock(initialState: Hands())
     /// Where the events go: `SendInput` in the app; a test collects them instead.
     private let sink: @Sendable ([INPUT]) throws -> Void
+    /// The field that may take text directly. Tests with a sink say there is none, so they never touch a real window.
+    private let focusedWindow: @Sendable () -> HWND?
     private let modifiers: Modifiers
     /// Waits between the halves of a click (`ClickPacing`). Never throws: a cancelled wait ends early, so a
     /// button that went down is always released.
@@ -196,11 +198,13 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     }
 
     init(agentTag: UInt = WindowsInputDriver.defaultAgentTag, sink: @escaping @Sendable ([INPUT]) throws -> Void, modifiers: Modifiers,
+         focusedWindow: @escaping @Sendable () -> HWND? = WindowsInputDriver.focusedWindow,
          pause: @escaping @Sendable (Duration) async -> Void = { try? await ContinuousClock().sleep(for: $0, tolerance: ClickPacing.tolerance) },
          beforeVolumeKey: @escaping @Sendable () async -> Void = {}) {
         self.agentTag = agentTag
         self.hub = WindowsUserActivityHub(agentTag: agentTag)
         self.sink = sink
+        self.focusedWindow = focusedWindow
         self.modifiers = modifiers
         self.pause = pause
         self.beforeVolumeKey = beforeVolumeKey
@@ -266,7 +270,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         case .press(var combo):
             if combo.key.hasPrefix("volume-") { await beforeVolumeKey() }
             try Self.refuseIfOutOfReach()
-            if combo.key == "return", combo.modifiers.isEmpty, try Self.insert("\r", into: Self.focusedWindow()) { return }
+            if combo.key == "return", combo.modifiers.isEmpty, try Self.insert("\r", into: focusedWindow()) { return }
             if combo.key == "w", combo.modifiers == [.command], let front = foregroundWindow() {
                 let program = executableStem(ofPath: processExecutablePath(pid: front.pid) ?? "")
                 guard let keys = Self.closingKeys(of: program, windowClass: windowClass(front.handle)) else {
@@ -284,7 +288,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
             try send(inputs, with: Set(inputs.flatMap { Self.sides[$0.ki.wVk] ?? [] }))
         case let .typeText(text):
             try Self.refuseIfOutOfReach()
-            if try Self.insert(text, into: Self.focusedWindow()) { return }
+            if try Self.insert(text, into: focusedWindow()) { return }
             for block in UnicodeTypingChunker.chunk(text) {
                 try Task.checkCancellation()
                 try send(block.flatMap { [Self.unicodeInput($0, keyUp: false, agentTag: agentTag), Self.unicodeInput($0, keyUp: true, agentTag: agentTag)] })

@@ -241,8 +241,9 @@ public enum PaymentAndIdentityData {
     private static let expiryRegex = try? NSRegularExpression(
         pattern: #"\b(?:validade|valido ate|vencimento|venc|expira\w*|expiry|expiration|exp|valid thru|good thru)\b[^0-9\n]{0,20}(?:0?[1-9]|1[0-2])\s?[/\-.]\s?(?:\d{2}|20\d{2})(?![\d/])"#
     )
-    /// "MM/AA", "MM / YY", "mm/aaaa" as a placeholder or label.
+    /// "MM/AA", "MM / YY", "mm/aaaa" as a placeholder or label. Right after the day ("dd/mm/aaaa", "jj/mm/aaaa", "tt-mm-yyyy") the same letters end a
+    /// whole date, the hint of any date in a form. Nothing else before them changes what they are.
     private static let monthYearMaskRegex = try? NSRegularExpression(
-        pattern: #"\bmm\s?[/\-]\s?(?:aa|yy|aaaa|yyyy)\b"#
+        pattern: #"(?<!\b(?:dd|jj|tt|gg)\s?[/\-]\s?)\bmm\s?[/\-]\s?(?:aa|yy|aaaa|yyyy)\b"#
     )
 }

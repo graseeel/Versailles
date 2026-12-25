@@ -1621,7 +1621,7 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
         recordPlannerText(transcript)
         let request = await roundRequest(transcript: transcript, snapshot: snapshot, context: context, for: generator)
         let parser = planParser.answering(request, to: transcript.text, imageFrameInPoints: context.screenImageFrameInPoints)
-        let ask = { @Sendable in guardedGeneration(generator, request, round: context.iteration) }
+        let ask = { @Sendable in guardedGeneration(generator, request, round: context.iteration, isInDoubt: context.isInDoubt) }
         return parser.parse(
             context.earlyRound?.take(for: request, on: snapshot, orElse: ask) ?? ask(),
             snapshot: snapshot, snapshotGeneration: context.snapshotGeneration ?? 0

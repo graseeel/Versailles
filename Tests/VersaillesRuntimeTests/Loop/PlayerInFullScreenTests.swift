@@ -35,7 +35,7 @@ struct PlayerInFullScreenTests {
         return AccessibilitySnapshot(
             app: browser, windowTitle: "Vídeos",
             elements: [element("w", .window, "AXWindow", fullScreen ? laptop : window, depth: 0), element("page", .other, "AXWebArea", page, depth: 1)]
-                + video(frame ?? page, controls: controls, paused: paused) + others, capturedAt: Date())
+                + video(frame ?? page, controls: controls, paused: paused) + others, capturedAt: Date(), focusedElement: ElementID(rawValue: "page"))
     }
 
     private final class Lines: @unchecked Sendable {
@@ -51,28 +51,40 @@ struct PlayerInFullScreenTests {
         let log = Lines()
 
         /// `revealed`: what shows once the pointer moved. `started`: what the first click brings, and `after` what the pointer does then.
-        /// `model`: what it answers, round after round; `leaves`: it also gets what the grammar does not settle.
+        /// `model`: what it answers, round after round; `leaves`: it also gets what the grammar does not settle. `late`: what shows at the
+        /// first wait after a key or a click of the model, and `revealedLater` once the model moves the pointer. `sound`: what the Mac says of
+        /// it, and `keyPlays`: a key makes it sound.
         init(_ before: AccessibilitySnapshot, revealed: AccessibilitySnapshot? = nil, started: AccessibilitySnapshot? = nil,
-             after: AccessibilitySnapshot? = nil, model: [[PlannedStep]] = [], leaves: Bool = false) {
+             after: AccessibilitySnapshot? = nil, model: [[PlannedStep]] = [], leaves: Bool = false, late: AccessibilitySnapshot? = nil,
+             sound: Bool? = false, keyPlays: Bool = false, revealedLater: AccessibilitySnapshot? = nil) {
             let engine = TurnRouterEngine(), observer = FakeObserver(snapshot: before), log = log
-            let rounds = Rounds(model), clicked = Clicked()
+            let rounds = Rounds(model), clicked = Clicked(), acted = Clicked(), speakers = Speakers(playing: sound), moves = Count()
             harness = LoopTestHarness(
                 observer: observer,
                 router: FakeTurnRouter(routeHandler: { transcript, context in
                     guard leaves else { return try await engine.route(transcript: transcript, context: context) }
                     return .planner(stream: makePlannedStream(await rounds.next() ?? [.control(.done)]))
                 }, continueHandler: { _, _ in await rounds.next().map(makePlannedStream) }),
+                gate: FakeStepGate { _, _ in .allow },
                 executor: FakeStepExecutor(customHandler: { step in
                     switch step.action {
                     case .moveMouse:
+                        // The first two moves are of the application, which looks for the controls.
+                        if let revealedLater, await moves.next() > 2 { await observer.setObservation(ObservationUpdate(snapshot: revealedLater, generation: 1)) }
                         if let screen = await clicked.isDone ? after : revealed { await observer.setObservation(ObservationUpdate(snapshot: screen, generation: 1)) }
                     case .click:
+                        _ = await acted.first()
                         if await clicked.first(), let started { await observer.setObservation(ObservationUpdate(snapshot: started, generation: 1)) }
+                    case .press:
+                        _ = await acted.first()
+                        if keyPlays { await speakers.play() }
+                    case .wait:
+                        if await acted.isDone, let late { await observer.setObservation(ObservationUpdate(snapshot: late, generation: 1)) }
                     default: break
                     }
                     return ActionExecutionResult(step: step, outcome: .success, duration: .zero, effectApplied: true)
                 }),
-                diagnostics: { log.append($0) })
+                diagnostics: { log.append($0) }, mediaPlayback: speakers)
         }
 
         var failed: Bool { get async { await harness.overlay.states.contains { $0.0 == .error } } }
@@ -84,6 +96,22 @@ struct PlayerInFullScreenTests {
         }
 
         var asked: [RoutingContext] { get async { await harness.router.continuationContexts } }
+    }
+
+    private actor Speakers: MediaPlaybackProbing {
+        private var playing: Bool?
+        init(playing: Bool?) { self.playing = playing }
+        func play() { playing = true }
+        func isAudioPlaying() async -> Bool? { playing }
+        func isAnySoundPlaying() async -> Bool? { playing }
+    }
+
+    private actor Count {
+        private var count = 0
+        func next() -> Int {
+            count += 1
+            return count
+        }
     }
 
     private actor Clicked {
@@ -186,7 +214,8 @@ struct PlayerInFullScreenTests {
 
     @Test func withoutTheBarTheModelIsToldWhereAPlaceIs() async {
         for (screen, why, note) in [
-            (Self.screen(), "player=found revealed=true started=maybe", PlayerControls.notStartedNote),
+            (Self.screen(), "player=found revealed=true started=yes", PlayerControls.missingBarNote),
+            (Self.screen(fullScreen: false, frame: Self.cover), "player=found revealed=true started=maybe", PlayerControls.notStartedNote),
             (Self.barless(), "player=found revealed=true started=yes", PlayerControls.missingBarNote),
             (Self.screen(fullScreen: false, frame: Rect(x: 0, y: 0, width: 9, height: 9)), "player=none revealed=false started=maybe", PlayerControls.notStartedNote)
         ] {
@@ -198,7 +227,10 @@ struct PlayerInFullScreenTests {
         for note in [PlayerControls.missingBarNote, PlayerControls.coveredNote, PlayerControls.underWindowNote, PlayerControls.pictureNote] {
             #expect(note.contains("progress bar") && note.contains("Never click on the picture"))
         }
-        #expect(PlayerControls.notStartedNote.contains("progress bar") && !PlayerControls.notStartedNote.contains("Never click"))
+        // Told only that it may be waiting, a model clicks on one that plays: what to look for on the picture is said.
+        for words in ["progress bar", "play button (a triangle) drawn on it", "never click on the picture then"] {
+            #expect(PlayerControls.notStartedNote.contains(words))
+        }
     }
 
     /// It plays, and its bar is not to be had.
@@ -266,6 +298,65 @@ struct PlayerInFullScreenTests {
             let scene = Scene(before, revealed: revealed, model: [[Self.click(.point(Self.cover.center))], [.control(.cannot("Não achei a barra."))]])
             #expect(await Self.clicks(scene.say("pula pro meio do vídeo")).isEmpty)
             #expect(await scene.asked.count == 2)
+        }
+    }
+
+    /// With its controls away nothing on screen tells that it plays: what the Mac plays does, or the whole screen that it takes. Nor is the
+    /// picture clicked on when nobody can say.
+    @Test(arguments: ["pula pro meio do vídeo", "vai pro minuto um do vídeo", "avança 30 segundos do vídeo", "go to the middle of the video"])
+    func thePictureOfWhatPlaysIsNotClickedOn(said: String) async {
+        let hidden = Self.screen(fullScreen: false, frame: Self.cover), whole = Self.screen()
+        for (screen, sound, point) in [(hidden, true, Self.cover.center), (hidden, nil, Self.cover.center), (whole, false, whole.elements[0].frame!.center)] as [(AccessibilitySnapshot, Bool?, Point)] {
+            let scene = Scene(screen, model: [[Self.click(.point(point))], [.control(.cannot("Não achei a barra."))]], sound: sound)
+            #expect(await Self.clicks(scene.say(said)).isEmpty, "\(said) \(String(describing: sound)) \(scene.log.all)")
+            let notes = await scene.asked.map(\.plannerNote)
+            #expect(notes.first == PlayerControls.missingBarNote && notes.count == 2, "\(said) \(String(describing: sound)) \(notes)")
+        }
+    }
+
+    /// A tab behind that sounds accounts for what the Mac plays: the video in front may still be waiting for its click.
+    @Test func theSoundOfAnotherTabIsNotOfTheVideoInFront() async {
+        let tab = Self.element("tab", .tab, "AXRadioButton", Rect(x: 90, y: 50, width: 200, height: 30), depth: 1, "Rádio - Reproduzindo áudio")
+        let stopped = Self.screen(fullScreen: false, frame: Self.cover, others: [tab]), shown = Self.screen(fullScreen: false, controls: true, frame: Self.cover, others: [tab])
+        let scene = Scene(stopped, revealed: stopped, started: shown, after: shown, model: [[Self.click(.point(Self.cover.center)), .control(.done)]], sound: true)
+        let clicks = await Self.clicks(scene.say("pula pro meio do vídeo"))
+        #expect(clicks.count == 2 && clicks.first == Self.cover.center, "\(clicks) \(scene.log.all)")
+        #expect(await scene.asked.map(\.plannerNote) == [PlayerControls.notStartedNote])
+    }
+
+    /// The model started it by a key, and then its click on the picture would pause it.
+    @Test func whatStartsOnTheWayIsNotClickedOn() async throws {
+        let stopped = Self.screen(fullScreen: false, frame: Self.cover), space = PlannedStep.action(LoopTestFixtures.step(.press(try KeyCombo(key: "space"))))
+        let scene = Scene(stopped, model: [[space, Self.click(.point(Self.cover.center))], [.control(.cannot("Não achei a barra."))]], keyPlays: true)
+        let did = await scene.say("pula pro meio do vídeo")
+        #expect(did.contains { if case .press = $0 { true } else { false } } && Self.clicks(did).isEmpty, "\(did) \(scene.log.all)")
+    }
+
+    // MARK: So much forward or back, once
+
+    /// The model moved the media, and the bar comes up only then: so much forward or back is not done again on it. A place is still taken there.
+    @Test(arguments: [
+        ("avança 30 segundos", false), ("volta 10 segundos do vídeo", false), ("adianta 1 minuto aí", false), ("skip ahead 30 seconds", false),
+        ("vai pro minuto um do vídeo", true), ("pula pro meio do vídeo", true)
+    ])
+    func whatTheModelMovedIsNotMovedAgain(said: String, isAPlace: Bool) async throws {
+        let foot = Point(x: 500, y: Self.cover.maxY - 10), wait = PlannedStep.action(LoopTestFixtures.step(.wait(milliseconds: 500)))
+        for moved in [PlannedStep.action(LoopTestFixtures.step(.press(try KeyCombo(key: "right")))), Self.click(.point(foot))] {
+            let scene = Scene(Self.barless(frame: Self.cover), model: [[moved, wait, .control(.done)], [.control(.done)]],
+                              late: Self.screen(fullScreen: false, controls: true, frame: Self.cover))
+            let did = await scene.say(said), acts = did.filter { if case .moveMouse = $0 { false } else if case .wait = $0 { false } else { true } }
+            #expect(acts.count == (isAPlace ? 2 : 1), "\(said) \(acts) \(scene.log.all)")
+            #expect(scene.log.contains("the bar came up") == isAPlace, "\(said) \(scene.log.all)")
+        }
+    }
+
+    /// Looked for with the pointer, nothing moved: the bar that came up takes it there.
+    @Test func whatTheModelOnlyLookedForIsMovedOnTheBar() async {
+        let look = [PlannedStep.action(LoopTestFixtures.step(.moveMouse(to: Point(x: 500, y: 600)))), .control(.done)]
+        for said in ["avança 30 segundos", "pula pro meio do vídeo"] {
+            let scene = Scene(Self.barless(frame: Self.cover), model: [look, [.control(.done)]],
+                              revealedLater: Self.screen(fullScreen: false, controls: true, frame: Self.cover))
+            #expect(await Self.clicks(scene.say(said)).count == 1, "\(said) \(scene.log.all)")
         }
     }
 

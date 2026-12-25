@@ -201,6 +201,8 @@ public struct RoutingContext: Sendable {
     var isChosenNameAsked = false
     /// Asked before `screenImage` is sent anywhere; nil when there is nothing to ask.
     public var pictureCheck: ScreenPictureCheck? = nil
+    /// Nobody knows yet whom the words are for, and the model is asked again: its answer has no longer to come than the first one had.
+    var isInDoubt = false
     /// The answer already asked for on the screen right after the last action (`EarlyRoundPlanning`).
     public var earlyRound: EarlyPlannerRound? = nil
 

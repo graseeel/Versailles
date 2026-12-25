@@ -37,6 +37,13 @@ enum PlayerControls {
         return FastPathEngine().asksForRelativeMediaPosition(transcript) ? .relativePosition : nil
     }
 
+    /// "Avança 30 segundos", "volta um pouco": so much from where the media is, and not a place it has ("vai pro minuto dois").
+    static func countsFromWhereItIs(_ transcript: Transcript) -> Bool {
+        guard need(of: transcript) == .relativePosition else { return false }
+        if case .seekTo = FastPathEngine().evaluate(transcript: transcript, sessionOpen: true, snapshot: nil, lastActionLine: nil).intent { return false }
+        return true
+    }
+
     /// A play or a pause: the request for which the system is asked whether something is playing.
     static func playsOrPauses(_ transcript: Transcript) -> Bool {
         if case .media = FastPathEngine().evaluate(transcript: transcript, sessionOpen: true, snapshot: nil,
@@ -200,11 +207,13 @@ enum PlayerControls {
     static let missingBarNote = "The player's progress bar is not on screen, also after moving the pointer over what looks like the "
         + "player. Nothing was changed. " + whereAPlaceIs + "Bring the bar up and act on it, or say it cannot be done."
 
-    /// Neither the bar nor a pause button: what was never started has none, and its play button may be only drawn on the picture.
+    /// Neither the bar nor a pause button: what was never started has none, and its play button may be only drawn on the picture. Whether it is
+    /// there is said in so many words: told only that the media may be waiting, a model clicks on one that plays.
     static let notStartedNote = "The player's progress bar is not on screen, also after moving the pointer over what looks like the "
         + "player, and neither is a pause button: the media may not have been started. Nothing was changed. " + barOfAPlace
-        + "If the picture of the media is waiting to be played, click on it once, and nothing else: the bar comes up then, and the "
-        + "media is taken to the place asked for by itself. Otherwise bring the bar up and act on it, or say it cannot be done."
+        + "Look at the picture of the media in the screenshot. With a play button (a triangle) drawn on it, it waits to be played: click on that "
+        + "button once, and nothing else: the bar comes up then, and the media is taken to the place asked for by itself. With none drawn on "
+        + "it, it is playing, and a click there would pause it: never click on the picture then, bring the bar up and act on it, or say it cannot be done."
 
     static let pictureNote = "Your click was on the picture of the player and was not run. " + whereAPlaceIs
         + "If no such slider is on screen, say it cannot be done."
@@ -226,9 +235,11 @@ enum PlayerControls {
             && !snapshot.elements.contains { $0.role.isControl && $0.frame?.contains(point) == true }
     }
 
-    /// Whether a click on the picture may be what starts the media: nothing on screen says that it was started already.
+    /// Whether a click on the picture may be what starts the media: nothing on screen says that it was started already. One that fills the
+    /// screen was, and only hides its controls.
     static func mayNotHaveStarted(in snapshot: AccessibilitySnapshot) -> Bool {
         isMissing(.position, in: snapshot) && ScreenIntentResolver.buttons(in: snapshot.elements, named: ScreenControlVocabulary.pause).isEmpty
+            && !fillsTheWindow(snapshot)
     }
 
     /// Whether `action` cannot have moved the media.

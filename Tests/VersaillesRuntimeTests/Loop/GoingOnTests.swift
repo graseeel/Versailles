@@ -330,7 +330,7 @@ struct GoingOnTurnTests {
     }
 
     @Test("what is not for it ends in silence and is not kept", arguments: [
-        "not-for-me", "# talk\nnot-for-me", "# not-for-me", "done", "hm, what?", "", "# talk\nanswer \"Foi mesmo!\"",
+        "not-for-me", "# talk\nnot-for-me", "# not-for-me", "done", "", "# talk\nanswer \"Foi mesmo!\"",
     ])
     func whatIsNotForIt(_ reply: String) async {
         let room = await room([reply, reply])

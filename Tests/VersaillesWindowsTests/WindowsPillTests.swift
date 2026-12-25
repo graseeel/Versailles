@@ -489,7 +489,46 @@ extension WindowsPillTests {
             try? await Task.sleep(for: .milliseconds(30))
         }
         #expect(closed)
-        #expect(pill.received().contains(.stopRequested))
+        // As on the Mac, the button ends the window: nothing is under way to be stopped.
+        #expect(pill.received().contains(.openWindowClosed))
+    }
+
+    /// The open window after a request has the pill of the open microphone, with the words in it, and no pill of
+    /// listening. Closing it there stops nothing.
+    @Test func theOpenWindowIsShownByTheOpenMicrophone() async throws {
+        let pill = ShownPill()
+        defer { pill.host.stop() }
+        let listening = await WindowsSessionAssembly.listenInOpenWindow(pill.overlay, seconds: 20) {
+            await pill.overlay.show(state: .listening, detail: nil)
+            return true
+        }
+        #expect(listening)
+        let ready = await ShownPill.windowSays("VersaillesMicrophone") { $0.contains("Pode falar") }
+        #expect(ready.contains("Microfone aberto"), "\(ready)")
+        let status = ownWindow("VersaillesPill")
+        #expect(status == nil || !IsWindowVisible(status), "no pill of listening beside the open microphone")
+
+        pill.overlay.showLiveWords("abre o bloco de notas")
+        let words = await ShownPill.windowSays("VersaillesMicrophone") { $0 == "abre o bloco de notas" }
+        #expect(words == "abre o bloco de notas")
+
+        let mic = try #require(ownWindow("VersaillesMicrophone"))
+        SendMessageW(mic, UINT(WM_LBUTTONDOWN), 1, LPARAM(10 << 16 | 10))
+        for _ in 0..<40 where !pill.received().contains(.openWindowClosed) { try await Task.sleep(for: .milliseconds(30)) }
+        #expect(pill.received().contains(.openWindowClosed))
+        #expect(!pill.received().contains(.stopRequested))
+        #expect(!IsWindowVisible(mic))
+    }
+
+    /// Another request came first: nothing says that the microphone is open.
+    @Test func anOpenWindowThatDidNotOpenLeavesNoMicrophone() async throws {
+        let pill = ShownPill()
+        defer { pill.host.stop() }
+        let listening = await WindowsSessionAssembly.listenInOpenWindow(pill.overlay, seconds: 20) { false }
+        #expect(!listening)
+        try await Task.sleep(for: .milliseconds(200))
+        let mic = ownWindow("VersaillesMicrophone")
+        #expect(mic == nil || !IsWindowVisible(mic))
     }
 
     /// A30: "Ainda transcrevendo / Esc cancela" shows in PT and EN, ignores agent Esc, and cancels on person Esc.

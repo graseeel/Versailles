@@ -240,6 +240,8 @@ host.onAction = { action in
         }
     case .systemTimeChanged:
         adoptWindowsTimeZone()
+    case .openWindowClosed:
+        Task { await assembly.endOpenWindow() }
     case .quitRequested:
         Task { await leaveByPerson() }
     case .closedFromOutside:

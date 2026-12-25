@@ -302,16 +302,31 @@ extension WindowsSessionAssembly {
     private func openConversation(over called: CalledVoiceIO, _ coordinator: SessionCoordinator) -> OpenConversation {
         OpenConversation(
             voice: called,
-            session: .init(listen: { [uiHost] in
-                guard await coordinator.listenAgain() else { return false }
-                uiHost?.overlayShow(stateCode: WindowsOverlay.stateCode(for: .listening), detail: appText("Pode continuar a falar", "You can keep talking"))
-                return true
+            session: .init(listen: { [uiOverlay] in
+                await Self.listenInOpenWindow(uiOverlay, seconds: WakeSettings.load().followUpSeconds) {
+                    await coordinator.listenAgain()
+                }
             }, close: { await coordinator.endListening() }),
             window: {
                 let settings = WakeSettings.load()
                 return settings.followUpEnabled ? settings.listeningDuration : nil
             },
             volume: { [volume = voice.volume] in $0 ? volume.listeningBegan() : volume.listeningEnded() })
+    }
+
+    /// The open microphone has its own pill with the time left, as on the Mac. It is up before the session listens, so
+    /// no pill of listening comes first.
+    static func listenInOpenWindow(_ overlay: WindowsOverlay?, seconds: Int, listen: () async -> Bool) async -> Bool {
+        overlay?.showOpenMicrophone(remaining: seconds, total: seconds)
+        if await listen() { return true }
+        overlay?.hideOpenMicrophone()
+        return false
+    }
+
+    /// The person closed the open microphone: it goes quietly, and the next request does not go on with the last.
+    public func endOpenWindow() async {
+        recentRequest.forget()
+        await leaveConversation()
     }
 
     /// Whether words heard after the request, in the microphone still open, are for the assistant: the Mac's own rule,

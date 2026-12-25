@@ -12,11 +12,11 @@ private final class LockedCount: @unchecked Sendable {
     func next() -> Int { lock.withLock { count += 1; return count } }
 }
 
-/// A small square of one colour in a corner of the screen, for as long as a test lasts.
+/// A window of one colour, a small square in a corner of the screen unless told otherwise, for as long as a test lasts.
 private final class ColouredSquare: @unchecked Sendable {
     private(set) var window: HWND?
 
-    init() {
+    init(_ x: Int32 = 0, _ y: Int32 = 0, _ width: Int32 = 24, _ height: Int32 = 24, style: Int32 = 0) {
         let ready = DispatchSemaphore(value: 0)
         Thread.detachNewThread { [self] in
             wideString("VersaillesTestSquare").withUnsafeBufferPointer { name in
@@ -29,8 +29,8 @@ private final class ColouredSquare: @unchecked Sendable {
                     return DefWindowProcW(window, message, wide, long)
                 }
                 RegisterClassW(&kind)
-                window = CreateWindowExW(DWORD(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW), name.baseAddress, nil,
-                                         DWORD(WS_POPUP) | DWORD(WS_VISIBLE), 0, 0, 24, 24, nil, nil, GetModuleHandleW(nil), nil)
+                window = CreateWindowExW(DWORD(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | style), name.baseAddress, nil,
+                                         DWORD(WS_POPUP) | DWORD(WS_VISIBLE), x, y, width, height, nil, nil, GetModuleHandleW(nil), nil)
             }
             ready.signal()
             var message = MSG()
@@ -473,6 +473,21 @@ struct WindowsScreenSourceTests {
             _ = try source.take(captureConfig(format: .png))
             box.moveField(to: 44)
         }, after: { box.moveField(to: 8) })
+    }
+
+    /// A window may have nothing of its own to show, and then what is behind it is in the picture.
+    @Test(.enabled(if: hasScreen)) func aPasswordFieldBehindAClearWindowIsPainted() throws {
+        let box = PasswordFieldWindow(240, 640), source = WindowsScreenSource(outOfReach: { nil })
+        let clear = ColouredSquare(240, 640, 220, 80, style: WS_EX_NOREDIRECTIONBITMAP)
+        defer { clear.close(); box.close() }
+        _ = try pictureThatHadTheField(of: box, source)
+    }
+
+    @Test func whatMayShowWhatIsBehindIt() {
+        let frame = LONG_PTR(WS_THICKFRAME), layered = LONG_PTR(WS_EX_LAYERED), direct = LONG_PTR(WS_EX_NOREDIRECTIONBITMAP)
+        #expect(isSeeThrough(style: 0, extended: direct) && isSeeThrough(style: frame, extended: layered))
+        #expect(!isSeeThrough(style: frame, extended: direct), "a browser")
+        #expect(!isSeeThrough(style: 0, extended: 0))
     }
 
     /// The reader stops at 64 fields: the 65th would otherwise go to the model.

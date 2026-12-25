@@ -125,6 +125,7 @@ extension SettingsLine {
             "followUp.enabled": { WakeSettings.load(from: $0.defaults).followUpEnabled ? "1" : "0" },
             "followUp.seconds": { String(WakeSettings.load(from: $0.defaults).followUpSeconds) },
             "sound.lowers": { ListeningVolume.rule(defaults: $0.defaults)() ? "1" : "0" },
+            "sound.reduceNoise": { VoiceInputSettings.load(from: $0.defaults).reduceNoise ? "1" : "0" },
             "words": { PersonalWords.load(from: $0.defaults).words.joined(separator: ", ") },
             "replies.silent": { SilentReplies.isOn(in: $0.defaults) ? "1" : "0" },
             "voice.alwaysReady": { VoiceModelResidency.keepVoiceModelLoaded(in: $0.defaults) ? "1" : "0" },

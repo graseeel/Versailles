@@ -77,6 +77,7 @@ extension WindowsSettings {
             await outside.openSoundSettings()
             return .quiet
         case "sound.lowers": defaults.set(on, forKey: ListeningVolume.enabledKey)
+        case "sound.reduceNoise": VoiceInputSettings(reduceNoise: on).save(to: defaults)
         case "words": keep(words: value)
         case "replies.silent":
             defaults.set(on, forKey: SilentReplies.key)
@@ -274,6 +275,10 @@ extension WindowsSettings {
             .row(text("Abaixar o som enquanto você fala", "Lower the sound while you speak"),
                  text("Ajuda o Versailles a ouvir você com música.", "Helps Versailles hear you over music.")),
             .toggle("sound.lowers", ListeningVolume.rule(defaults: defaults)()),
+            .row(text("Reduzir ruído", "Reduce noise"),
+                 text("Pede ao Windows o tratamento de voz do microfone. Ajuda em lugar barulhento, quando o aparelho oferece.",
+                      "Asks Windows for the microphone's voice processing. Helps in noisy places, when the device offers it.")),
+            .toggle("sound.reduceNoise", VoiceInputSettings.load(from: defaults).reduceNoise),
             .row(text("Palavras que você usa", "Words you use"),
                  text("Nomes que ele escreve errado, separados por vírgula. Valem na voz deste computador e na pela internet.",
                       "Names it misspells, separated by commas. Used by voice on this computer and over the internet.")),

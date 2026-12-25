@@ -21,10 +21,15 @@ final class FakeWindowsMicrophone: @unchecked Sendable {
         var buffers: [Int64] = []
         var hadAnEventAtTheStart = false
         var stops = 0
+        /// The Data1 of each interface IMMDevice::Activate was asked for.
+        var activatedInterfaces: [UInt32] = []
+        /// `AudioClientProperties.eCategory` each time `SetClientProperties` was called, and whether Initialize had run.
+        var categories: [(category: UInt32, wasInitialized: Bool)] = []
     }
 
     private struct State {
         var asked = Asked()
+        var isInitialized = false
         var packets: [Packet] = []
         var lent: UnsafeMutablePointer<Int16>?
         var event: HANDLE?
@@ -93,10 +98,10 @@ final class FakeWindowsMicrophone: @unchecked Sendable {
         let queue = Queue(devices)
         var native = NativeMicrophone()
         native.isThere = { devices.contains { $0 != nil } }
-        native.start = { rate, channels, piece, onChunk, onError, context in
+        native.start = { rate, channels, piece, voiceProcessing, onChunk, onError, context in
             versailles_win_audio_input_start(rate, channels, piece, { ctx in
                 ctx.flatMap { Unmanaged<Queue>.fromOpaque($0).takeUnretainedValue().next() }
-            }, Unmanaged.passUnretained(queue).toOpaque(), onChunk, onError, context)
+            }, Unmanaged.passUnretained(queue).toOpaque(), onChunk, onError, context, voiceProcessing ? 1 : 0)
         }
         native.stop = { handle in
             withExtendedLifetime(queue) {
@@ -164,8 +169,10 @@ final class FakeWindowsMicrophone: @unchecked Sendable {
 
     /// `IMMDevice`.
     private static var device: [UnsafeRawPointer?] {
-        let activate: @convention(c) (This, UnsafeRawPointer, UInt32, UnsafeRawPointer?, Out) -> HRESULT = { this, _, _, _, out in
-            out.pointee = FakeWindowsMicrophone.owner(this).handOver(.client)
+        let activate: @convention(c) (This, UnsafePointer<GUID>, UInt32, UnsafeRawPointer?, Out) -> HRESULT = { this, iid, _, _, out in
+            let me = FakeWindowsMicrophone.owner(this)
+            me.lock.withLock { me.state.asked.activatedInterfaces.append(iid.pointee.Data1) }
+            out.pointee = me.handOver(.client)
             return S_OK
         }
         return table([3: unsafeBitCast(activate, to: UnsafeRawPointer.self)], count: 7)
@@ -181,7 +188,9 @@ final class FakeWindowsMicrophone: @unchecked Sendable {
                 if me.state.isGone { return FakeWindowsMicrophone.isGone }
                 if me.initFailure != S_OK { return me.initFailure }
                 // AUDCLNT_E_BUFDURATION_PERIOD_NOT_EQUAL
-                return me.ownBuffer == nil || buffer == 0 ? S_OK : HRESULT(bitPattern: 0x8889_0013)
+                let answer = me.ownBuffer == nil || buffer == 0 ? S_OK : HRESULT(bitPattern: 0x8889_0013)
+                if answer == S_OK { me.state.isInitialized = true }
+                return answer
             }
         }
         let bufferSize: @convention(c) (This, UnsafeMutablePointer<UInt32>) -> HRESULT = { this, frames in
@@ -210,14 +219,25 @@ final class FakeWindowsMicrophone: @unchecked Sendable {
             me.lock.withLock { me.state.event = event }
             return S_OK
         }
-        let service: @convention(c) (This, UnsafeRawPointer, Out) -> HRESULT = { this, _, out in
+        let service: @convention(c) (This, UnsafePointer<GUID>, Out) -> HRESULT = { this, iid, out in
+            // IID_IAcousticEchoCancellationControl: this fake endpoint does not offer AEC.
+            if iid.pointee.Data1 == 0xF4AE25B5 { return HRESULT(bitPattern: 0x8000_4002) }
             out.pointee = FakeWindowsMicrophone.owner(this).handOver(.capture)
             return S_OK
+        }
+        let setProperties: @convention(c) (This, UnsafeRawPointer) -> HRESULT = { this, raw in
+            let me = FakeWindowsMicrophone.owner(this)
+            return me.lock.withLock {
+                // AudioClientProperties: cbSize, bIsOffload, eCategory, Options.
+                let category = raw.advanced(by: 8).assumingMemoryBound(to: UInt32.self).pointee
+                me.state.asked.categories.append((category, me.state.isInitialized))
+                return S_OK
+            }
         }
         return table([3: unsafeBitCast(initialize, to: UnsafeRawPointer.self), 4: unsafeBitCast(bufferSize, to: UnsafeRawPointer.self),
                       5: unsafeBitCast(streamLatency, to: UnsafeRawPointer.self), 10: unsafeBitCast(start, to: UnsafeRawPointer.self),
                       11: unsafeBitCast(stop, to: UnsafeRawPointer.self), 13: unsafeBitCast(setEvent, to: UnsafeRawPointer.self),
-                      14: unsafeBitCast(service, to: UnsafeRawPointer.self)], count: 15)
+                      14: unsafeBitCast(service, to: UnsafeRawPointer.self), 16: unsafeBitCast(setProperties, to: UnsafeRawPointer.self)], count: 17)
     }
 
     /// `IAudioCaptureClient`.

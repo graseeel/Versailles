@@ -422,6 +422,29 @@ struct WindowsMicrophoneTests {
         #expect(first.references == 0 && second.references == 0)
     }
 
+    // MARK: - V13: Reduce noise reaches the capture endpoint
+
+    @Test func reduceNoiseAsksForCommunicationsProcessingBeforeInitialize() async throws {
+        let device = FakeWindowsMicrophone()
+        let input = WindowsAudioInput(device: device.opened)
+        var configuration = Self.configuration
+        configuration.voiceProcessing = true
+        _ = try await input.start(configuration)
+        await device.isListenedTo()
+        #expect(device.asked.activatedInterfaces == [0x726778CD], "IAudioClient2 only for Reduce noise")
+        #expect(device.asked.categories.map(\.category) == [3], "AudioCategory_Communications")
+        #expect(device.asked.categories.allSatisfy { !$0.wasInitialized }, "SetClientProperties comes before Initialize")
+        await input.stop()
+
+        let plainDevice = FakeWindowsMicrophone()
+        let plain = WindowsAudioInput(device: plainDevice.opened)
+        _ = try await plain.start(Self.configuration)
+        await plainDevice.isListenedTo()
+        #expect(plainDevice.asked.activatedInterfaces == [0x1CB9AD4C], "the default keeps the plain IAudioClient path")
+        #expect(plainDevice.asked.categories.isEmpty, "the default keeps the raw microphone")
+        await plain.stop()
+    }
+
     // MARK: - V14: the voice level learned for each microphone
 
     @Test func aHeldRequestTeachesTheVoiceMemory() async throws {

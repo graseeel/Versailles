@@ -26,8 +26,12 @@ extension WindowsSessionAssembly {
         // The planner is told which of the apps named in the request exist here and whether they are open.
         engine.citedApplications = CitedApplicationFinder(
             applications: applications, openBundleIDs: { WindowsApplicationController.openIdentities() })
-        engine.menuCommand = WindowsMenuCommand()
-        // PORT: `tabSearch`, the browser's own search, for one whose tabs cannot be read.
+        let menuCommand = WindowsMenuCommand()
+        engine.menuCommand = menuCommand
+        engine.tabSearch = TabSearch(
+            menu: WindowsTabSearchMenu(menu: menuCommand, input: input),
+            surface: WindowsTabSearchSurface(reader: accessibility, input: input),
+            onReport: { report in WindowsTrace.log(report.logLine) })
     }
 
     func makeExecutor() -> ActionExecutor {

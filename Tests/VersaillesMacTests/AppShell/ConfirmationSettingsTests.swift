@@ -1,7 +1,11 @@
 import Testing
 import VersaillesCore
 import VersaillesRuntime
+#if canImport(VersaillesMac)
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 
 struct ConfirmationSettingsTests {
     @Test func savesOnlyTheChangedCategory() {

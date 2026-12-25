@@ -49,7 +49,7 @@ extension WindowsSettings {
     }
 
     /// There is where to send the sound to.
-    private var canHearOnline: Bool { hearing.online?.baseURL != nil || provider.saved.saved.map(WindowsProviderForm.lends) ?? false }
+    private var canHearOnline: Bool { hearing.online?.baseURL != nil || lender.map(WindowsProviderForm.lends) ?? false }
 
     private func changeSpeech(on: Bool? = nil, model: String? = nil) async {
         guard canHearOnline, let before = try? store.load() else { return }
@@ -140,7 +140,7 @@ extension WindowsSettings {
     private var speechLines: [SettingsLine] {
         let title = text("Usar seu provedor como reserva", "Use your provider as a reserve")
         guard canHearOnline else {
-            return [.row(title, provider.saved.saved == nil
+            return [.row(title, lender == nil
                 ? text("Salve antes um provedor, na seção Provedores.", "Save a provider first, in the Providers section.")
                 : text("O Versailles não sabe mandar áudio para o seu provedor.", "Versailles does not know how to send audio to your provider."))]
         }

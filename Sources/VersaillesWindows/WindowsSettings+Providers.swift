@@ -29,6 +29,9 @@ extension WindowsSettings {
         return .shown
     }
 
+    /// The provider that the voice over the internet takes its address and its key from.
+    var lender: ConfiguredProvider? { provider.saved.saved }
+
     /// What was typed and not saved ends with the window.
     func closeProviders() async { await edit { $0 = provider.saved } }
 

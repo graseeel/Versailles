@@ -43,7 +43,10 @@ struct Bench {
         voice = WindowsVoiceModels(root: folder.appendingPathComponent("voz", isDirectory: true), settings: suite, models: voices)
         if let saved { try store.save(ProvidersConfiguration(providers: saved)) }
         var outside = WindowsSettings.Outside(test: { ProviderConnectionReport(providerID: $0.id, isSuccess: true, messagePtBR: "Funciona") })
-        outside.open = { [asked] description, section in asked.note("open \(section?.rawValue ?? "-") \(description.contains("\nnote\tBoas-vindas"))") }
+        outside.open = { [asked] description, section in
+            let control = description.prefix { $0 != "\n" }.split(separator: "\t").dropFirst(2).map(String.init) // when there is one to go to
+            asked.note((["open", section?.rawValue ?? "-"] + control + ["\(description.contains("\nnote\tBoas-vindas"))"]).joined(separator: " "))
+        }
         outside.setTheme = { [asked] in asked.note("theme \($0.rawValue)") }
         outside.sessionPartsChanged = { [asked] in
             asked.note("session")
@@ -74,8 +77,8 @@ struct Bench {
 private extension SettingsLine {
     var id: String? {
         switch self {
-        case let .toggle(id, _), let .option(id, _, _, _, _, _, _, _), let .list(id, _, _, _), let .text(id, _, _, _), let .secret(id, _, _),
-             let .button(id, _, _), let .recorder(id, _, _): id
+        case let .toggle(id, _, _), let .option(id, _, _, _, _, _, _, _), let .list(id, _, _, _), let .text(id, _, _, _), let .secret(id, _, _),
+             let .button(id, _, _, _), let .icon(id, _, _, _), let .recorder(id, _, _), let .paragraph(id, _, _, _), let .search(id, _, _, _, _, _, _): id
         default: nil
         }
     }
@@ -83,10 +86,10 @@ private extension SettingsLine {
     /// What the person could change it to.
     var another: String? {
         switch self {
-        case let .toggle(_, on): on ? "0" : "1"
+        case let .toggle(_, on, enabled): enabled ? on ? "0" : "1" : nil
         case let .option(_, value, on, _, _, _, _, _): on ? nil : value
         case let .list(_, value, _, choices): choices.first { $0.value != value }?.value
-        case .text: "Exemplo"
+        case .text, .paragraph: "Exemplo"
         default: nil
         }
     }
@@ -223,6 +226,17 @@ private extension SettingsLine {
         await bench.settings.take("window.closed\t")
         await bench.settings.show(welcome: false)
         #expect(bench.asked.take() == ["open - false", "open providers true", "open - true", "open - false"])
+    }
+
+    /// A notice takes the person to what it is about, and opening from the menu keeps the page they were on.
+    @Test func aNoticeOpensTheRightPlace() async throws {
+        let bench = try Bench()
+        defer { bench.end() }
+        await bench.settings.show(section: .permissions)
+        await bench.settings.show(section: .voice, at: "words")
+        await bench.settings.show()
+        #expect(bench.asked.take() == ["open permissions false", "open voice words false", "open - false"])
+        #expect(await bench.settings.lines.first == .window(title: "Configurações do Versailles"), "once: the next change does not take the keyboard there")
     }
 
     @Test func changesAreHeardInTheOrderOfTheClicks() async throws {

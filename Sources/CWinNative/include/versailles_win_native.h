@@ -20,6 +20,8 @@
 // The SQLite that comes with Windows.
 #include <winsqlite/winsqlite3.h>
 
+#include "versailles_win_settings.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif

@@ -181,8 +181,9 @@ import VersaillesPlatform
 
     /// On this very computer: only that the answers have the right form.
     @Test func theSystemAnswers() async throws {
-        if let browser = WindowsApplicationController.defaultBrowser() { #expect(KnownApplications.isBrowser(browser.bundleID)) }
-        let apps = WindowsApplicationController().installedApplications()
+        let controller = WindowsApplicationController()
+        if let browser = controller.defaultBrowser() { #expect(KnownApplications.isBrowser(browser.bundleID)) }
+        let apps = controller.installedApplications()
         #expect(apps.contains { $0.bundleID.hasSuffix(".exe") })
         #expect(!apps.contains { $0.bundleID.contains("\\windows\\installer\\") })
         #expect(await CoreAudioPlaybackProbe().isAnySoundPlaying() != nil || versailles_win_audio_processes(0, 0, nil, 0) < 0)

@@ -145,11 +145,16 @@ uint32_t versailles_win_open_store_app(const char* id_utf8) {
     return SUCCEEDED(manager->ActivateApplication(wide(id_utf8).c_str(), nullptr, AO_NONE, &pid)) ? pid : 0;
 }
 
-char* versailles_win_default_browser(void) {
-    wchar_t path[MAX_PATH * 4] = {};
-    DWORD size = ARRAYSIZE(path);
-    if (FAILED(AssocQueryStringW(ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, L"https", L"open", path, &size))) return nullptr;
-    return utf8Copy(path);
+char* versailles_win_default_program(const char* scheme_utf8) {
+    const auto scheme = wide(scheme_utf8);
+    wchar_t found[MAX_PATH * 4] = {};
+    // Any program may have an id, for the taskbar. Only one of the Store has the "!".
+    for (const ASSOCSTR asked : {ASSOCSTR_APPID, ASSOCSTR_EXECUTABLE}) {
+        DWORD size = ARRAYSIZE(found);
+        if (FAILED(AssocQueryStringW(ASSOCF_IS_PROTOCOL, asked, scheme.c_str(), L"open", found, &size))) continue;
+        if (asked == ASSOCSTR_EXECUTABLE || wcschr(found, L'!')) return utf8Copy(found);
+    }
+    return nullptr;
 }
 
 int versailles_win_audio_processes(int capturing, int audible_only, uint32_t* pids, int capacity) {

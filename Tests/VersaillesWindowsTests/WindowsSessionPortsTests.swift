@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import VersaillesCore
 import VersaillesProviders
 import VersaillesRuntime
 import VersaillesTestSupport
@@ -36,6 +37,22 @@ struct WindowsSessionPortsTests {
                 #expect(inside.displayStyle != .optional || !inside.children.isEmpty, "The code connects \(port), and a session does not have it")
             }
             #expect(seen > 0, "\(type)")
+        }
+    }
+
+    /// The default browser and mail of the person, and the app in front: what the resolver of a session knows.
+    @Test func theDefaultBrowserMailAndFrontApp() async throws {
+        let bench = try await SessionBench([.jev(), .anthropic()])
+        let resolver = try #require(bench.router.engine.fastPath.appResolver)
+        if let browser = bench.assembly.applications.defaultBrowser() {
+            #expect(resolver.defaultBrowser()?.bundleID == browser.bundleID, "the browser the person chose")
+            #expect(KnownApplications.isBrowser(resolver.defaultBrowser()?.bundleID))
+        }
+        if let mail = bench.assembly.applications.defaultMail() {
+            #expect(resolver.defaultMailApplication()?.bundleID == mail.bundleID, "the mail the person chose")
+        }
+        if let front = foregroundWindow()?.appRef.bundleID {
+            #expect(resolver.frontBundleID() == front, "the app in front")
         }
     }
 

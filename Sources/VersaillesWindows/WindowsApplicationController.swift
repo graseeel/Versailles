@@ -133,11 +133,22 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
     }
 
     /// The system's default web browser: the app that opens an https address.
-    @Sendable static func defaultBrowser() -> FastPathApplication? {
-        guard let path = nativeString(versailles_win_default_browser()),
-              KnownApplications.isBrowser(path) else { return nil }
-        return FastPathApplication(displayName: knownApplications[executableStem(ofPath: path).lowercased()]?.0
-            ?? executableStem(ofPath: path), bundleID: applicationIdentity(ofPath: path))
+    @Sendable func defaultBrowser() -> FastPathApplication? {
+        program(opening: "https").flatMap { KnownApplications.isBrowser($0.bundleID) ? $0 : nil }
+    }
+
+    /// The one the person chose for e-mail: it opens a mailto address. None of their messages or accounts is read.
+    @Sendable func defaultMail() -> FastPathApplication? {
+        // With none chosen, Windows answers with the window that asks which one.
+        program(opening: "mailto").flatMap { ["openwith", "launchwinapp"].contains(executableStem(ofPath: $0.bundleID).lowercased()) ? nil : $0 }
+    }
+
+    private func program(opening scheme: String) -> FastPathApplication? {
+        guard let found = nativeString(versailles_win_default_program(scheme)) else { return nil }
+        let app = found.contains("!") ? catalog().values.first { $0.storeID == found }
+            : ResolvedApplication(path: found, displayName: Self.knownApplications[executableStem(ofPath: found).lowercased()]?.0
+                ?? executableStem(ofPath: found), isShortcut: false)
+        return app.map { FastPathApplication(displayName: $0.displayName, bundleID: applicationIdentity(ofPath: $0.path)) }
     }
 
     /// Identifiers of the applications with a window open.

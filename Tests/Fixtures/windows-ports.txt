@@ -10,8 +10,6 @@
 [0 base]
 ActionExecutor.menuCommand: T53
 BrowserHistorySites.refreshIfStale(): new
-DefaultBrowserApplicationResolver.defaultMail: T56
-DefaultBrowserApplicationResolver.frontBundleID: T56
 OpenApplicationsListing: T58
 SafetyStepGate.diagnostics: T60
 SafetyStepGate.readAround: T60

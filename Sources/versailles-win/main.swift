@@ -48,6 +48,8 @@ func run(_ arguments: [String]) async throws -> Int {
         return try await speak(rest)
     case "hear-output":
         return try await hearOutput(rest)
+    case "hear-filter":
+        return try await hearFilter(rest)
     case "help", "--help", "-h":
         printUsage()
         return 0
@@ -72,6 +74,7 @@ func printUsage() {
       versailles-win secrets <set|status|delete> <name> [value]
       versailles-win speak "<text>" [--locale pt-BR]
       versailles-win hear-output [--seconds N]
+      versailles-win hear-filter
 
     Run options:
       --model MODEL                 vision model id (or env VERSAILLES_WIN_MODEL)
@@ -1043,6 +1046,14 @@ func hearOutput(_ arguments: [String]) async throws -> Int {
     let report = await WindowsLoopbackHear.listen(seconds: max(0.5, seconds))
     print(WindowsLoopbackHear.line(report))
     return report.why == nil ? 0 : 1
+}
+
+/// Speech over music, with and without the filter, and a video that must not count as the person.
+func hearFilter(_ arguments: [String]) async throws -> Int {
+    _ = arguments
+    let report = await WindowsFilterProof.run()
+    print(WindowsFilterProof.line(report))
+    return report.with < report.without * 0.7 && report.videoTookNothing ? 0 : 1
 }
 
 // MARK: - Helpers

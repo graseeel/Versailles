@@ -5,6 +5,21 @@ import Foundation
 import FoundationNetworking
 import VersaillesCore
 
+/// Whether WinHTTP may be asked to send the same request again on the same handle, answered once per request.
+///
+/// 12032 (`ERROR_WINHTTP_RESEND_REQUEST`) is WinHTTP itself saying the function can be retried on the same handle.
+/// 12030 (`ERROR_WINHTTP_CONNECTION_ERROR`) is only retried when the send had not completed: the failure replaced
+/// the send completion, so the transport failed instead of handing the request over. A request the server had
+/// already received and was acting on would have completed its send first, and its failure would arrive after
+/// that, on the receive side. The common case is a pooled connection the server closed while idle: its side was
+/// already closed before this request was written, so the server application never reads it.
+enum WinHTTPResend {
+    static func allowed(code: UInt32, sent: Bool, retried: Bool) -> Bool {
+        guard !retried else { return false }
+        return code == 12032 || (code == 12030 && !sent)
+    }
+}
+
 /// A session owns the connection pool. A fresh attempt gets its own pool, including for its redirects.
 package final class WindowsHTTPSession: Sendable {
     package enum Redirects: Sendable {
@@ -124,6 +139,7 @@ package final class WindowsHTTPSession: Sendable {
         var quiet = DispatchTimeInterval.never
         var headers: [UInt16] = []
         var resent = false
+        var sent = false
         var cancelled = false
         var response = HTTPResponse(statusCode: 0)
 
@@ -205,7 +221,12 @@ package final class WindowsHTTPSession: Sendable {
         }
 
         private func send(_ handle: UnsafeMutableRawPointer) throws {
-            try check(versailles_http_send(handle, headers, upload?.bytes, UInt32(upload?.length ?? 0)))
+            let code = versailles_http_send(handle, headers, upload?.bytes, UInt32(upload?.length ?? 0))
+            if code != 0, WinHTTPResend.allowed(code: code, sent: sent, retried: resent) {
+                resent = true
+                return try send(handle)
+            }
+            try check(code)
         }
 
         private func receive(_ event: Int32, data: Data, value: UInt32) {
@@ -214,6 +235,7 @@ package final class WindowsHTTPSession: Sendable {
             do {
                 switch Int(event) {
                 case VHTTP_SENT:
+                    sent = true
                     try check(versailles_http_receive(handle))
                     return
                 case VHTTP_HEADERS:
@@ -247,8 +269,7 @@ package final class WindowsHTTPSession: Sendable {
                         }
                     }
                 case VHTTP_ERROR:
-                    // The server had closed the kept connection: Windows asks for the same request once more.
-                    if value == 12032, !resent {
+                    if WinHTTPResend.allowed(code: value, sent: sent, retried: resent) {
                         resent = true
                         return try send(handle)
                     }

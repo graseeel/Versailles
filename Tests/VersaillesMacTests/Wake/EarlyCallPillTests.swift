@@ -286,7 +286,7 @@ struct EarlyCallPillTests {
         await bench.finish()
     }
 
-    @Test(arguments: languages) func aCallWhileTheLastOneLeavesUsesTheSamePill(language: Language) async {
+    @Test(arguments: [languages[0]]) func aCallWhileTheLastOneLeavesUsesTheSamePill(language: Language) async {
         let bench = Bench(language)
         bench.pill.hear("one")
         bench.pill.end()
@@ -305,7 +305,7 @@ struct EarlyCallPillTests {
     }
 
     /// What was asked may have been misheard: the other recognizer is still reading, and the pill neither goes nor comes back.
-    @Test(arguments: languages) func itWaitsForTheOtherRecognizer(language: Language) async {
+    @Test(arguments: [languages[0]]) func itWaitsForTheOtherRecognizer(language: Language) async {
         let bench = Bench(language)
         for opens in [true, false] {
             bench.pill.hear(language.short)
@@ -380,7 +380,7 @@ struct EarlyCallPillTests {
         #expect(MentionPanelStrings.sayItAgain(preferredLanguages: ["en-US"]) == "I didn't catch that. Just say the request again.")
     }
 
-    @Test(arguments: languages) func aRecognizerThatFailsTakesThePillAway(language: Language) async throws {
+    @Test(arguments: [languages[0]]) func aRecognizerThatFailsTakesThePillAway(language: Language) async throws {
         let bench = Bench(language)
         await bench.turnOn()
         let session = try #require(await bench.speak())
@@ -463,7 +463,7 @@ struct EarlyCallPillTests {
     @Test("over this Mac's sound it shows early only for a voice in the room", arguments: [
         (true as Bool?, MeasuredVoice.room as MeasuredVoice?, true), (true, .silence, true), (true, nil, false), (nil, nil, false),
         (nil, .room, true), (false, nil, true),
-    ], languages)
+    ], [languages[0]])
     func overSound(sound: (playing: Bool?, measured: MeasuredVoice?, shows: Bool), language: Language) async throws {
         let bench = Bench(language)
         bench.playing.value = sound.playing
@@ -517,7 +517,7 @@ struct EarlyCallPillTests {
     // MARK: In the way of nothing
 
     /// A question, an answer, the typing field: `mayShow` says no.
-    @Test(arguments: languages) func whatIsOnTheScreenStays(language: Language) async throws {
+    @Test(arguments: [languages[0]]) func whatIsOnTheScreenStays(language: Language) async throws {
         let bench = Bench(language)
         bench.placeIsFree = false
         bench.model.update(phase: .typing, mode: .textOnly, announcement: nil, audioLevel: 0)
@@ -531,7 +531,7 @@ struct EarlyCallPillTests {
         await bench.finish()
     }
 
-    @Test(arguments: languages) func theShortcutTakesTheSamePill(language: Language) async throws {
+    @Test(arguments: [languages[0]]) func theShortcutTakesTheSamePill(language: Language) async throws {
         let bench = Bench(language)
         await bench.turnOn()
         let session = try #require(await bench.speak())

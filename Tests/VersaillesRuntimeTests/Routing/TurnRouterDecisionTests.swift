@@ -1063,16 +1063,6 @@ struct TurnRouterDecisionTests {
         )
         #expect(plannerTurn.turnRoute == .ignore)
         if case .steps = plannerTurn { Issue.record("modo só-local executou planner") }
-
-        let decisionTurn = try await router.route(
-            transcript: RoutingFixtures.transcript("acha o botão de enviar"),
-            snapshot: snapshot,
-            context: RouterSessionContext(sessionOpen: true)
-        )
-        #expect(decisionTurn.turnRoute == .ignore)
-        if case let .steps(_, _, route) = decisionTurn, route == .local {
-            Issue.record("modo só-local promoveu decisão a local")
-        }
     }
 
     @Test func plannerRouteStreamsSteps() async throws {

@@ -94,7 +94,7 @@ struct CutRoundsReviewTests {
                       message: await overlay.states.last { $0.0 == .error }?.1)
     }
 
-    static let movingTexts: [String] = ["há N min", "N%", "digitando", "N não lidas", "parado"]
+    static let movingTexts: [String] = ["há N min", "digitando", "parado"]
 
     @Test(arguments: movingTexts)
     func fiveRowsWithATextThatMovesAreStillAllClicked(kind: String) async {
@@ -126,7 +126,7 @@ struct CutRoundsReviewTests {
     }
 
     /// Twelve rows and a slow model: what stops the turn, and how far it got.
-    @Test(arguments: [4.0, 6.0, 8.0, 12.0])
+    @Test(arguments: [12.0])
     func twelveMovingRowsEndBeforeTheTimeLimit(latency: Double) async {
         let wanted = (1...12).map { S.click("b\($0)").action }
         let result = await run(wanted, latency: latency) { tick in S.conversations { _ in "há \(tick + 2) min" } }

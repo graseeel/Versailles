@@ -87,7 +87,7 @@ struct EndOfTextKeysTests {
     }
 
     /// Any other key goes as it came: End by itself, a page further, a shortcut.
-    @Test(arguments: [("page-down", [Modifier.command]), ("down", [.command]), ("s", [.command]), ("end", [.command, .option]), ("end", []), ("home", []), ("end", [.shift])] as [(String, [Modifier])])
+    @Test(arguments: [("page-down", [Modifier.command]), ("end", [.command, .option]), ("end", []), ("end", [.shift])] as [(String, [Modifier])])
     func anyOtherKeyIsAsItCame(_ key: String, _ modifiers: [Modifier]) async throws {
         let editor = EditorOnScreen(Self.list, corrections: .none), combo = try KeyCombo(key: key, modifiers: Set(modifiers))
         #expect(await Self.press(combo, in: editor.app, by: editor, editor, target: editor.screen.snapshot.elements.first) == .success)

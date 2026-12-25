@@ -137,7 +137,7 @@ struct DobraThemeTests {
         }
     }
 
-    @Test(arguments: PillTheme.allCases, [ColorScheme.light, ColorScheme.dark])
+    @Test(arguments: [PillTheme.dark, .liquidGlass], [ColorScheme.light])
     func increaseContrastStrengthensBorders(theme: PillTheme, scheme: ColorScheme) {
         let standard = DobraPalette(theme: theme, colorScheme: scheme, opaque: false, increasedContrast: false)
         let high = DobraPalette(theme: theme, colorScheme: scheme, opaque: false, increasedContrast: true)

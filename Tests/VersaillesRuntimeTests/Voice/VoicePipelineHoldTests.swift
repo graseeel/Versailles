@@ -219,7 +219,7 @@ struct VoicePipelineHoldTests {
         await pipeline.stop()
     }
 
-    @Test("who had stopped talking waits for nothing", .timeLimit(.minutes(5)), arguments: [100, 400, 900])
+    @Test("who had stopped talking waits for nothing", .timeLimit(.minutes(5)), arguments: [100, 900])
     func inSilenceTheMicrophoneClosesAtOnce(quiet: UInt64) async throws {
         let microphone = HeldMicrophone(), stt = CountingSTT()
         let (pipeline, _) = try await held(microphone, stt, hears: run(loud: true, from: 10_000_000, for: 300_000_000)

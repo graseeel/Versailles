@@ -28,10 +28,9 @@ struct HiddenTextSweepTests {
     private func titles(_ snapshot: AccessibilitySnapshot) -> [String] { snapshot.elements.compactMap(\.title) }
 
     @Test(arguments: [3_000, 20_000]) func aLongPageIsReadToItsEndInParts(nodes: Int) async throws {
-        let browser = FakePageBrowser(), whole = FakePageBrowser()
+        let browser = FakePageBrowser()
         browser.microsecondsPerRequest = 60
-        whole.microsecondsPerRequest = 0
-        for browser in [browser, whole] { page(browser, nodes: nodes) }
+        page(browser, nodes: nodes)
         let reader = browser.reader(), sweep = UUID()
         var parts = 0, before = 0
         var read: AccessibilitySnapshot

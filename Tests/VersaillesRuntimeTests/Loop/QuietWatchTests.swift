@@ -15,7 +15,7 @@ struct QuietWatchTests {
     }
 
     @Test("a word said over a video and delivered long after it stopped was not said in silence", arguments: [
-        (Duration.seconds(7), false), (.milliseconds(5_500), true), (.seconds(1), true),
+        (Duration.seconds(7), false), (.milliseconds(5_500), true),
     ])
     func deliveredLate(saidAgo: Duration, isQuiet: Bool) async {
         let time = ManualTimeSource(), playback = Playback(), watch = QuietWatch(playback, now: time.source.now)

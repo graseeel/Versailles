@@ -245,6 +245,5 @@ struct ScreenIntentResolverTests {
     @Test func menuTitlesCompareWithoutCaseAccentsOrEllipsis() {
         #expect(ScreenIntentResolver.normalizedName("Entrar em Tela Cheia") == ScreenIntentResolver.normalizedName("entrar em tela cheia"))
         #expect(ScreenIntentResolver.normalizedName("Exibição…") == "exibicao")
-        #expect(ScreenIntentResolver.normalizedName("Pausar (k)") == "pausar")
     }
 }

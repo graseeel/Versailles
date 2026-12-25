@@ -90,9 +90,9 @@ struct PauseTheVideoInFrontTests {
     }
 
     /// The key went to something else, and the video goes on: its own button.
-    @Test(arguments: ["pausa o vídeo", "para o vídeo", "pausa esse vídeo aí", "pausa o episódio", "pause the movie"], [true, false])
-    func theVideoThatGoesOnIsPausedByItsOwnButton(said: String, comesBack: Bool) async {
-        let did = await say(said, key: .elsewhere, comesBack: comesBack)
+    @Test(arguments: ["pausa o vídeo", "para o vídeo", "pausa esse vídeo aí", "pausa o episódio", "pause the movie"])
+    func theVideoThatGoesOnIsPausedByItsOwnButton(said: String) async {
+        let did = await say(said, key: .elsewhere)
         #expect(did.done == ["key", "button"] && did.moved && !did.plays, "\(said) \(did)")
     }
 

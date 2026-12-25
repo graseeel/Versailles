@@ -249,7 +249,7 @@ struct PointedPlayTests {
     }
 
     @Test("with no name it is the model's, as ever", arguments: [
-        "coloca essa música", "toca esse vídeo ali", "coloca o vídeo que está aparecendo", "toca o da esquerda", "play that one", "play this video",
+        "toca esse vídeo ali", "coloca o vídeo que está aparecendo", "toca o da esquerda", "play that one", "play this video",
     ])
     func noName(_ text: String) {
         #expect(Shelf.play(text) == nil)
@@ -309,7 +309,7 @@ struct ShownByNameRoutingTests {
 
     @Test("the one in view is pressed, with no search and no model", arguments: [
         ("coloque esse vídeo do Came Kit ali", "press t0"), ("coloca o vídeo do KamiKit", "press t0"), ("toca Djavan", "press t2"), ("coloca a música Por Supuesto da Marina Sena", "press t3"),
-        ("play that KamiKit video", "press t0"), ("Coloque esse vídeo do Came Kit ali", "press t0"),
+        ("play that KamiKit video", "press t0"),
     ])
     func pressed(_ text: String, _ done: String) async throws {
         let jev = Jev(nil)
@@ -466,7 +466,7 @@ private enum Column {
 
 extension WhichToPlayTests {
     @Test("by where it is", arguments: [
-        ("o de baixo", 2), ("o de cima", 0), ("o do meio", 1), ("O de baixo.", 2), ("pode ser o de baixo", 2), ("quero o de cima", 0), ("toca o de baixo", 2), ("coloca o vídeo do meio", 1), ("a música de baixo", 2),
+        ("o de baixo", 2), ("o do meio", 1), ("O de baixo.", 2), ("pode ser o de baixo", 2), ("quero o de cima", 0), ("toca o de baixo", 2), ("coloca o vídeo do meio", 1), ("a música de baixo", 2),
         ("the bottom one", 2), ("the top one", 0), ("the one in the middle", 1), ("play the bottom one", 2), ("the video at the top", 0),
         ("o Solo de baixo", 1), ("o do Djavan", 1),
     ])

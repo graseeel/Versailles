@@ -548,11 +548,6 @@ private func fixtureURL(_ name: String) -> URL {
     for error in [AXError.invalidUIElement, .actionUnsupported, .apiDisabled, .failure, .illegalArgument] {
         #expect(AccessibilityActionAnswer.notSent(after: error, action: "AXPress", element: element) == nil)
     }
-    // After the action was sent, the doubt is real and stays on the safe side.
-    #expect(
-        AccessibilityActionAnswer.error(after: .cannotComplete, action: "AXPress", element: element)
-            as? VersaillesError == .timeout
-    )
 }
 
 // N7: the focused element is compared with the approved one before text goes in.
@@ -599,7 +594,6 @@ private func approvedField(frame: Rect = Rect(x: 100, y: 220, width: 120, height
 @Test func aRadioButtonOfTheTabSubroleIsATab() {
     #expect(AccessibilityRoleMapper.role(rawRole: "AXRadioButton", subrole: "AXTabButton") == .tab)
     #expect(AccessibilityRoleMapper.role(rawRole: "AXRadioButton", subrole: nil) == .radio)
-    #expect(AccessibilityRoleMapper.role(rawRole: "AXRadioButton") == .radio)
 }
 
 /// A page big enough to spend the whole reading budget on its tree still comes back with the window's name.

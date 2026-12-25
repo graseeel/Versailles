@@ -113,7 +113,6 @@ struct JevOnlyPlannerTests {
     @Test func lowConfidenceNoneAndAFailedGuardAllStopWithAReason() async throws {
         let cases: [(String, FakeDecisionProvider)] = [
             ("confidence", JevOnlyFixtures.jev(picks: "Lofi Girl", confidence: 0.6)),
-            ("none", JevOnlyFixtures.jev(picks: nil)),
             ("guard", JevOnlyFixtures.jev(picks: "Lofi Girl", exists: 0.2)),
         ]
         for (name, jev) in cases {

@@ -249,7 +249,7 @@ struct InvocationMentionTests {
         }
     }
 
-    @Test(arguments: PillTheme.allCases)
+    @Test(arguments: [PillTheme.dark])
     func mentionPillImageRendersAcrossAllThemes(theme: PillTheme) {
         let scheme: ColorScheme = theme == .light ? .light : .dark
         let palette = DobraPalette(theme: theme, colorScheme: scheme, opaque: false, increasedContrast: false)

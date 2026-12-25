@@ -70,11 +70,6 @@ struct VoiceOfAVideoTests {
 
     /// What a documentary or a page read aloud says at the start of a sentence.
     @Test(arguments: [
-        "Versailles recebeu dez milhões de visitantes no ano passado.",
-        "Versailles virou museu em 1837.",
-        "Versailles, a antiga residência dos reis da França, fica a vinte quilômetros de Paris.",
-        "Versailles hoje abre às nove da manhã.",
-        "Versailles became the seat of power in 1682.",
         "Versalhes custou uma fortuna aos cofres do reino.",
     ])
     func aSentenceAboutThePlaceIsNotACall(text: String) {

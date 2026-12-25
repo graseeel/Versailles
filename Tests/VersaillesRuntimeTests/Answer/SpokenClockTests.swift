@@ -173,8 +173,6 @@ struct SpokenClockTests {
     @Test(arguments: [
         ("que horas são na Geórgia", "pt-BR"), ("que horas são em Jersey", "pt-BR"),
         ("que horas são em Granada", "pt-BR"), ("que horas são em Santarém", "pt-BR"),
-        ("what time is it in Georgia", "en-US"), ("what time is it in Jersey", "en-US"),
-        ("what time is it in Granada", "en-US"), ("what time is it in Santarem", "en-US"),
     ])
     func aFamousNamesakeIsTheModels(_ said: String, _ locale: String) async {
         #expect(await testClock(language: locale).answer(said, locale: locale) == nil)

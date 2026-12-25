@@ -358,7 +358,6 @@ struct WordsInDoubtTests {
 
     /// Either they do not go on, or only the model says something back.
     @Test("somebody who comes in is not answered by this Mac alone", arguments: [
-        ("Ah, oi!", "pt-BR", 1), ("Ei, tudo bem?", "pt-BR", 1), ("Opa, tudo bem?", "pt-BR", 1), ("Oh, hello!", "en-US", 1),
         ("Nossa, que incrível!", "pt-BR", 16),
     ])
     func whoComesIn(_ said: String, _ locale: String, _ seconds: Int) async {

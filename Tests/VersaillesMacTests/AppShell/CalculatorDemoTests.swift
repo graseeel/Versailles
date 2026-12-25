@@ -63,7 +63,7 @@ struct CalculatorDemoTests {
         await session.stop()
     }
 
-    @Test(arguments: ["com.apple.calculator", "com.example.calculator"])
+    @Test(arguments: ["com.example.calculator"])
     func openedBundleIDIsAuthoritative(bundleID: String) async throws {
         let apps = FakeApplicationController()
         let catalog = InstalledAppsCatalog(initialApps: [

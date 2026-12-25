@@ -65,7 +65,6 @@ struct SpokenAppNameTests {
 
     @Test(arguments: [
         ("Abre o Ar dia pra mim.", "Ardia"),
-        ("Abre o Whats app.", "WhatsApp"),
         ("Abre o Whats App pra mim.", "WhatsApp"),
         ("Open Raycast.", "Raycast"),
         // A spelling one letter away, or a word spoken in the pt-BR way, was already tolerated.

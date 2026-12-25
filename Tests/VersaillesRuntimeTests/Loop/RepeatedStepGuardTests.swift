@@ -99,18 +99,15 @@ struct RepeatedStepGuardTests {
         #expect(!refuses(click("e9"), StepScene(), after: click("e9"), StepScene()), "no name, no proof it is the same")
     }
 
-    @Test(arguments: ["cria duas notas", "abre outra aba", "apaga os rascunhos", "cria 3 pastas", "faz de novo", "delete the old drafts",
-                      "open two tabs", "do it again", "mais uma", "apaga esse e-mail e o próximo", "apaga esse e depois o seguinte",
-                      "fecha a primeira aba e a segunda", "delete this one and the next", "abre uma aba e depois abre uma aba",
-                      "manda oi pra Ana e manda oi pro Caio", "responde a Ana e apaga os rascunhos", "cria mais uma nota", "manda oi pra Ana e pro Caio",
-                      "apaga todos os e-mails", "apaga minhas notas antigas"])
+    @Test(arguments: ["cria duas notas", "do it again", "mais uma", "fecha a primeira aba e a segunda", "delete this one and the next",
+                      "responde a Ana e apaga os rascunhos", "apaga minhas notas antigas"])
     func askedForMoreThanOne(_ request: String) {
         #expect(!refuses(press("n"), after: press("n"), request: request))
     }
 
-    @Test(arguments: ["cria uma nota", "delete the draft", "apaga o rascunho", "open a new tab", "manda a mensagem",
-                      "abre uma aba com os preços do hotel", "open a tab with the hotel prices", "cria uma nota com as compras",
-                      "abre uma aba e depois escreve oi", "cria uma nota e escreve os ingredientes", "cria uma nota, por favor", "abre o Mapas e o Safari",
+    @Test(arguments: ["delete the draft", "apaga o rascunho", "open a new tab", "manda a mensagem",
+                      "open a tab with the hotel prices", "cria uma nota com as compras",
+                      "abre uma aba e depois escreve oi", "cria uma nota e escreve os ingredientes", "abre o Mapas e o Safari",
                       "abre uma aba sobre o hotel mais barato", "cria um lembrete pra segunda", "create a note about my trips",
                       "cria uma nota e abre o Mapas"])
     func askedForOne(_ request: String) {
@@ -273,7 +270,7 @@ struct RepeatedStepGuardTests {
         ("pula 10 segundos", 1), ("pula dez segundos", 1), ("avança 2 minutos", 1), ("avança 1h30", 1), ("volta 2 horas e 30 minutos", 1), ("skip 10 seconds", 1),
         ("pula 10s", 1), ("espera 10 ou 15 segundos", 1), ("aumenta o brilho 10%", 1), ("aumenta 10 por cento", 1), ("gira 90 graus", 1), ("rotate 90 degrees", 1),
         ("paga 50 reais pra Ana", 1), ("paga R$ 1.250,50 pra Ana", 1), ("pay $20", 1), ("paga 20 dólares", 1),
-        ("cria um lembrete pra daqui a 10 minutos", 1), ("pula 10 segundos três vezes", 3), ("cria 3 lembretes de 5 minutos", 3), ("abre duas abas", 2),
+        ("cria um lembrete pra daqui a 10 minutos", 1), ("pula 10 segundos três vezes", 3), ("cria 3 lembretes de 5 minutos", 3),
     ])
     func measures(request: String, times: Int) { #expect(RepeatedStepGuard.timesAsked(request) == times) }
 

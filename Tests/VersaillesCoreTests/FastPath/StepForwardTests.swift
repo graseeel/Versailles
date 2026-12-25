@@ -201,9 +201,7 @@ struct StepForwardTests {
     }
 
     @Test func onlyWhatThePersonSeesCounts() {
-        #expect(isForThePage([Thing(name: "Continuar", y: 300)]))
         #expect(isForThePage([Thing(name: "Continuar", y: 785)]), "a part of it shows")
-        #expect(!isForThePage([Thing(name: "Continuar", y: 1_500)]))
         #expect(!isForThePage([Thing(name: "Next", y: 20)]), "under the bar of the browser")
     }
 

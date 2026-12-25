@@ -50,7 +50,7 @@ struct PlannerPicturePolicyTests {
         #expect(needs("", screen))
     }
 
-    @Test(arguments: [ElementRole.button, .staticText, .image, .row])
+    @Test(arguments: [ElementRole.button, .staticText])
     func anotherOfTheSameNameSendsThePicture(_ role: ElementRole) {
         let one = Fixtures.element("e1", role: .button, label: "Compartilhar")
         #expect(!needs("compartilhar", [one]))

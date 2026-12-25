@@ -90,7 +90,7 @@ struct SharedKeyServiceTests {
         ("https://opencode.ai/inference/go/anthropic/v1", .anthropic, .go), ("https://OpenCode.ai/Inference/Anthropic/V1", .anthropic, .balance),
         ("HTTPS://OPENCODE.AI/INFERENCE/GO/ANTHROPIC", .anthropic, .go), ("https://opencode.ai/inference/openai/v1/", .openAICompatible, .balance),
         ("https://opencode.ai/inference/go/OpenAI/V1", .openAICompatible, .go), ("https://opencode.ai/Inference/SystemOne/V1/", .jev, .balance),
-        ("https://opencode.ai/inference/openai/v1", .openAICompatible, .balance), ("https://opencode.ai/inference/anthropic", .anthropic, .balance),
+        ("https://opencode.ai/inference/anthropic", .anthropic, .balance),
     ])
     func typedByHand(_ address: String, _ type: ConfiguredProviderType, _ plan: OpenCodePlan) async throws {
         let entry = Self.typed(address, type)

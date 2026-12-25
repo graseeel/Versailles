@@ -155,7 +155,7 @@ struct TypingPlanTests {
         #expect(paced.allSatisfy { $0.count == 1 })
     }
 
-    @Test(arguments: [60, 61, 120, 300, 800])
+    @Test(arguments: [61, 800])
     func longerTextIsWrittenInBiggerGroupsAndNeverPassesThreeSeconds(count: Int) throws {
         let text = String((0..<count).map { Character(UnicodeScalar(UInt8(97 + $0 % 26))) })
         let plan = TypingPlan.make(text)

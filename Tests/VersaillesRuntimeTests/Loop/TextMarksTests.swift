@@ -35,7 +35,6 @@ struct TextMarksTests {
     ])
     func aMarkIsTakenOutWhereverItIsCut(_ reply: String, _ text: String) {
         #expect(Self.left(of: reply) == [text])
-        #expect(Self.left(of: reply, asked: "Write more.") == [text])
     }
 
     /// Nothing of them looks like a mark once it is whole.

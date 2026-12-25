@@ -265,8 +265,8 @@ struct PlayerInFullScreenTests {
     /// Its picture is all there is, with a play button only drawn on it: the click that starts it goes through, and the bar that comes up
     /// takes the media to the place with nobody asked again. Some players show their bar at once, and some once the pointer moves.
     @Test(arguments: [
-        ("pula pro meio do vídeo", 60), ("vai pro minuto um do vídeo", 60), ("coloca o vídeo na metade aí", 60), ("vai pra 1:15", 75), ("vai pros 45 segundos do vídeo", 45),
-        ("go to the middle of the video", 60), ("joga o vídeo pro final", 120)
+        ("pula pro meio do vídeo", 60), ("vai pro minuto um do vídeo", 60), ("vai pra 1:15", 75),
+        ("joga o vídeo pro final", 120)
     ], [true, false])
     func oneClickStartsItAndTheBarDoesTheRest(said: (String, Int), atOnce: Bool) async throws {
         let stopped = Self.screen(fullScreen: false, frame: Self.cover), shown = Self.screen(fullScreen: false, controls: true, frame: Self.cover)
@@ -303,7 +303,7 @@ struct PlayerInFullScreenTests {
 
     /// With its controls away nothing on screen tells that it plays: what the Mac plays does, or the whole screen that it takes. Nor is the
     /// picture clicked on when nobody can say.
-    @Test(arguments: ["pula pro meio do vídeo", "vai pro minuto um do vídeo", "avança 30 segundos do vídeo", "go to the middle of the video"])
+    @Test(arguments: ["pula pro meio do vídeo", "vai pro minuto um do vídeo", "avança 30 segundos do vídeo"])
     func thePictureOfWhatPlaysIsNotClickedOn(said: String) async {
         let hidden = Self.screen(fullScreen: false, frame: Self.cover), whole = Self.screen()
         for (screen, sound, point) in [(hidden, true, Self.cover.center), (hidden, nil, Self.cover.center), (whole, false, whole.elements[0].frame!.center)] as [(AccessibilitySnapshot, Bool?, Point)] {

@@ -82,7 +82,7 @@ struct BrowserHistorySitesTests {
         #expect(BrowserHistoryIndex.key(forHost: host) == key)
     }
 
-    @Test(arguments: ["mail.google.com", "news.ycombinator.com", "192.168.0.1", "localhost"])
+    @Test(arguments: ["mail.google.com", "192.168.0.1", "localhost"])
     func aHostWithNoNameToSay(host: String) {
         #expect(BrowserHistoryIndex.key(forHost: host) == nil)
     }

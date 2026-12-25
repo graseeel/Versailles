@@ -21,7 +21,7 @@ struct VoicePageState {
     var told: VoiceTrouble?
     /// The test of whether the app hears its name, as last read from the wake controller.
     var wakeTest = WindowsWakeTestSnapshot()
-    /// Refreshes the test only while it is on screen and running.
+    /// Follows the test and the listening for the name, only while the window is open.
     var wakeTestTask: Task<Void, Never>?
 }
 
@@ -69,7 +69,10 @@ extension WindowsSettings {
         case "wake.test":
             await outside.setWakeTesting(!hearing.wakeTest.isTesting)
             hearing.wakeTest = await outside.wakeTest()
-            restartWakeTestTask()
+            followWake()
+        case "wake.retry":
+            await outside.retryWake()
+            hearing.wakeTest = await outside.wakeTest()
         case let id where id.hasPrefix("wake.test.accept:"):
             await outside.acceptWakeTestForm(String(id.dropFirst("wake.test.accept:".count)))
             hearing.wakeTest = await outside.wakeTest()
@@ -117,6 +120,8 @@ extension WindowsSettings {
             hearing.wakeTestTask?.cancel()
             hearing.wakeTestTask = nil
             Task { await outside.setWakeTesting(false) }
+        } else {
+            followWake()
         }
     }
 
@@ -131,20 +136,19 @@ extension WindowsSettings {
         }
     }
 
-    /// While the test runs, the page follows the microphone and stops it at the common limit.
-    private func restartWakeTestTask() {
+    /// While the test runs, the page follows the microphone and stops it at the common limit. With the name on, it follows
+    /// what keeps it from being heard: a download on its way, or why it stopped.
+    private func followWake() {
         hearing.wakeTestTask?.cancel()
-        guard hearing.wakeTest.isTesting else {
-            hearing.wakeTestTask = nil
-            return
-        }
         hearing.wakeTestTask = Task { [self] in
-            while hearing.wakeTest.isTesting {
-                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            while hearing.wakeTest.isTesting || WakeSettings.load(from: defaults).isEnabled {
+                let testing = hearing.wakeTest.isTesting
+                do { try await Task.sleep(for: .milliseconds(testing ? 100 : 500)) } catch { return }
+                let before = hearing.wakeTest
                 hearing.wakeTest = await outside.wakeTest()
-                showChanges()
+                // Drawn again only for something new: the person may be typing in the page.
+                if testing || hearing.wakeTest != before { showChanges() }
             }
-            hearing.wakeTestTask = nil
         }
     }
 
@@ -174,7 +178,7 @@ extension WindowsSettings {
         hearing.phase = await voice.phase
         hearing.damaged = await voice.damaged
         hearing.wakeTest = await outside.wakeTest()
-        if hearing.wakeTest.isTesting { restartWakeTestTask() }
+        followWake()
     }
 
     private func lookAtVoice() async {
@@ -275,6 +279,7 @@ extension WindowsSettings {
             .row(WakeSettingsText.toggle(preferredLanguages: languages),
                  WakeSettingsText.explanation(preferredLanguages: languages, on: .windows)),
             .toggle("wake.enabled", wake.isEnabled),
+        ] + (wake.isEnabled ? wakeTroubleLines : []) + [
             .row(WakeSettingsText.phrasesTitle(preferredLanguages: languages),
                  WakeSettingsText.phrasesHint(preferredLanguages: languages)),
             .text("wake.phrases", value: wake.phrases.joined(separator: ", "), width: 260, hint: ""),
@@ -381,6 +386,21 @@ extension WindowsSettings {
                 .button("voice.remove:\(model.id)", text("Remover modelo", "Remove Model")), .button("voice.keep", text("Cancelar", "Cancel")),
             ]
         }
+    }
+
+    /// The model on its way, why it did not come, or whatever else keeps the listening from running: one of them, as on the Mac.
+    private var wakeTroubleLines: [SettingsLine] {
+        let wake = hearing.wakeTest
+        if let progress = wake.downloadProgress {
+            return [.row(""), .status(.plain, WakeSettingsText.downloading(progress, preferredLanguages: languages, on: .windows)),
+                    .progress(Int(progress * 100))]
+        }
+        if let problem = wake.downloadProblem {
+            return [.row(""), .status(.bad, WakeSettingsText.downloadProblem(problem, preferredLanguages: languages, on: .windows)),
+                    .button("wake.retry", WakeSettingsText.tryAgain(preferredLanguages: languages))]
+        }
+        guard let reason = wake.unavailability else { return [] }
+        return [.row(""), .status(.bad, WakeSettingsText.unavailable(reason, preferredLanguages: languages, on: .windows))]
     }
 
     private func wakeTestLines(_ settings: WakeSettings) -> [SettingsLine] {

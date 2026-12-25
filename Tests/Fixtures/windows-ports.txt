@@ -44,7 +44,6 @@ WakeListener.settle(): V22c
 
 [8c the rest of the voice, for whoever comes first]
 FailureReportVoice.appleModel: Windows has no Apple speech model; the report omits it.
-WakeStatusModel.tryAgain(): V34
 
 [9 what is seen]
 

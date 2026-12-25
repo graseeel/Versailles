@@ -63,6 +63,8 @@ public actor WindowsSettings {
         /// The voice test of the name, and what its button and accepted form do.
         var wakeTest: @Sendable () async -> WindowsWakeTestSnapshot = { .init() }
         var setWakeTesting: @Sendable (Bool) async -> Void = { _ in }
+        /// Tries again what kept the listening for the name from running.
+        var retryWake: @Sendable () async -> Void = {}
         var acceptWakeTestForm: @Sendable (String) async -> Void = { _ in }
         /// False when another program has it: the one before stays.
         var setShortcut: @Sendable (WindowsShortcut, _ name: String) -> Bool = { _, _ in true }
@@ -216,6 +218,7 @@ public actor WindowsSettings {
             refreshWake: { Task { @MainActor in assembly.refreshWake() } },
             wakeTest: { await MainActor.run { assembly.wakeTestSnapshot() } },
             setWakeTesting: { testing in await MainActor.run { assembly.setWakeTesting(testing) } },
+            retryWake: { await MainActor.run { assembly.retryWake() } },
             acceptWakeTestForm: { form in await MainActor.run { assembly.acceptWakeTestForm(form) } },
             setShortcut: {
                 guard host.setShortcut($0, name: $1) else { return false }

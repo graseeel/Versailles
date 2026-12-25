@@ -43,17 +43,49 @@ struct ShellWindow: Decodable, Sendable, Equatable {
 
     /// The window as its program counts it, told by the size the program gives: Chrome's has the shadow, most have not.
     /// Nil when it is the size of neither.
-    func place(sized root: Rect?) -> Rect? {
-        [frame, surface].compactMap { $0 }.first {
-            guard let root else { return false }
-            return abs($0.size.width - root.size.width) < 2 && abs($0.size.height - root.size.height) < 2
+    func place(sized root: Rect?) -> Rect? { match(root)?.place }
+
+    /// `scale`: the pixels an old program counts in each point, on a screen that shows everything larger.
+    private func match(_ root: Rect?) -> (place: Rect, scale: Double)? {
+        guard let root else { return nil }
+        let places = [frame, surface].compactMap { $0 }.filter { $0.size.width > 0 && $0.size.height > 0 }
+        if let place = places.first(where: { abs($0.size.width - root.size.width) < 2 && abs($0.size.height - root.size.height) < 2 }) { return (place, 1) }
+        guard x11 else { return nil }
+        for place in places {
+            let scale = root.size.width / place.size.width
+            if scale > 1, abs(root.size.height / place.size.height - scale) < 0.02 * scale { return (place, scale) }
         }
+        return nil
+    }
+
+    /// From what a program says to the screen. Some count from the shadow around the window, and say so in the place of the
+    /// window itself or in its size.
+    func layout(root: Rect?) -> WindowLayout {
+        let (place, scale) = match(root) ?? (frame, 1)
+        return WindowLayout(offset: Point(x: place.minX - (root?.minX ?? 0) / scale, y: place.minY - (root?.minY ?? 0) / scale), scale: scale)
     }
 
     var appRef: AppRef { applicationReference(pid: pid, desktopFile: app, wmClass: wmClass, title: title) }
 }
 
+/// Where the window of a program is, for the places it tells.
+struct WindowLayout: Equatable, Sendable {
+    var offset: Point
+    var scale = 1.0
+
+    func onScreen(_ rect: Rect) -> Rect {
+        let rect = rect.divided(by: scale)
+        return Rect(x: rect.minX + offset.x, y: rect.minY + offset.y, width: rect.size.width, height: rect.size.height)
+    }
+
+    func inWindow(_ point: Point) -> Point { Point(x: (point.x - offset.x) * scale, y: (point.y - offset.y) * scale) }
+}
+
 extension Rect {
+    func divided(by scale: Double) -> Rect {
+        scale == 1 ? self : Rect(x: minX / scale, y: minY / scale, width: size.width / scale, height: size.height / scale)
+    }
+
     init(numbers: [Double]) throws {
         guard numbers.count == 4 else { throw VersaillesError.system(operation: "shell.frame", code: 0) }
         self.init(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
@@ -61,6 +93,9 @@ extension Rect {
 }
 
 struct ShellState: Decodable, Sendable {
+    /// Some screen shows everything larger, and then not every program counts the same way.
+    var isEnlarged: Bool { screens.contains { $0.scale != 1 } }
+
     struct Screen: Decodable, Sendable {
         var frame: [Double]
         var primary: Bool

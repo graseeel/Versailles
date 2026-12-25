@@ -105,15 +105,34 @@ struct LinuxSystemTests {
             {"id":7,"pid":40,"title":"Notes","kind":0,"frame":[100,40,780,840],"surface":[88,30,804,865],"focused":true,"x11":false,"shown":true}
             """.utf8))
         func offset(_ x: Double, _ y: Double, _ width: Double, _ height: Double) -> Point {
-            LinuxAccessibilityReader.offset(of: window, root: Rect(x: x, y: y, width: width, height: height))
+            window.layout(root: Rect(x: x, y: y, width: width, height: height)).offset
         }
         #expect(offset(0, 0, 804, 865) == Point(x: 88, y: 30), "from the shadow")
         #expect(offset(0, 0, 780, 840) == Point(x: 100, y: 40), "from the window")
         #expect(offset(12, 10, 780, 840) == Point(x: 88, y: 30), "from the shadow, said in the place")
         #expect(offset(0, 0, 500, 500) == Point(x: 100, y: 40), "neither")
-        #expect(LinuxAccessibilityReader.offset(of: window, root: nil) == Point(x: 100, y: 40))
+        #expect(window.layout(root: nil).offset == Point(x: 100, y: 40))
         window.surface = nil
         #expect(offset(0, 0, 804, 865) == Point(x: 100, y: 40), "an older extension")
+    }
+
+    @Test("On a screen at 200% an old program and the page of Chrome count twice, so a password is covered where it is")
+    func enlarged() throws {
+        var window = try JSONDecoder().decode(ShellWindow.self, from: Data("""
+            {"id":7,"pid":40,"title":"Old","kind":0,"frame":[490,277,300,279],"surface":[477,264,326,305],"focused":true,"x11":true,"shown":true}
+            """.utf8))
+        let old = window.layout(root: Rect(x: 0, y: -38, width: 600, height: 558))
+        #expect(old.onScreen(Rect(x: 14, y: 430, width: 572, height: 34)) == Rect(x: 497, y: 511, width: 286, height: 17))
+        #expect(old.inWindow(Point(x: 497, y: 511)) == Point(x: 14, y: 430))
+        window.x11 = false
+        #expect(window.layout(root: Rect(x: 0, y: 0, width: 600, height: 558)).scale == 1, "only the old ones count in pixels")
+
+        let holder = Rect(x: 0, y: 87, width: 1280, height: 681)
+        #expect(AccessibilityBus.scale(ofPage: Rect(x: 0, y: 174, width: 2560, height: 1362), in: holder) == 2)
+        #expect(AccessibilityBus.scale(ofPage: Rect(x: 0, y: 109, width: 1600, height: 851), in: holder) == 1.25)
+        #expect(AccessibilityBus.scale(ofPage: holder, in: holder) == 1, "Firefox")
+        #expect(AccessibilityBus.scale(ofPage: Rect(x: 0, y: 87, width: 1280, height: 5000), in: holder) == 1, "a long page, not a large one")
+        #expect(AccessibilityBus.scale(ofPage: nil, in: holder) == 1)
     }
 
     @Test("Without the extension the page says how to turn it on, and nothing is said when it is on")

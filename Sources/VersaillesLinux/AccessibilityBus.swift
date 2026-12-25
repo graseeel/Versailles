@@ -199,10 +199,12 @@ final class AccessibilityBus: Sendable {
 
     /// Reads a window level by level.
     /// - Parameter maxInPage: how many elements of web pages, apart from the limit of the others.
-    func tree(from root: Accessible, maxElements: Int, maxInPage: Int? = nil, maxDepth: Int, includeOffscreen: Bool) async -> Tree {
+    /// - Parameter isEnlarged: some screen shows everything larger; see `scale(ofPage:in:)`.
+    func tree(from root: Accessible, maxElements: Int, maxInPage: Int? = nil, maxDepth: Int, includeOffscreen: Bool, isEnlarged: Bool) async -> Tree {
         guard let first = await outline(root, parent: nil, depth: 0) else { return Tree() }
         var tree = Tree()
-        var nodes = [first], inPage = [first.role == AccessibleKind.webDocument], level = [0]
+        // The scale of the page each is in, nil outside of pages.
+        var nodes = [first], pages: [Double?] = [first.role == AccessibleKind.webDocument ? 1 : nil], level = [0]
         var left = maxElements - 1, leftInPage = maxInPage ?? maxElements
         let area = first.extents
         while !level.isEmpty, nodes[level[0]].depth < maxDepth {
@@ -214,8 +216,11 @@ final class AccessibilityBus: Sendable {
                 guard left > 0 || leftInPage > 0, !Task.isCancelled else { tree.truncated = true; break }
                 let part = Array(asked[start..<min(asked.count, start + Self.atOnce)])
                 let read = await together(part) { await self.outline($0.1, parent: $0.0, depth: depth) }
-                for case let node? in read {
-                    let page = inPage[node.parent!] || node.role == AccessibleKind.webDocument
+                for case var node? in read {
+                    let scale = pages[node.parent!] ?? (node.role != AccessibleKind.webDocument ? nil
+                        : isEnlarged ? Self.scale(ofPage: node.extents, in: nodes[node.parent!].extents) : 1)
+                    let page = scale != nil
+                    if let scale { node.extents = node.extents?.divided(by: scale) }
                     if !includeOffscreen, isOffscreen(node, in: area) {
                         tree.leftOutOffscreen = tree.leftOutOffscreen || (page && node.states.contains(.visible))
                         continue
@@ -224,7 +229,7 @@ final class AccessibilityBus: Sendable {
                     if page { leftInPage -= 1 } else { left -= 1 }
                     next.append(nodes.count)
                     nodes.append(node)
-                    inPage.append(page)
+                    pages.append(scale)
                 }
             }
             level = next
@@ -354,8 +359,38 @@ final class AccessibilityBus: Sendable {
         return false
     }
 
+    /// On a screen that shows everything larger, Chrome counts its page in pixels, and the rest of its window in points, as
+    /// the other programs do. The page fills what holds it, so its size beside that one says by how much.
+    static func scale(ofPage page: Rect?, in holder: Rect?) -> Double {
+        guard let page, let holder, holder.size.width > 0, holder.size.height > 0 else { return 1 }
+        let scale = page.size.width / holder.size.width
+        // GNOME goes from 100 to 400%.
+        return scale > 1.05 && scale < 4.2 && abs(page.size.height / holder.size.height - scale) < 0.05 * scale ? scale : 1
+    }
+
+    /// The outermost page an object is in, with its scale.
+    func page(around object: Accessible) async -> (object: Accessible, scale: Double)? {
+        var page: (Accessible, holder: Accessible)?, current = object
+        for _ in 0..<80 {
+            let here = current
+            async let role = role(of: here)
+            guard let parent = await parent(of: here) else { break }
+            if await role == AccessibleKind.webDocument { page = (here, parent) }
+            current = parent
+        }
+        guard let page else { return nil }
+        async let extents = extents(of: page.0)
+        return (page.0, Self.scale(ofPage: await extents, in: await self.extents(of: page.holder)))
+    }
+
     /// What is at a point of a window, the innermost.
-    func object(at point: Point, in window: Accessible) async -> Accessible? {
+    func object(at point: Point, in window: Accessible, isEnlarged: Bool) async -> Accessible? {
+        let found = await object(at: point, in: window)
+        guard isEnlarged, let found, let page = await page(around: found), page.scale != 1 else { return found }
+        return await object(at: Point(x: point.x * page.scale, y: point.y * page.scale), in: page.object) ?? page.object
+    }
+
+    private func object(at point: Point, in window: Accessible) async -> Accessible? {
         guard point.x.isFinite, point.y.isFinite, abs(point.x) < 1e6, abs(point.y) < 1e6 else { return nil }
         var found: Accessible?, current = window
         for _ in 0..<80 {
@@ -389,14 +424,18 @@ final class AccessibilityBus: Sendable {
     ]
 
     /// The password fields that show in a window.
-    func secrets(in window: Accessible) async -> [Rect] {
+    func secrets(in window: Accessible, isEnlarged: Bool) async -> [Rect] {
         // Firefox, Chrome and GTK 3 look for them by themselves, all at once.
         if let answer = try? await ask(window, Interface.collection, "GetMatches", Self.passwordFields, timeout: .seconds(2)) {
             let objects = (answer[0]?.list ?? []).compactMap(Accessible.init)
-            let rects = await together(objects) { ($0, await self.states($0)) }
-            return rects.filter { $0.1.0?.contains(.showing) == true }.compactMap(\.1.1)
+            return await together(objects) { object -> Rect? in
+                async let extents = self.extents(of: object)
+                guard await self.states(of: object)?.contains(.showing) == true else { return nil }
+                let scale = isEnlarged ? await self.page(around: object)?.scale ?? 1 : 1
+                return await extents?.divided(by: scale)
+            }.compactMap { $0 }
         }
-        let tree = await tree(from: window, maxElements: 1500, maxDepth: 60, includeOffscreen: false)
+        let tree = await tree(from: window, maxElements: 1500, maxDepth: 60, includeOffscreen: false, isEnlarged: isEnlarged)
         return tree.nodes.indices.filter { tree.nodes[$0].isSecret }.compactMap { Self.cover($0, in: tree.nodes) }
     }
 
@@ -416,12 +455,6 @@ final class AccessibilityBus: Sendable {
             cover.size.height += min(max(0, (outside.maxY - bottom - (top - outside.minY)) / 2), 48)
         }
         return cover
-    }
-
-    private func states(_ object: Accessible) async -> (AccessibleStates?, Rect?) {
-        async let states = states(of: object)
-        async let extents = extents(of: object)
-        return (await states, await extents)
     }
 
     // MARK: Acting

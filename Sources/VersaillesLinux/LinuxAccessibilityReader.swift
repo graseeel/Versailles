@@ -107,13 +107,13 @@ public final class LinuxAccessibilityReader: AccessibilityReader, @unchecked Sen
         }
         lock.withLock { homes[root.object] = window.id }
         let tree = await bus.tree(from: root.object, maxElements: max(1, query.maxElements), maxInPage: query.maxShownInPage,
-                                  maxDepth: query.maxDepth, includeOffscreen: query.includeOffscreen)
+                                  maxDepth: query.maxDepth, includeOffscreen: query.includeOffscreen, isEnlarged: state.isEnlarged)
         // An answer to say so, not an empty screen, which would look like one to the gate.
         guard !tree.nodes.isEmpty else { throw VersaillesError.system(operation: "accessibility.snapshot", code: 0) }
-        let offset = Self.offset(of: window, root: tree.nodes[0].extents)
+        let layout = window.layout(root: tree.nodes[0].extents)
         var elements = tree.nodes.map { node in
             node.element(kind: .of(role: node.role, states: node.states, isRoot: node.parent == nil, parentRole: node.parent.map { tree.nodes[$0].role }),
-                         frame: node.extents.map { Self.moved($0, by: offset) }, parent: node.parent.map { tree.nodes[$0].object.id }, app: app)
+                         frame: node.extents.map(layout.onScreen), parent: node.parent.map { tree.nodes[$0].object.id }, app: app)
         }
         let focus = tree.nodes.last { $0.states.contains(.focused) }?.object
         lock.withLock { lastFocus = focus ?? lastFocus }
@@ -127,25 +127,14 @@ public final class LinuxAccessibilityReader: AccessibilityReader, @unchecked Sen
         return snapshot
     }
 
-    /// From a place in the window to the same place on the screen. Some programs count from the shadow around the window,
-    /// and say so in the place of the window itself or in its size.
-    static func offset(of window: ShellWindow, root: Rect?) -> Point {
-        let place = window.place(sized: root) ?? window.frame
-        return Point(x: place.minX - (root?.minX ?? 0), y: place.minY - (root?.minY ?? 0))
-    }
-
-    private static func moved(_ rect: Rect, by offset: Point) -> Rect {
-        Rect(x: rect.minX + offset.x, y: rect.minY + offset.y, width: rect.size.width, height: rect.size.height)
-    }
-
     // MARK: One element
 
-    private struct Home { var object: Accessible, window: ShellWindow, offset: Point }
+    private struct Home { var object: Accessible, window: ShellWindow, layout: WindowLayout }
 
     private func window(of object: Accessible, in state: ShellState) async -> Home? {
         guard let root = await bus.root(of: object) else { return nil }
         let extents = await bus.extents(of: root)
-        func home(_ window: ShellWindow) -> Home { Home(object: root, window: window, offset: Self.offset(of: window, root: extents)) }
+        func home(_ window: ShellWindow) -> Home { Home(object: root, window: window, layout: window.layout(root: extents)) }
         if let known = lock.withLock({ homes[root] }), let window = state.windows.first(where: { $0.id == known }) { return home(window) }
         for window in state.windows where window.shown && window.isMain {
             if await bus.window(for: window)?.object == root {
@@ -161,11 +150,12 @@ public final class LinuxAccessibilityReader: AccessibilityReader, @unchecked Sen
         async let node = bus.node(object, wholeText: wholeText)
         async let home = window(of: object, in: state)
         guard let node = await node, let home = await home else { return nil }
+        let page = state.isEnlarged ? await bus.page(around: object)?.scale ?? 1 : 1
         let above = await bus.parent(of: object)
         let parentRole = node.role == 33 ? await above.asyncFlatMap { await self.bus.role(of: $0) } : nil
         var element = node.element(
             kind: .of(role: node.role, states: node.states, isRoot: object == home.object, parentRole: parentRole),
-            frame: node.extents.map { Self.moved($0, by: home.offset) }, parent: parent ?? above?.id, app: home.window.appRef)
+            frame: node.extents.map { home.layout.onScreen($0.divided(by: page)) }, parent: parent ?? above?.id, app: home.window.appRef)
         if let id { element.id = id }
         return element
     }
@@ -173,8 +163,7 @@ public final class LinuxAccessibilityReader: AccessibilityReader, @unchecked Sen
     public func element(at point: Point) async throws -> ScreenElement? {
         let state = try await shell.state()
         guard let window = state.window(at: point), !isOwn(window), let root = await bus.window(for: window) else { return nil }
-        let offset = Self.offset(of: window, root: root.extents)
-        guard let object = await bus.object(at: Point(x: point.x - offset.x, y: point.y - offset.y), in: root.object) else { return nil }
+        guard let object = await bus.object(at: window.layout(root: root.extents).inWindow(point), in: root.object, isEnlarged: state.isEnlarged) else { return nil }
         lock.withLock { homes[root.object] = window.id }
         return await element(object, in: state)
     }
@@ -201,8 +190,8 @@ public final class LinuxAccessibilityReader: AccessibilityReader, @unchecked Sen
         guard live.role.isControl || live.role == .row, let frame = live.frame, frame.size.width > 0, frame.size.height > 0,
               let state = try? await shell.state(), let home = await window(of: object, in: state) else { return live }
         func isOwn(_ dx: Double, _ dy: Double) async -> Bool {
-            let point = Point(x: frame.center.x + dx - home.offset.x, y: frame.center.y + dy - home.offset.y)
-            guard let hit = await bus.object(at: point, in: home.object) else { return false }
+            let point = home.layout.inWindow(Point(x: frame.center.x + dx, y: frame.center.y + dy))
+            guard let hit = await bus.object(at: point, in: home.object, isEnlarged: state.isEnlarged) else { return false }
             return await bus.isInside(hit, of: object)
         }
         if await isOwn(0, 0) { return live }
@@ -334,7 +323,8 @@ public final class LinuxAccessibilityReader: AccessibilityReader, @unchecked Sen
     /// The address and the title of the page a browser shows, for the safety gate. Never part of a snapshot.
     func page(of app: AppRef) async -> (url: URL, title: String)? {
         guard let state = try? await shell.state(), let window = state.window(of: app.pid), let root = await bus.window(for: window) else { return nil }
-        let tree = await bus.tree(from: root.object, maxElements: 600, maxInPage: 1, maxDepth: 40, includeOffscreen: false)
+        let tree = await bus.tree(from: root.object, maxElements: 600, maxInPage: 1, maxDepth: 40, includeOffscreen: false,
+                                  isEnlarged: state.isEnlarged)
         guard let page = tree.nodes.first(where: { $0.role == AccessibleKind.webDocument }),
               let url = await bus.address(of: page.object).flatMap(URL.init(string:)), url.scheme != nil else { return nil }
         return (url, page.name)
@@ -358,8 +348,7 @@ public final class LinuxAccessibilityReader: AccessibilityReader, @unchecked Sen
             for window in toAsk {
                 group.addTask { [bus] in
                     guard let root = await bus.window(for: window) else { return [] }
-                    let offset = Self.offset(of: window, root: root.extents)
-                    return await bus.secrets(in: root.object).map { Self.moved($0, by: offset) }
+                    return await bus.secrets(in: root.object, isEnlarged: state.isEnlarged).map(window.layout(root: root.extents).onScreen)
                 }
             }
             return await group.reduce(into: hidden) { $0 += $1 }

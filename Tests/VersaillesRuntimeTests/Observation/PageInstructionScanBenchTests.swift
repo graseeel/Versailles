@@ -84,50 +84,54 @@ struct PageInstructionScanBenchTests {
         max(usual, yardstick * times)
     }
 
-    @Test func wholePageReadingOf2000Elements() async throws {
-        let runs = 30
-        let clock = ContinuousClock()
-        var reading: [Double] = []
-        var detectorOnly: [Double] = []
+    /// A page of 2,000 elements read whole by a new observer: whether the order to the agent was found, and how long it took.
+    private static func reading(of snapshot: AccessibilitySnapshot) async -> (isSuspicious: Bool, took: Double) {
+        let observer = ScreenObserver(
+            accessibilityReader: FakeAccessibilityReader(snapshots: [snapshot], frontmost: browser),
+            screenSource: FakeScreenSource(),
+            configuration: ScreenObserverConfiguration(ownProcessID: -1)
+        )
+        let clock = ContinuousClock(), started = clock.now
+        let assessment = await observer.pageInstructionAssessment(for: snapshot)
+        let took = milliseconds(started.duration(to: clock.now))
+        await observer.stop()
+        return ((assessment?.probability ?? 0) >= SafetyPolicy.default.injectionTaintThreshold, took)
+    }
+
+    /// What it finds, and what the machine works for it: thread CPU time, which others on the machine do not add to.
+    @Test func wholePageReadingOf2000Elements() async {
+        var work: [Double] = []
         var yardsticks: [Double] = []
-        for run in 0..<runs {
+        for run in 0..<30 {
             // A new title each run: a new document, so the observer really reads it (no kept reading).
             let snapshot = Self.page(title: "Receitas \(run)", elements: 2_000, injection: run.isMultiple(of: 2))
-            let reader = FakeAccessibilityReader(snapshots: [snapshot], frontmost: Self.browser)
-            let observer = ScreenObserver(
-                accessibilityReader: reader,
-                screenSource: FakeScreenSource(),
-                configuration: ScreenObserverConfiguration(ownProcessID: -1)
-            )
-            let started = clock.now
-            let assessment = await observer.pageInstructionAssessment(for: snapshot)
-            reading.append(Self.milliseconds(started.duration(to: clock.now)))
-            let suspicious = (assessment?.probability ?? 0) >= SafetyPolicy.default.injectionTaintThreshold
-            #expect(suspicious == run.isMultiple(of: 2))
-            await observer.stop()
-
-            let detectorStarted = Self.threadCPUTime()
-            _ = ScreenInstructionDetector.assess(snapshot: snapshot)
-            detectorOnly.append(Self.milliseconds(Self.threadCPUTime() - detectorStarted))
+            #expect(await Self.reading(of: snapshot).isSuspicious == run.isMultiple(of: 2))
+            let started = Self.threadCPUTime()
+            _ = PageInstructionReading.assess(snapshot, ownProcessID: -1, ownBundleIdentifiers: [])
+            work.append(Self.milliseconds(Self.threadCPUTime() - started))
             yardsticks.append(Self.yardstick(snapshot))
         }
-        let whole = Self.summary(reading)
-        let detector = Self.summary(detectorOnly)
-        print(String(format: "BENCH page-scan elements=2000 runs=%d reading median=%.2fms p95=%.2fms max=%.2fms "
-                     + "detector median=%.2fms p95=%.2fms max=%.2fms",
-                     runs, whole.median, whole.p95, whole.max, detector.median, detector.p95, detector.max))
-        // Generous ceilings, for a loaded test machine: the point is the order of magnitude, recorded above. On a machine
-        // that is slow now, they follow the yardstick.
+        let result = Self.summary(work)
         let yard = Self.summary(yardsticks).median
         let limit = Self.ceiling(120, yardstick: yard, times: 12)
-        print(String(format: "BENCH page-scan yardstick median=%.2fms limit=%.2fms", yard, limit))
-        // The whole reading crosses actors, so it can only be timed on the wall clock, where load only ever adds
-        // time: the fastest run of each kind of page is what the code itself costs.
-        let clean = stride(from: 1, to: runs, by: 2).map { reading[$0] }.min() ?? .infinity
-        let injected = stride(from: 0, to: runs, by: 2).map { reading[$0] }.min() ?? .infinity
-        #expect(clean < limit, "fastest clean page \(clean) ms")
-        #expect(injected < limit, "fastest injected page \(injected) ms")
-        #expect(detector.median < limit, "median \(detector.median) ms")
+        print(String(format: "BENCH page-scan elements=2000 runs=30 work median=%.2fms p95=%.2fms max=%.2fms yardstick=%.2fms limit=%.2fms",
+                     result.median, result.p95, result.max, yard, limit))
+        #expect(result.median < limit, "median \(result.median) ms")
+    }
+
+    /// How long the person waits for it. It crosses actors, so only the wall clock can tell, and that one says something of the
+    /// code on a free machine alone: `VERSAILLES_MEASURE=1 swift test --filter PageInstructionScanBenchTests`.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VERSAILLES_MEASURE"] == "1"), arguments: [false, true])
+    func howLongTheWholeReadingTakes(injection: Bool) async {
+        var samples: [Double] = []
+        for run in 0..<15 {
+            samples.append(await Self.reading(of: Self.page(title: "Receitas \(run)", elements: 2_000, injection: injection)).took)
+        }
+        let result = Self.summary(samples), fastest = samples.min() ?? .infinity
+        print(String(format: "BENCH page-scan elements=2000 runs=15 injection=%d reading fastest=%.2fms median=%.2fms p95=%.2fms max=%.2fms",
+                     injection ? 1 : 0, fastest, result.median, result.p95, result.max))
+        // Load only ever adds time: the fastest run is what the code itself costs.
+        #expect(fastest < 120, "fastest \(fastest) ms")
     }
 
     /// The other reading the rule adds: every observation (at most 500 elements) is scanned on the coordinator.

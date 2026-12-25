@@ -27,8 +27,8 @@ struct QuestionOnThePillTests {
     private struct Bench {
         let time = ManualTimeSource(), executor = FakeStepExecutor(), overlay = LoopFakeOverlay(confirmationBehavior: .hang), journal = ActionJournal()
         let recognizer = ScriptedOnDeviceRecognizer(), audio = FakeAudioInput.openMicrophone()
-        /// Reads the question for longer than any test takes.
-        let voice = FakeVoiceIO(speakDelay: .seconds(30))
+        /// Reads the question for longer than any test's time: on the test's own clock, so it ends only when said.
+        let voice: FakeVoiceIO
         let listener: StopOnlyListener, coordinator: SessionCoordinator, observer: FakeObserver, read: ObservationUpdate, events: EventCollector
 
         init(_ screen: StepScreen, _ actions: Action...) async {
@@ -37,6 +37,7 @@ struct QuestionOnThePillTests {
                 focusedApp: screen.app, elementOwners: Dictionary(uniqueKeysWithValues: snapshot.elements.map { ($0.id, screen.app) }),
                 containsScreenReadText: true))
             self.read = read
+            voice = FakeVoiceIO(speakDelay: .seconds(30), waitClock: time.source)
             events = await EventCollector(bus: bus)
             observer = FakeObserver(snapshot: snapshot, reobserveHandler: { _, _ in read })
             listener = StopOnlyListener(audioInput: audio, recognizer: recognizer, names: { WakePhraseDetector(phrases: ["Versailles"]) }, clock: time.source)

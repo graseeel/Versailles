@@ -12,7 +12,10 @@ private final class WakeTestState: @unchecked Sendable {
     var snapshot = WindowsWakeTestSnapshot(canTest: true)
     var testing = false
     var accepted: String?
+    var retried = 0
 
+    func retry() { lock.withLock { retried += 1 } }
+    var retries: Int { lock.withLock { retried } }
     func read() -> WindowsWakeTestSnapshot { lock.withLock { snapshot } }
     func setTesting(_ value: Bool) {
         lock.withLock {
@@ -35,6 +38,7 @@ private final class WakeTestState: @unchecked Sendable {
             outside.wakeTest = { state.read() }
             outside.setWakeTesting = { state.setTesting($0) }
             outside.acceptWakeTestForm = { state.accept($0) }
+            outside.retryWake = { state.retry() }
             return outside
         }(), settings: bench.suite, languages: ["pt-BR"])
     }
@@ -91,5 +95,32 @@ private final class WakeTestState: @unchecked Sendable {
         #expect(await page.lines.contains(.button("wake.test.accept:Versurras", "Contar como Versurras")))
         await page.take("wake.test.accept:Versurras\t")
         #expect(state.acceptedForm == "Versurras")
+    }
+
+    /// As on the Mac, the page says what keeps the name from being heard, also when it changes by itself, and a model that did
+    /// not come can be asked for again.
+    @Test(.timeLimit(.minutes(1))) func whatKeepsTheNameFromBeingHeardIsSaidAndTriedAgain() async throws {
+        let bench = try Bench(saved: [.quebraGalho()])
+        defer { bench.end() }
+        let state = WakeTestState(), page = makePage(bench, state)
+        await page.show(welcome: false)
+        await page.take("wake.enabled\t1")
+        state.setSnapshot(WindowsWakeTestSnapshot(downloadProblem: .offline))
+        let problem = WakeSettingsText.downloadProblem(.offline, preferredLanguages: ["pt-BR"], on: .windows)
+        while await !page.lines.contains(.status(.bad, problem)), !Task.isCancelled { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(await page.lines.contains(.button("wake.retry", "Tentar de novo")))
+        await page.take("wake.retry\t")
+        #expect(state.retries == 1)
+
+        state.setSnapshot(WindowsWakeTestSnapshot(downloadProgress: 0.5))
+        while await !page.lines.contains(.progress(50)), !Task.isCancelled { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(await !page.lines.contains(.button("wake.retry", "Tentar de novo")))
+
+        state.setSnapshot(WindowsWakeTestSnapshot(unavailability: .microphonePermission))
+        let why = WakeSettingsText.unavailable(.microphonePermission, preferredLanguages: ["pt-BR"], on: .windows)
+        while await !page.lines.contains(.status(.bad, why)), !Task.isCancelled { try await Task.sleep(for: .milliseconds(20)) }
+        await page.take("wake.enabled\t0")
+        #expect(await !page.lines.contains(.status(.bad, why)))
+        await page.take("window.closed\t")
     }
 }

@@ -5,12 +5,14 @@ import VersaillesPlatform
 import VersaillesProviders
 import VersaillesRuntime
 
-/// What the Voice page shows while testing whether the app hears its name.
+/// What the Voice page shows of the listening for the name: its test, and what keeps it from running.
 struct WindowsWakeTestSnapshot: Equatable, Sendable {
     var isTesting = false
     var canTest = false
     var test = WakeVoiceTest()
     var unavailability: WakeUnavailability?
+    var downloadProgress: Double?
+    var downloadProblem: WakeDownloadProblem?
 
     /// The Mac asks its spelling dictionary whether a word is ordinary. Windows has no
     /// equivalent shared dictionary, so only the app's own spoken vocabulary counts here.
@@ -125,9 +127,15 @@ extension WindowsSessionAssembly {
             isTesting: wake.status.isTesting,
             canTest: settings.isActive && wake.status.unavailability == nil && wake.status.downloadProgress == nil,
             test: wake.voiceTest,
-            unavailability: wake.status.unavailability
+            unavailability: wake.status.unavailability,
+            downloadProgress: wake.status.downloadProgress,
+            downloadProblem: wake.status.downloadProblem
         )
     }
+
+    /// "Tentar de novo" on the Voice page.
+    @MainActor
+    func retryWake() { wakeOnMain.status.tryAgain() }
 
     @MainActor
     func acceptWakeTestForm(_ form: String) {

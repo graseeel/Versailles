@@ -1725,7 +1725,7 @@ bool clipHighlightToFrontWindow(const RECT& target, REAL s, RECT& outClipped) {
     if (region.right - region.left <= 20 || region.bottom - region.top <= 20) return false;
     RECT overlap{};
     if (!IntersectRect(&overlap, &target, &region)) return false;
-    const double targetArea = static_cast<double>(max<LONG>(0, target.right - target.left)) * max<LONG>(0, target.bottom - target.top);
+    const double targetArea = static_cast<double>(std::max<LONG>(0, target.right - target.left)) * std::max<LONG>(0, target.bottom - target.top);
     const double overlapArea = static_cast<double>(overlap.right - overlap.left) * (overlap.bottom - overlap.top);
     if (targetArea <= 0 || overlapArea < targetArea * 0.1) return false;
     const LONG inset = static_cast<LONG>(std::floor(10 * s + 0.5));

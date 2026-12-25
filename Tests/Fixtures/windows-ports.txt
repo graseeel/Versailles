@@ -86,7 +86,6 @@ SessionCoordinatorConfiguration.reopenListeningOnAsk: V18b
 [8b the name]
 Addressing: V26
 HeardVoice: V22d
-Transcript.measured: V22d
 NameInTheSound: V24
 NotListeningNotice: V32
 RecentConversation.mayGoOn(): V29
@@ -98,8 +97,47 @@ SessionCoordinator.stop(quietly:): V29
 stopListeningAfterTheRequest: V28
 TargetHere: V30
 VoicePipeline.expectVoice(): V22d
+SecondReader.measure: V22d
+WakeActivation.isByTheSound: V22d
+WakeActivation.isMention: V22d
+WakeActivation.isNotUnderstood: V22d
+WakeActivation.mayHoldTheName: V22d
+WakeActivation.sound: V22d
+WakeActivation.soundWhileSaid: V22d
+WakeActivation.voiceLevel: V22d
+WakeActivation.voiceSince: V22d
+WakeActivation.wordTimes: V22d
+WakeController.Environment.actsAtOnce: V22c
+WakeController.Environment.closesMicrophoneFirst: V22c
+WakeController.apply(): V22c
+WakeController.callBegan: V22c
+WakeController.callGivenUp(): V22c
+WakeController.endWindow(): V29
+WakeController.isItsTargetHere: V30
+WakeController.mayGoOn: V29
+WakeController.measure: V22d
+WakeController.measureBySound: V22d
+WakeController.nobodyCalls(): V22c
+WakeController.personLeft: V22c
+WakeController.refresh(): V22c
+WakeController.requestIsTyped(): V22c
+WakeController.requestMicrophoneNotNeeded(): V22c
+WakeController.rested: V22c
+WakeController.secondReader: V22d
+WakeController.takenBack: V31
+WakeController.transcripts: V22c
+WakeController.wordsInDoubtTaken(): V31
+WakeListener.endFollowUp(): V29
+WakeListener.settle(): V22c
 
 [8c the rest of the voice, for whoever comes first]
+FailureReportVoice.appleModel: V61
+FailureReportVoice.channels: V61
+FailureReportVoice.microphone: V61
+FailureReportVoice.sampleRate: V61
+WakeController.report(): V61
+WakeStatusModel.isTesting: V34
+WakeStatusModel.tryAgain(): V34
 UnwrittenName: V27
 WakeVoiceTest: V34
 

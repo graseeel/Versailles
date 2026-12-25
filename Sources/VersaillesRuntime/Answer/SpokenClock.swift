@@ -8,11 +8,19 @@ struct SpokenClock: Sendable {
     var timeZone: @Sendable () -> TimeZone = { TimeZone.current }
     var preferredLanguages: @Sendable () -> [String] = { Locale.preferredLanguages }
     /// "14:00" or "2:00 PM", as this Mac is set.
-    var uses24Hour: @Sendable () -> Bool = {
-        // "j" is the hour as the person has it; a day period in the pattern means a 12-hour clock.
-        !(DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: .current) ?? "H").contains("a")
-    }
+    var uses24Hour: @Sendable () -> Bool = { uses24Hour(languages: Locale.preferredLanguages) }
     var places: PlaceNames = .shared
+
+    static func uses24Hour(languages: [String]) -> Bool {
+        #if os(Windows) || os(Linux)
+        // Foundation takes everybody there for "en_001", with a 12-hour clock. The language the person uses says more.
+        let locale = Locale(identifier: languages.first ?? "en-US")
+        #else
+        let locale = Locale.current
+        #endif
+        // "j" is the hour as the person has it; a day period in the pattern means a 12-hour clock.
+        return !(DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: locale) ?? "H").contains("a")
+    }
 
     /// What to say to `request`; nil when it is not for this Mac to answer. `locale`: the language it was heard in.
     func answer(_ request: String, locale: String, wakeWords: Set<String> = []) async -> String? {

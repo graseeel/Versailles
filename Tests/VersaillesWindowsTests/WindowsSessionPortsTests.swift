@@ -4,6 +4,7 @@ import VersaillesCore
 import VersaillesProviders
 import VersaillesRuntime
 import VersaillesTestSupport
+import WinSDK
 @testable import VersaillesWindows
 
 /// `WindowsPortsTests` reads what the code connects, which may be in a function that nobody calls any more: here is what a session has.
@@ -54,6 +55,28 @@ struct WindowsSessionPortsTests {
         if let front = foregroundWindow()?.appRef.bundleID {
             #expect(resolver.frontBundleID() == front, "the app in front")
         }
+    }
+
+    /// The applications that are open, one per program, the app in front among them: for a new item that the one in front does not make.
+    @Test func theOpenApplicationsOfASession() async throws {
+        let bench = try await SessionBench([.jev(), .anthropic()]), session = await bench.assembly.makeSession()
+        let dependencies = try #require(find(SessionCoordinator.Dependencies.self, in: session))
+        let listing = try #require(dependencies.openApplications)
+        let apps = await listing.openApplications()
+        #expect(!apps.isEmpty, "there is a window open on this computer")
+        #expect(Set(apps.map(\.pid)).count == apps.map(\.pid).count, "one entry per program")
+        if let front = foregroundWindow() {
+            #expect(apps.contains { $0.pid == front.pid }, "the app in front is open")
+        }
+    }
+
+    /// That the clipboard changed: the count of a copy, read from Windows at the moment it is asked.
+    @Test func theClipboardChangesOfASession() async throws {
+        let bench = try await SessionBench([.jev(), .anthropic()]), session = await bench.assembly.makeSession()
+        let dependencies = try #require(find(SessionCoordinator.Dependencies.self, in: session))
+        let changes = try #require(dependencies.clipboardChanges)
+        let before = GetClipboardSequenceNumber(), value = changes(), after = GetClipboardSequenceNumber()
+        #expect(value == Int(before) || value == Int(after), "the count Windows has now")
     }
 
     /// Rewrite and go on, and revise a text there already: the router of a session has both, with the text model of the session.

@@ -2,6 +2,7 @@ import Foundation
 import VersaillesCore
 import VersaillesPlatform
 import VersaillesRuntime
+import WinSDK
 
 // The ports of the screen, of the applications and of the gate.
 extension WindowsSessionAssembly {
@@ -15,9 +16,10 @@ extension WindowsSessionAssembly {
         // PORT: `SessionGateEnrichment(readAddress:readAgain:)`, over the reader's `address(of:)`, `selection(in:)` and `textFields(around:)`.
         dependencies.gateContextEnrichmentProvider = SessionGateEnrichment()
         dependencies.frontWaiter = WindowsFrontApplicationWaiter()
-        // PORT: `openApplications`, the ones that are open, the one used last first, for a new item that the one in front does not make.
+        dependencies.openApplications = WindowsOpenApplications()
         // PORT: `newItemMenuProbe`, whether Ctrl+N makes a note, a document or a window in an application.
-        // PORT: `clipboardChanges` (GetClipboardSequenceNumber), to know that a copy worked before it is pasted.
+        // To know that a copy worked before it is pasted.
+        dependencies.clipboardChanges = { Int(GetClipboardSequenceNumber()) }
     }
 
     func connectScreen(to engine: inout TurnRouterEngine, over applications: any FastPathApplicationResolving) {
@@ -82,10 +84,11 @@ extension WindowsSessionAssembly {
     }
 
     /// The bar opened. A browser has its page to read only some time after it is asked: asked now, it is there by the time the
-    /// person ends the phrase.
+    /// person ends the phrase. So are the sites they went to since the last time.
     public func personCalled() {
         DispatchQueue.global(qos: .utility).async { _ = hiddenRects() }
         readApplications()
+        BrowserHistorySites.shared.refreshIfStale()
     }
 
     // MARK: - Applications

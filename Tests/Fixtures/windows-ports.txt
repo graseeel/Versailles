@@ -9,15 +9,11 @@
 
 [0 base]
 ActionExecutor.menuCommand: T53
-BrowserHistorySites.refreshIfStale(): new
-OpenApplicationsListing: T58
 SafetyStepGate.diagnostics: T60
 SafetyStepGate.readAround: T60
 ScreenObserverConfiguration.ownBundleIdentifiers: T64
 ScreenObserverConfiguration.ownProcessID: T64
-SessionCoordinator.Dependencies.clipboardChanges: T59
 SessionCoordinator.Dependencies.newItemMenuProbe: T54
-SessionCoordinator.Dependencies.openApplications: T58
 SessionGateEnrichment.readAddress: T61
 SessionGateEnrichment.readAgain: T61
 TabSearch: T55

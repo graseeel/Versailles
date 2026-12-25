@@ -19,6 +19,8 @@ struct WindowsSessionWakeTests {
         defer { assembly.stopWake() }
         var hooks = WindowsSessionAssembly.TestHooks()
         hooks.router = router
+        // A busy computer takes longer to read the real screen than these tests wait.
+        hooks.observer = NotepadInFront()
         hooks.recognizer = WindowsParakeetProvider(hear: { _ in "Versailles, abre a Calculadora" }, reserve: nil)
         assembly.use(hooks)
         assembly.applyWakeNow(WakeSettings(isEnabled: true, phrases: ["Versailles"], preferredLanguages: ["pt-BR"]))
@@ -29,6 +31,8 @@ struct WindowsSessionWakeTests {
         let heard = try #require(router.heard)
         #expect(heard.text == "abre a Calculadora")
         #expect(heard.origin == .wakePhrase)
+        // The end of the request is told to the listening a moment after it.
+        await waitWhile { await !assembly.wakeIsAtRest() }
         #expect(await assembly.wakeIsAtRest())
         await assembly.stop()
     }
@@ -45,6 +49,8 @@ struct WindowsSessionWakeTests {
         defer { assembly.stopWake() }
         var hooks = WindowsSessionAssembly.TestHooks()
         hooks.router = router
+        // A busy computer takes longer to read the real screen than these tests wait.
+        hooks.observer = NotepadInFront()
         hooks.recognizer = WindowsParakeetProvider(hear: { _ in "Versailles, abre a Calculadora" }, reserve: nil)
         assembly.use(hooks)
         assembly.applyWakeNow(WakeSettings(isEnabled: true, phrases: ["Versailles"], preferredLanguages: ["pt-BR"]))
@@ -97,6 +103,8 @@ struct WindowsSessionWakeTests {
             microphone: AgentTestAudioInput(recording: AgentTestWAV(samples: [])),
             presence: { SessionPresence(observe: { _ in {} }, read: { .init(locked: false, onScreen: true) }) })
         #expect(assembly.wakeListeningProblem() == nil)
+        // The end of the request is told to the listening a moment after it.
+        await waitWhile { await !assembly.wakeIsAtRest() }
         #expect(await assembly.wakeIsAtRest())
         #expect(!assembly.hasWakeController)
         assembly.stopWake()

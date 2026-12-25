@@ -29,6 +29,20 @@ struct WindowsFilterProofTests {
         await filtered.stop()
     }
 
+    /// Windows gives what it still had as it closes: with a busy computer, the end of what was said holding the shortcut.
+    @Test func whatTheMicrophoneGivesAsItClosesGoesOutToo() async throws {
+        let microphone = OpenMicrophone(), filtered = WindowsFilteredMicrophone(microphone, filter: MusicFilter(environment: .silent))
+        let said = (1...51).map { AudioChunk(format: MicrophoneLane.format, data: Data(count: 320), hostTimeNanos: UInt64($0) * 10_000_000) }
+        var out = try await filtered.start(.init(format: MicrophoneLane.format, voiceProcessing: false)).makeAsyncIterator()
+        microphone.hear(said[0])
+        #expect(try await out.next() == said[0])
+        microphone.left.value = Array(said[1...])
+        await filtered.stop()
+        var rest: [AudioChunk] = []
+        while let chunk = try await out.next() { rest.append(chunk) }
+        #expect(rest == Array(said[1...]), "\(rest.count)")
+    }
+
     /// Whoever speaks over a reply is told by how loud the microphone is: as on the Mac, with the music already out of it.
     @Test func howLoudItIsIsMeasuredAfterTheFilter() async throws {
         let mac = FakeMusicMac(), microphone = OpenMicrophone(), filter = MusicFilter(environment: mac.environment())
@@ -51,7 +65,7 @@ struct WindowsFilterProofTests {
         await mac.startCapture(filter, at: mac.time.value - 0.02)
         #expect(filter.isFiltering)
         for _ in 0..<4 { plays() }
-        microphone.end()
+        await filtered.stop()
         var cleaned: [Float] = []
         while let chunk = try await out.next() { cleaned.append(ChunkRMSLevel.level(of: chunk)) }
         // The last piece has the end, less than a block, which goes as it came.
@@ -101,17 +115,24 @@ private final class FakeMicrophone: AudioInput, @unchecked Sendable {
     }
 }
 
-/// A microphone that hears what the test says, and tells how loud that was.
+/// A microphone that hears what the test says, and tells how loud that was. `left`: what it gives only as it closes.
 private final class OpenMicrophone: AudioInput {
-    private let heard = AsyncThrowingStream<AudioChunk, Error>.makeStream(), levels = AsyncStream<Float>.makeStream()
+    private let heard = Locked<AsyncThrowingStream<AudioChunk, Error>.Continuation?>(nil), levels = AsyncStream<Float>.makeStream()
+    let left = Locked<[AudioChunk]>([])
     var level: AsyncStream<Float> { levels.stream }
-    func start(_ configuration: AudioInputConfiguration) async throws -> AsyncThrowingStream<AudioChunk, Error> { heard.stream }
-    func stop() async {}
+    func start(_ configuration: AudioInputConfiguration) async throws -> AsyncThrowingStream<AudioChunk, Error> {
+        let (stream, continuation) = AsyncThrowingStream<AudioChunk, Error>.makeStream()
+        heard.value = continuation
+        return stream
+    }
+    func stop() async {
+        left.value.forEach(hear)
+        heard.value?.finish()
+    }
     func hear(_ chunk: AudioChunk) {
         levels.continuation.yield(ChunkRMSLevel.level(of: chunk))
-        heard.continuation.yield(chunk)
+        heard.value?.yield(chunk)
     }
-    func end() { heard.continuation.finish() }
 }
 
 extension MusicFilter.Environment {

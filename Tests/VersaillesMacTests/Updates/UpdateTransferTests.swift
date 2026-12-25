@@ -18,6 +18,15 @@ import VersaillesRuntime
 
 /// Answers in place of the network. Each test has its own path, so they run side by side.
 private final class FakeNetwork: URLProtocol {
+    /// The Foundation of Windows ends the process when a `URLProtocol` says that it was redirected. Its own network does redirect.
+    static let canRedirect: Bool = {
+        #if os(Windows)
+        false
+        #else
+        true
+        #endif
+    }()
+
     enum Answer: Sendable { case data(Data, status: Int = 200, length: Int? = nil), redirect(String) }
 
     private static let answers = OSAllocatedUnfairLock<[String: Answer]>(initialState: [:])
@@ -93,7 +102,7 @@ struct UpdateTransferTests {
     }
     #endif
 
-    @Test func bringsTheImageThroughGitHubsStorageAndSaysNothingOfThePerson() async throws {
+    @Test(.enabled(if: FakeNetwork.canRedirect)) func bringsTheImageThroughGitHubsStorageAndSaysNothingOfThePerson() async throws {
         FakeNetwork.set(address, .redirect(storage))
         FakeNetwork.set(storage, .data(content))
         #expect(try await download(image()) == content)
@@ -123,7 +132,7 @@ struct UpdateTransferTests {
         await #expect(throws: UpdateTransferError.refusedByServer) { try await download(image()) }
     }
 
-    @Test func neverLeavesTheSource() async throws {
+    @Test(.enabled(if: FakeNetwork.canRedirect)) func neverLeavesTheSource() async throws {
         let outside = "https://example.com/\(id)"
         FakeNetwork.set(outside, .data(content))
         await #expect(throws: UpdateTransferError.foreignAddress) { try await download(image(at: outside)) }

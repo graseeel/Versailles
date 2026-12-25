@@ -80,6 +80,26 @@ import WinSDK
         #expect(UpdateReleaseSignature.derToRaw(Data([0x30, 0x00])) == nil)
     }
 
+    /// The steps of the first download, where none of the folders was made yet. Asking for one of them that is not there stopped
+    /// it before it began, and no update ever came by itself.
+    @Test func theFirstDownloadFindsNoFolderAndStillComes() throws {
+        let folder = WindowsUpdateFolder(root: FileManager.default.temporaryDirectory.appending(path: "first-" + UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: folder.root) }
+        let current = try #require(AppVersionNumber("0.0.2")), next = try #require(AppVersionNumber("0.0.3"))
+        let install = WindowsUpdateInstall(folder: folder, current: current, publicKey: [], app: folder.root,
+                                           verify: { _, _, _ in true })
+        #expect(try install.readyVersion() == nil)
+        try folder.clean()
+        let name = UpdateFeed.fileName(of: next, on: .windows)
+        let file = try folder.temporary().appending(path: name), bytes = Data("instalador".utf8)
+        try bytes.write(to: file)
+        let digest = try #require(WindowsVoiceModels.sha256(file))
+        try install.prepare(file, version: next, size: bytes.count, digest: digest, list: Data("\(digest)  \(name)\n".utf8), signature: Data("x".utf8))
+        #expect(try install.readyVersion() == next)
+        try folder.discardReady()
+        #expect(try install.readyVersion() == nil, "and again after it is thrown away")
+    }
+
     @Test func aWrongNameOrAnOlderVersionIsRefused() throws {
         let folder = WindowsUpdateFolder(root: FileManager.default.temporaryDirectory.appending(path: "upd-" + UUID().uuidString))
         defer { try? FileManager.default.removeItem(at: folder.root) }

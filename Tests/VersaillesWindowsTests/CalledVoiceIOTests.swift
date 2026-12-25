@@ -174,6 +174,7 @@ struct OpenConversationTests {
         await open.handle(.stateChanged(.idle))
         try await Task.sleep(for: .milliseconds(200))
         #expect(log.all.isEmpty && !source.open)
+        #expect(!voice.isConversing)
     }
 
     @Test("a typed request opens no microphone")

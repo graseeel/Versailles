@@ -75,6 +75,7 @@ actor OpenConversation {
 
     private func goOn(after wait: Duration) async {
         guard voice.isConversing, let window = window() else {
+            voice.endConversation()
             if voice.isOpen { await voice.stopListening() }
             return
         }

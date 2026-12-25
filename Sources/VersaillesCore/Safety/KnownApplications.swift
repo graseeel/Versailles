@@ -104,6 +104,14 @@ public enum KnownApplications {
         return path.dropFirst().hasPrefix(#":\windows\"#) || path.hasPrefix(#"%systemroot%\"#) || path.hasPrefix(#"%windir%\"#)
     }
 
+    /// Whether `identifier` is of one of the system's own applications: Apple's there, a program of the Windows
+    /// folder here. By where the program lives, never by its name: a copy of `calc.exe` in Downloads is not one.
+    /// (On Windows the gate also asks who signed it before trusting this; see `ApplicationDeclaration`.)
+    public static func isSystemApp(_ identifier: String?) -> Bool {
+        guard let id = identifier?.lowercased() else { return false }
+        return id.hasPrefix("com.apple.") || comesWithWindows(id)
+    }
+
     /// Executable base names (Windows) of the tools that change machine-wide settings, who may use it, or its disks.
     public static let systemToolExecutableNames: Set<String> = [
         "systemsettings", "regedit", "mmc", "control", "msconfig", "netplwiz", "useraccountcontrolsettings", "systempropertiesadvanced",

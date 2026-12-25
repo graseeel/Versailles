@@ -135,7 +135,7 @@ enum ScreenlessRequest {
     /// known by its identity, never Apple's own (a permission sheet shows only in the tree). The focus is not known, so
     /// every key left here is a browser's own command, which goes to the application and not to a field.
     static func isEnoughUnanswered(_ front: AccessibilitySnapshot, for need: ScreenNeed) -> Bool {
-        guard need.goesOnUnanswered, let bundle = front.app.bundleID?.lowercased(), !bundle.hasPrefix("com.apple."),
+        guard need.goesOnUnanswered, let bundle = front.app.bundleID?.lowercased(), !KnownApplications.isSystemApp(bundle),
               KnownApplications.isBrowser(bundle) else { return false }
         // The wheel goes to a place: the window has to be in front of all others.
         return need != .navigation(.scroll) || front.elements.contains { $0.rawRole == "AXWindow" && $0.frame != nil }
@@ -175,7 +175,7 @@ enum ScreenlessRequest {
     /// Whether the glance is enough for `navigation`: never in Apple's own applications (a permission sheet shows only in
     /// the tree), a password manager or an installer, nor with an unknown focus.
     static func allows(_ navigation: PersonNavigation, on glance: AccessibilitySnapshot) -> Bool {
-        guard let bundle = glance.app.bundleID?.lowercased(), !bundle.hasPrefix("com.apple."), !bundle.contains("install"),
+        guard let bundle = glance.app.bundleID?.lowercased(), !KnownApplications.isSystemApp(bundle), !bundle.contains("install"),
               !SurfaceClassifier.isPasswordManagerSurface(app: glance.app),
               let focused = glance.elements.first(where: \.isFocused) else { return false }
         switch navigation {
@@ -200,7 +200,7 @@ enum ScreenlessRequest {
     /// Whether the glance shows a browser with its focus known. Apple's own is left out: a permission sheet over it holds
     /// every key, and only the tree shows the sheet.
     static func showsABrowser(_ glance: AccessibilitySnapshot) -> Bool {
-        guard let bundle = glance.app.bundleID?.lowercased(), !bundle.hasPrefix("com.apple.") else { return false }
+        guard let bundle = glance.app.bundleID?.lowercased(), !KnownApplications.isSystemApp(bundle) else { return false }
         return KnownApplications.isBrowser(bundle) && glance.elements.contains(where: \.isFocused)
     }
 

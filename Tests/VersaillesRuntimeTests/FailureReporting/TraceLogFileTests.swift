@@ -98,6 +98,32 @@ struct TraceLogFileTests {
         #expect(FileManager.default.fileExists(atPath: keep.path))
     }
 
+    @Test func aLineQueuedBeforeTurningOffDoesNotRecreateTheFileAfterDelete() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let enabled = LockedBox(true)
+        let active = directory.appendingPathComponent(TraceLogFile.activeFilename)
+        let file = TraceLogFile(directoryURL: directory, isEnabled: { enabled.get() })
+
+        // The line enters the queue; it is still waiting there when the option turns off and the file is erased.
+        file.append("anota antes de desligar")
+        enabled.set(false)
+        try? FileManager.default.removeItem(at: active)
+        #expect(!FileManager.default.fileExists(atPath: active.path))
+        file.flush()
+
+        #expect(!FileManager.default.fileExists(atPath: active.path))
+    }
+
+    @Test func nothingIsCreatedWhileDisabled() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = TraceLogFile(directoryURL: directory, isEnabled: { false })
+        file.append("nao escreve")
+        file.flush()
+        #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent(TraceLogFile.activeFilename).path))
+    }
+
     @Test func appendRunsRedactionAndCallbackOffCallerThread() throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -118,4 +144,12 @@ struct TraceLogFileTests {
         #expect(lines[0].hasPrefix("t=7.500 "))
         #expect(!lines[0].contains("secret-value"))
     }
+}
+
+private final class LockedBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Value
+    init(_ value: Value) { self.value = value }
+    func get() -> Value { lock.withLock { value } }
+    func set(_ newValue: Value) { lock.withLock { value = newValue } }
 }

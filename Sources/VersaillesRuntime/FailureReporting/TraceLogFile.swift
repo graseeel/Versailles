@@ -16,9 +16,11 @@ public final class TraceLogFile: @unchecked Sendable {
     private let queue = DispatchQueue(label: "dev.versailles.trace-log", qos: .utility)
     private let uptime: @Sendable () -> TimeInterval
     private let homeDirectories: [String]
+    private let isEnabled: @Sendable () -> Bool
 
     public init(
         directoryURL: URL,
+        isEnabled: @escaping @Sendable () -> Bool = { true },
         maximumFileBytes: Int = defaultMaximumFileBytes,
         uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         homeDirectories: [String] = FailureReportRedaction.currentHomeDirectories()
@@ -27,6 +29,7 @@ public final class TraceLogFile: @unchecked Sendable {
         self.maximumFileBytes = max(128, maximumFileBytes)
         self.uptime = uptime
         self.homeDirectories = homeDirectories
+        self.isEnabled = isEnabled
     }
 
     /// Formats and redacts one line for both stderr and `trace.log`.
@@ -40,6 +43,7 @@ public final class TraceLogFile: @unchecked Sendable {
     public func append(_ line: String, alsoWrite: (@Sendable (String) -> Void)? = nil) {
         let stamp = uptime()
         queue.async { [self] in
+            guard isEnabled() else { return }
             let formatted = format(line, at: stamp)
             alsoWrite?(formatted)
             write(Data("\(formatted)\n".utf8))

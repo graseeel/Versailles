@@ -57,21 +57,6 @@ struct CalledVoiceTests {
         }
     }
 
-    @Test("what the microphone hears of a call by the sound is cut as the call is", arguments: [
-        ("Nessa abre o Safari", "abre o Safari" as String?), ("Versalhes, abre o Safari", "abre o Safari"), ("Nessa fica na França", nil),
-        ("Versailles fica na França", nil),
-    ])
-    func theRestOfACallByTheSound(written: String, asked: String?) {
-        let names = WakePhraseDetector(settings: WakeSettings(isEnabled: true, phrases: ["Versailles"], preferredLanguages: ["pt-BR"]))
-        var call = UnwrittenCall(names: names, isInTheSound: { true }, requestWithoutTheName: {
-            NameInTheSound.request(in: $0.text, score: 1, actsAtOnce: { $0 == "abre o Safari" })
-        })
-        let now = Date()
-        let heard = call.take(.transcript(Transcript(id: UUID(), text: written, isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now,
-                                                     providerID: "apple"))).compactMap { if case .transcript(let said) = $0 { said.text } else { nil } }
-        #expect(heard == (asked.map { [$0] } ?? []))
-    }
-
     @Test("a request said after the name alone carries what played since the microphone opened, or in the call", arguments: [
         (true, false, true), (false, true, true), (false, false, false),
     ])

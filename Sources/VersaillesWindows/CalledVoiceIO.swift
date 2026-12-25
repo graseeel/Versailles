@@ -30,6 +30,8 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     private let isForeign: @Sendable (_ words: String) -> Bool
     /// What the microphone says of an answer heard over sound: whether somebody in the room said it.
     private let measure: @Sendable (Transcript) async -> MeasuredVoice?
+    /// Asked of judged calls heard over sound when `measure` could prove neither way.
+    private let isItsTargetHere: @Sendable (String, MeasuredVoice?) async -> Bool
     /// Before the session gets words. False: the person types instead.
     private let wordsCount: @Sendable () -> Bool
     /// A test run writes down all that the microphone brings, also what goes no further than here.
@@ -41,7 +43,7 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     private var opening = Next.answer
     private var origin = RequestOrigin.shortcut
     private var isJudged = false
-    private var unfinishedCall: WindowsUnwrittenCall?
+    private var unfinishedCall: UnwrittenCall?
     private var held = false
     private var next = Next.anybody
     private var open = false
@@ -75,6 +77,7 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
          isRequest: @escaping @Sendable (_ words: String, _ soundPlaying: Bool) async -> Bool = { _, _ in true },
          isForeign: @escaping @Sendable (_ words: String) -> Bool = { _ in false },
          measure: @escaping @Sendable (Transcript) async -> MeasuredVoice? = { _ in nil },
+         isItsTargetHere: @escaping @Sendable (String, MeasuredVoice?) async -> Bool = { _, _ in false },
          wordsCount: @escaping @Sendable () -> Bool = { true }, heard: (@Sendable (VoiceEvent) async -> Void)? = nil,
          soundHint: (@Sendable (_ words: String) -> String?)? = nil,
          showSoundHint: (@Sendable (_ hint: String) -> Void)? = nil) {
@@ -83,6 +86,7 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
         self.isRequest = isRequest
         self.isForeign = isForeign
         self.measure = measure
+        self.isItsTargetHere = isItsTargetHere
         self.wordsCount = wordsCount
         self.heard = heard
         self.soundHint = soundHint
@@ -94,7 +98,7 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     /// video can say the name, so the words prove nobody's hand, and they stay on this computer.
     @discardableResult
     func press(held: Bool = false, conversation: Bool = false, origin: RequestOrigin = .shortcut,
-               isJudged: Bool = false, unfinishedCall: WindowsUnwrittenCall? = nil) -> Int {
+               isJudged: Bool = false, unfinishedCall: UnwrittenCall? = nil) -> Int {
         lock.withLock {
             (opening, conversing, self.held, gaveSoundHint) = (.request, conversation && !held, held, false)
             (self.origin, self.isJudged, self.unfinishedCall) = (origin, isJudged, unfinishedCall)
@@ -105,7 +109,7 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     /// The same, with who opens the microphone. The session may refuse, with the screen locked: the next microphone, which nobody pressed
     /// for, is then not for a request.
     func press(held: Bool = false, conversation: Bool = false, origin: RequestOrigin = .shortcut,
-               isJudged: Bool = false, unfinishedCall: WindowsUnwrittenCall? = nil, open: @Sendable () async -> Void) async {
+               isJudged: Bool = false, unfinishedCall: UnwrittenCall? = nil, open: @Sendable () async -> Void) async {
         let press = press(held: held, conversation: conversation, origin: origin, isJudged: isJudged, unfinishedCall: unfinishedCall)
         await open()
         lock.withLock {
@@ -183,7 +187,7 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
         return lock.withLock {
             guard var call = unfinishedCall else { return [event] }
             let forwarded = call.take(event)
-            unfinishedCall = call.isOver ? nil : call
+            unfinishedCall = call
             return forwarded
         }
     }
@@ -248,6 +252,10 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
             }
             if judgedCall {
                 transcript.isJudgedRequest = playing == false || transcript.measured?.isSomebodyNear == true
+                if let measured = transcript.measured, measured.isInDoubt {
+                    let words = lock.withLock { unfinishedCall?.words(of: heard) } ?? heard.text
+                    transcript.isJudgedRequest = await isItsTargetHere(words, measured)
+                }
             }
             return transcript
         }
@@ -343,67 +351,4 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     }
 
     func stopSpeaking() async { await base.stopSpeaking() }
-}
-
-/// Adapts a wake call whose request was not written yet, delegating all matching rules to `WakePhraseDetector`, `Addressing`, and `NameInTheSound`.
-struct WindowsUnwrittenCall: Sendable {
-    private enum Stage { case call, request, late, over }
-    private let names: WakePhraseDetector
-    private let isInTheSound: @Sendable () -> Bool
-    private let requestWithoutTheName: (@Sendable (Transcript) -> String?)?
-    private var stage: Stage?
-
-    var isOver: Bool { stage == .over }
-
-    init(names: WakePhraseDetector, isInTheSound: @escaping @Sendable () -> Bool,
-         requestWithoutTheName: (@Sendable (Transcript) -> String?)? = nil) {
-        self.names = names
-        self.isInTheSound = isInTheSound
-        self.requestWithoutTheName = requestWithoutTheName
-    }
-
-    mutating func take(_ event: VoiceEvent) -> [VoiceEvent] {
-        switch event {
-        case .transcript, .userSpeechStarted, .endpointReached: if stage == nil { stage = isInTheSound() ? .call : .over }
-        default: return [event]
-        }
-        guard stage != .over else { return [event] }
-        switch event {
-        case let .transcript(transcript):
-            guard transcript.isFinal || stage != .late else { return [] }
-            guard let request = request(in: transcript) else { return [] }
-            let before = stage
-            stage = before == .late ? .over : .request
-            return (before == .request ? [] : [.userSpeechStarted]) + [.transcript(request)] + (before == .late ? [.endpointReached] : [])
-        case .userSpeechStarted:
-            guard stage == .late else { return [] }
-            stage = .over
-            return [event]
-        case .endpointReached:
-            defer { stage = stage == .request ? .over : .late }
-            return stage == .request ? [event] : []
-        default:
-            return [event]
-        }
-    }
-
-    private func request(in transcript: Transcript) -> Transcript? {
-        var said = transcript
-        if case .match(_, let request?) = names.evaluate(transcript.text, isFinal: transcript.isFinal) {
-            said.text = withoutTheName(transcript.text) ?? request
-        } else if transcript.isFinal, !names.onlyMentionsTheName(transcript.text), let request = requestWithoutTheName?(transcript) {
-            said.text = request
-        } else {
-            return nil
-        }
-        let left = said.text.split(whereSeparator: \.isWhitespace).count
-        if let times = said.wordTimes, times.count > left + 1 { said.wordTimes = times.suffix(left + 1) }
-        return said
-    }
-
-    private func withoutTheName(_ text: String) -> String? {
-        let stripped = Addressing.stripWake(normalized: TextNormalizer.normalize(text), original: text, config: .default)
-        guard stripped.hasWakeWord, let rest = stripped.originalRemainder, names.evaluate(rest, isFinal: true) == .noMatch else { return nil }
-        return rest
-    }
 }

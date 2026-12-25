@@ -234,6 +234,9 @@ extension WindowsSessionAssembly {
                 guard let times = heard.wordTimes, !times.isEmpty else { return nil }
                 return await VoiceInTheRoom.measure(heard.text, at: times)
             },
+            isItsTargetHere: { [weak self] words, measured in
+                await self?.isItsTargetHere(words, measured: measured) ?? false
+            },
             wordsCount: { [uiHost] in uiHost?.invocationGivesWay() ?? true }, heard: test.heard,
             soundHint: { [weak self] words in
                 guard let self, let fastPath = self.stateLock.withLock({ self.fastPath }) else { return nil }

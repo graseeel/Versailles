@@ -27,6 +27,7 @@ MenuCommandPressing: T49
 NewItemMenuProbing: T50
 OpenTabsReading: T48
 TabSearchSurface: T48
+TargetHere.tabs: T48
 
 [5 sound]
 
@@ -38,10 +39,8 @@ TabSearchSurface: T48
 
 [8b the name]
 HeardVoice: V22d
-TargetHere: V30
 VoicePipeline.expectVoice(): V22d
 WakeController.callGivenUp(): V22c
-WakeController.isItsTargetHere: V30
 WakeController.transcripts: V22c
 WakeListener.settle(): V22c
 

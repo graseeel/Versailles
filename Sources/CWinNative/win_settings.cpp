@@ -69,6 +69,8 @@ struct Item {
 
     HWND window = nullptr;
     RECT at{}; // on the page, before it scrolls
+    ULONGLONG since = 0; // when it came to where it is, with the page already in front of the person
+    std::wstring opener; // the button that brought it to the page
     bool empty = true;
 };
 
@@ -207,12 +209,11 @@ std::vector<Page> pagesOf(const std::vector<Fields>& lines) {
     return pages;
 }
 
+// One control, in a description and in the next.
+bool isSame(const Item& x, const Item& y) { return x.kind == y.kind && x.id == y.id && (x.kind != Kind::Option || x.value == y.value); }
+
 // The same controls in the same order: only what they show can be different.
-bool sameControls(const std::vector<Item>& a, const std::vector<Item>& b) {
-    return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const Item& x, const Item& y) {
-        return x.kind == y.kind && x.id == y.id && (x.kind != Kind::Option || x.value == y.value);
-    });
-}
+bool sameControls(const std::vector<Item>& a, const std::vector<Item>& b) { return std::equal(a.begin(), a.end(), b.begin(), b.end(), isSame); }
 
 // ---------------------------------------------------------------------------
 // The look
@@ -1216,6 +1217,45 @@ void keepFocus(const Item* item) {
     SetFocus(next ? next : g->tabs[g->shown]);
 }
 
+// After the page changed in front of the person: what is where it was, and what came to its place only now (`isLate`), by which button.
+void markArrivals(const std::vector<Item>& before, int scrolled, const std::wstring& opener = L"") {
+    for (Item& item : g->items()) {
+        item.since = GetTickCount64();
+        item.opener = opener;
+        if (!item.window) continue;
+        for (const Item& old : before) {
+            if (!isSame(old, item)) continue;
+            RECT there = old.at;
+            OffsetRect(&there, 0, g->scroll - scrolled);
+            if (EqualRect(&there, &item.at)) item.since = old.since;
+            item.opener = old.opener;
+        }
+    }
+}
+
+// Where the keyboard goes on from when the control it was at is gone, or off. A button may have become another, at the same end of its row. When
+// the whole row left, the button that had brought it, or else what comes before.
+HWND successor(const Item& gone, const std::vector<Item>& before) {
+    const auto usable = [](const Item& old) -> HWND {
+        for (const Item& item : g->items()) if (item.window && item.enabled && isSame(old, item)) return item.window;
+        return nullptr;
+    };
+    if (const HWND same = usable(gone)) return same;
+    HWND next = nullptr;
+    if (isButton(gone) && !gone.help.empty()) {
+        const auto last = std::find_if(before.rbegin(), before.rend(), [&](const Item& old) { return isButton(old) && old.help == gone.help; });
+        const bool wasLast = last != before.rend() && isSame(*last, gone);
+        for (const Item& item : g->items()) if (isButton(item) && item.enabled && item.help == gone.help && (wasLast || !next)) next = item.window;
+        if (next) return next;
+    }
+    for (const Item& item : g->items()) if (!gone.opener.empty() && isButton(item) && item.enabled && item.id == gone.opener) return item.window;
+    for (const Item& old : before) {
+        if (isSame(old, gone)) break;
+        if (const HWND window = usable(old); window && GetWindowLongPtrW(window, GWL_STYLE) & WS_TABSTOP) next = window;
+    }
+    return next ? next : g->tabs[g->shown];
+}
+
 // The new description of the page that is shown, over the controls that already are there.
 void refresh(std::vector<Item>& items, std::vector<Item>& next) {
     const HWND focus = GetFocus(); // Windows takes it from a control that is turned off
@@ -1256,8 +1296,10 @@ void refresh(std::vector<Item>& items, std::vector<Item>& next) {
         if (now.help != item.help) setName(item.window, HelpText_Property_GUID, now.help);
         if (now.detail != item.detail && isField(item)) InvalidateRect(item.window, nullptr, TRUE);
     }
+    const int scrolled = g->scroll;
     items.swap(next);
     place();
+    markArrivals(next, scrolled);
     keepFocus(itemOf(focus));
     announce(next);
 }
@@ -1317,14 +1359,12 @@ void rebuild(std::vector<Page>& pages) {
         }
     }
     scrollTo(scroll);
+    const std::vector<Item>& before = pages[g->shown].items;
+    markArrivals(before, scroll, isButton(focus) ? focus.id : L"");
     if (focus.window) {
-        HWND same = nullptr, beside = nullptr; // a button may have become another, in the same row
-        for (const Item& item : g->items()) {
-            if (item.kind == focus.kind && item.id == focus.id && item.enabled && (item.kind != Kind::Option || item.value == focus.value)) same = item.window;
-            if (!beside && isButton(item) && isButton(focus) && item.enabled && !item.help.empty() && item.help == focus.help) beside = item.window;
-        }
-        SetFocus(same ? same : beside ? beside : g->tabs[g->shown]);
-        if (same && isField(focus)) SendMessageW(same, EM_SETSEL, from, to);
+        const HWND next = successor(focus, before);
+        SetFocus(next);
+        if (const Item* item = itemOf(next); item && isField(*item) && isSame(*item, focus)) SendMessageW(next, EM_SETSEL, from, to);
     }
     SendMessageW(g->page, WM_SETREDRAW, TRUE, 0);
     RedrawWindow(g->page, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
@@ -1446,6 +1486,16 @@ void enter() {
         if (!main || (button.help == item->text && main->help != item->text)) main = &button;
     }
     if (main && main->enabled) tell(main->id);
+}
+
+// The second click of two, or one that was already on its way, is for what was at that place: "Remover" once came where "Cancelar" had been.
+// And Enter, still held down, was for the button before. A screen reader says which control it wants, and is always heard.
+bool isLate(const MSG& message) {
+    const Item* item = itemOf(message.hwnd);
+    if (!item || item->kind == Kind::Paragraph) return false;
+    if (message.message == WM_KEYDOWN) return message.wParam == VK_RETURN && message.lParam & (1 << 30);
+    if (message.message != WM_LBUTTONDOWN && message.message != WM_LBUTTONDBLCLK) return false;
+    return !isField(*item) && item->since && GetTickCount64() - item->since < GetDoubleClickTime();
 }
 
 // Esc: gives up a search, and nothing else. The window would close with what was typed.
@@ -1729,7 +1779,7 @@ void close() {
 }
 
 bool dialogMessage(MSG* message) {
-    return g && IsDialogMessageW(g->main, message);
+    return g && (isLate(*message) || IsDialogMessageW(g->main, message));
 }
 
 bool tookHotkey(UINT modifiers, UINT key) {

@@ -4,9 +4,11 @@
 // thread_local pointer set at the top of the thread proc.
 
 #include "versailles_win_native.h"
+#include "versailles_win_hands.h"
 
 #include <windows.h>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 
@@ -14,6 +16,19 @@ namespace {
 
 constexpr double kMoveMinDistancePx = 3.0;
 constexpr auto kMoveMinInterval = std::chrono::milliseconds(40);
+
+// In the order of the bits of versailles_win_hooks_held_modifiers.
+constexpr int kModifiers[] = {VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN};
+// Written on the hook threads: what the keyboard said last, and how many of them are listening.
+std::atomic<int> g_heldModifiers{0};
+std::atomic<int> g_keyboardHooks{0};
+
+int modifierBit(DWORD vkCode) {
+    for (int index = 0; index < 8; ++index) {
+        if (kModifiers[index] == static_cast<int>(vkCode)) return 1 << index;
+    }
+    return 0;
+}
 
 int64_t unixTimeMs() {
     FILETIME fileTime{};
@@ -60,8 +75,13 @@ LRESULT CALLBACK keyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
     HookWatcher* watcher = t_hookWatcher;
     if (nCode == HC_ACTION && watcher && watcher->callback) {
         const auto* kb = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
-        if (!keyboardIsInjectedOrOurs(kb, watcher->agentTag) &&
-            (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN)) {
+        const bool isTheirs = !keyboardIsInjectedOrOurs(kb, watcher->agentTag);
+        const bool isDown = wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN;
+        if (const int bit = isTheirs ? modifierBit(kb->vkCode) : 0) {
+            if (isDown) g_heldModifiers.fetch_or(bit);
+            else g_heldModifiers.fetch_and(~bit);
+        }
+        if (isTheirs && isDown) {
             POINT point{};
             GetCursorPos(&point);
             const int kind = kb->vkCode == VK_ESCAPE ? 0 : 3;
@@ -120,6 +140,12 @@ DWORD WINAPI hookThreadProc(LPVOID param) {
 
     watcher->keyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, keyboardProc, GetModuleHandleW(nullptr), 0);
     watcher->mouseHook = SetWindowsHookExW(WH_MOUSE_LL, mouseProc, GetModuleHandleW(nullptr), 0);
+    if (watcher->keyboardHook && g_keyboardHooks.fetch_add(1) == 0) {
+        // Held since before anyone listened.
+        int held = 0;
+        for (int key : kModifiers) held |= GetAsyncKeyState(key) < 0 ? modifierBit(static_cast<DWORD>(key)) : 0;
+        g_heldModifiers.store(held);
+    }
     SetEvent(watcher->readyEvent);
 
     MSG message;
@@ -127,7 +153,10 @@ DWORD WINAPI hookThreadProc(LPVOID param) {
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
-    if (watcher->keyboardHook) UnhookWindowsHookEx(watcher->keyboardHook);
+    if (watcher->keyboardHook) {
+        g_keyboardHooks.fetch_sub(1);
+        UnhookWindowsHookEx(watcher->keyboardHook);
+    }
     if (watcher->mouseHook) UnhookWindowsHookEx(watcher->mouseHook);
     watcher->keyboardHook = nullptr;
     watcher->mouseHook = nullptr;
@@ -179,6 +208,10 @@ void versailles_win_hooks_stop(void* handle) {
         delete watcher;
     } catch (...) {
     }
+}
+
+int versailles_win_hooks_held_modifiers(void) {
+    return g_keyboardHooks.load() > 0 ? g_heldModifiers.load() : -1;
 }
 
 } // extern "C"

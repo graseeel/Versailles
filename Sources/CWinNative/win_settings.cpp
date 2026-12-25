@@ -8,6 +8,7 @@
 
 #include "dobra.h"
 #include "win_setup.h"
+#include "win_ui.h"
 #include "include/versailles_win_settings.h"
 #include "utf8.h"
 
@@ -2170,8 +2171,7 @@ void open(const std::string& description, const std::string& section, bool hidde
         // For the first window of a program, Windows does what its shortcut or launcher asked, minimized or hidden, instead of
         // what the call says. That was for the start; whoever asks for Settings wants to see it.
         ShowWindow(g->main, SW_SHOW);
-        ShowWindow(g->main, IsIconic(g->main) ? SW_RESTORE : SW_SHOW);
-        SetForegroundWindow(g->main);
+        ui::activate(g->main);
     }
 }
 

@@ -62,6 +62,8 @@ extension WindowsSessionAssembly {
         var canListen: Bool
         var speechToText: (any SpeechToTextProvider)?
         var parakeet: WindowsParakeet?
+        /// V27: the other local model, only while two different ones are installed.
+        var secondParakeet: WindowsParakeet?
         var silentMode = SilentReplies.isOn()
         /// Goes on listening after a request, while there is a session.
         var following: Task<Void, Never>?
@@ -204,8 +206,12 @@ extension WindowsSessionAssembly {
     /// it leaves the memory.
     private func onThisComputer(_ reserve: (any SpeechToTextProvider)?) -> (any SpeechToTextProvider)? {
         let onlyHere = stateLock.withLock { test.hearsOnThisComputer }
-        guard let engine = localEngine() else { return onlyHere ? nil : reserve }
-        return WindowsParakeetProvider(inference: engine, reserve: onlyHere ? nil : reserve)
+        guard let model = voiceModels.inUse, let engine = localEngine() else { return onlyHere ? nil : reserve }
+        let first = WindowsParakeetProvider(inference: engine, reserve: onlyHere ? nil : reserve)
+        return WindowsSecondHearing.provider(first: first, firstModel: model, installed: voiceModels.models.filter(voiceModels.isInstalled),
+            fastPath: { [weak self] in self?.stateLock.withLock { self?.fastPath } },
+            recentLine: { [weak self] in self?.recentRequest.line() },
+            makeEngine: { [weak self] in self?.localEngine(for: $0) })
     }
 
     /// Local-only recognizer for wake listening, "pare" and open conversation (V22b): never sends audio to the internet.
@@ -215,26 +221,35 @@ extension WindowsSessionAssembly {
 
     /// Applies a change to "Keep voice always ready" to the loaded engine immediately.
     func voiceResidencyChanged() {
-        stateLock.withLock { voiceState.parakeet }?.residencyChanged()
+        let engines = stateLock.withLock { (voiceState.parakeet, voiceState.secondParakeet) }
+        engines.0?.residencyChanged()
+        engines.1?.residencyChanged()
     }
 
     /// The model in use; a test with a recording hears with any that is installed.
     private func localEngine() -> WindowsParakeet? {
         let onlyHere = stateLock.withLock { test.hearsOnThisComputer }
         let model = voiceModels.inUse ?? (onlyHere ? voiceModels.models.first(where: voiceModels.isInstalled) : nil)
-        guard let model, let folder = voiceModels.folder(of: model) else {
+        guard let model else {
             stateLock.withLock { voiceState.parakeet = nil }
             return nil
         }
+        return localEngine(for: model, second: false)
+    }
+
+    /// One engine for each model folder. The second is kept apart so changing the chosen model never loads the wrong pair.
+    private func localEngine(for model: WindowsVoiceModel, second: Bool = true) -> WindowsParakeet? {
+        guard let folder = voiceModels.folder(of: model) else { return nil }
         return stateLock.withLock { () -> WindowsParakeet in
-            let engine = voiceState.parakeet.flatMap { $0.folder == folder && !$0.didFailToLoad ? $0 : nil }
+            let cached = second ? voiceState.secondParakeet : voiceState.parakeet
+            let engine = cached.flatMap { $0.folder == folder && !$0.didFailToLoad ? $0 : nil }
                 ?? WindowsParakeet(folder: folder,
                                    verify: { WindowsVoiceModels.hasValidFiles(of: model, in: folder) },
                                    onLoadFailed: { [weak self] in
                                        guard let self else { return }
                                        Task { await self.voiceModels.markDamaged(folder: folder) }
                                    })
-            voiceState.parakeet = engine
+            if second { voiceState.secondParakeet = engine } else { voiceState.parakeet = engine }
             return engine
         }
     }

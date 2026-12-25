@@ -67,6 +67,83 @@ struct ThinkingChoiceTests {
         #expect(text.utf8.count <= 5_000, "\(text.utf8.count) bytes")
     }
 
+    @Test("The fixed system prompt prefix stays byte-identical when a later round turns thinking off")
+    func systemPromptPrefixSurvivesThinkingCutoff() {
+        let builder = PlannerPromptBuilder()
+        let screen = Fixtures.snapshot()
+        let step = JournalEntry(redactedLine: "press cmd+n", outcome: .success, duration: .zero, undoStrategy: .none(reason: "test"))
+
+        let firstRound = builder.makeRequest(transcript: Fixtures.transcript("envia pra Ana"), snapshot: screen, canTurnThinkingOff: true)
+        let laterRound = builder.makeRequest(
+            transcript: Fixtures.transcript("envia pra Ana"), snapshot: screen, actionHistory: [step], canTurnThinkingOff: true
+        )
+        #expect(firstRound.thinking == nil)
+        #expect(laterRound.thinking == .off)
+
+        let firstSystem = system(firstRound)
+        let laterSystem = system(laterRound)
+
+        // Identical inputs always render identical system bytes.
+        let firstAgain = builder.makeRequest(transcript: Fixtures.transcript("envia pra Ana"), snapshot: screen, canTurnThinkingOff: true)
+        let laterAgain = builder.makeRequest(
+            transcript: Fixtures.transcript("envia pra Ana"), snapshot: screen, actionHistory: [step], canTurnThinkingOff: true
+        )
+        #expect(system(firstAgain) == firstSystem)
+        #expect(system(laterAgain) == laterSystem)
+
+        func commonUTF8PrefixByteCount(_ a: String, _ b: String) -> Int {
+            let lhs = Array(a.utf8), rhs = Array(b.utf8)
+            var count = 0
+            while count < lhs.count, count < rhs.count, lhs[count] == rhs[count] {
+                count += 1
+            }
+            return count
+        }
+
+        func occurrences(_ needle: String, in text: String) -> Int {
+            text.components(separatedBy: needle).count - 1
+        }
+
+        // Automatic prefix caching (e.g. Responses API `instructions` and [OI]-compatible gateways) caches
+        // the byte-identical leading prefix. Before moving output-style rules to OUTPUT STYLE RULES, the two
+        // prompts diverged at byte 258; with invariant sections first they share > 3,000 bytes.
+        let sharedBytes = commonUTF8PrefixByteCount(firstSystem, laterSystem)
+        #expect(sharedBytes >= 3_000, "shared prefix was only \(sharedBytes) bytes (first=\(firstSystem.utf8.count), later=\(laterSystem.utf8.count))")
+
+        let sharedPrefix = String(decoding: Array(firstSystem.utf8.prefix(sharedBytes)), as: UTF8.self)
+        for header in [
+            "OUTPUT CONTRACT:",
+            "CANONICAL ACTION GRAMMAR:",
+            "SNAPSHOT FORMAT:",
+            "PLANNER CONTROL GRAMMAR (outside Action):",
+            "OUTPUT STYLE RULES:",
+        ] {
+            #expect(sharedPrefix.contains(header), "missing \(header) from shared prefix")
+        }
+
+        // Each variant keeps its own rules once, with none dropped or duplicated.
+        #expect(occurrences("- No prose, markdown, bullets, numbering, comments, or code fences.", in: firstSystem) == 1)
+        #expect(occurrences("Always start with one note line", in: firstSystem) == 0)
+        #expect(occurrences("- Words are the answer only to a question", in: firstSystem) == 1)
+        #expect(occurrences("For a question write only these lines:", in: firstSystem) == 1)
+        #expect(occurrences("\n  # fact\n", in: firstSystem) == 0)
+        #expect(firstSystem.range(of: "- No prose, markdown")!.lowerBound < firstSystem.range(of: "Use answer once")!.lowerBound)
+
+        #expect(occurrences("Always start with one note line", in: laterSystem) == 1)
+        #expect(occurrences("- Any other words of yours also go on a line starting with #", in: laterSystem) == 1)
+        #expect(occurrences("- No prose, markdown, bullets, numbering, comments, or code fences.", in: laterSystem) == 0)
+        #expect(occurrences("- Words are the answer only to a question", in: laterSystem) == 1)
+        #expect(occurrences("For a question write only these lines, the note a bare word:", in: laterSystem) == 1)
+        for note in ["\n  # fact\n", "\n  # screen\n", "\n  # talk\n", "\n  # changes\n"] {
+            #expect(occurrences(note, in: laterSystem) == 1)
+        }
+
+        // The variable tail starts right after the shared prefix and is smaller than the shared prefix.
+        #expect(laterSystem.utf8.count - sharedBytes < sharedBytes)
+        #expect(firstSystem.utf8.count <= 5_000)
+        #expect(laterSystem.utf8.count <= 5_000)
+    }
+
     // MARK: The picture
 
     @Test func theFirstRoundFollowsTheRuleAndTheLaterOnesNeverThink() async throws {

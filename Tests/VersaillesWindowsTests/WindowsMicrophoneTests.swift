@@ -318,7 +318,11 @@ struct WindowsMicrophoneTests {
                 overlay: overlay,
                 journal: ActionJournal(),
                 eventBus: eventBus,
-                voiceFailureMessage: { assembly.describeVoiceFailure($0, preferredLanguages: ["en-US"]) }
+                voiceFailureMessage: { error in
+                    guard let trouble = assembly.voiceTrouble(for: error, preferredLanguages: ["en-US"]) else { return nil }
+                    assembly.lastVoiceTrouble.keep(trouble)
+                    return trouble.why
+                }
             )
         )
         await coordinator.start(monitorVoice: true)
@@ -327,6 +331,8 @@ struct WindowsMicrophoneTests {
         let errorDetail = overlay.recordedStates().last(where: { $0.state == .error })?.detail
         #expect(errorDetail?.contains("No microphone found") == true, "got: \(String(describing: errorDetail))")
         #expect(errorDetail != "Listening was interrupted.")
+        #expect(assembly.lastVoiceTrouble.trouble?.why.contains("No microphone found") == true)
+        #expect(assembly.lastVoiceTrouble.trouble?.isTheMicrophone == true)
     }
 
     @Test func permissionsProviderReadsBothGlobalAndNonPackagedConsentAndOpensSettingsURI() async {

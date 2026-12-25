@@ -193,6 +193,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     }
 
     /// Closes listening and interrupts any running action when the session locks, sleeps, or switches user.
+    /// Screen readings still ask `ScreenOutOfReach` whether the screen can be seen.
     public func handlePersonLeft() async {
         recentRequest.conversation.forget()
         await voice.microphone.stop()

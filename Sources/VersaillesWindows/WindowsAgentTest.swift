@@ -189,6 +189,8 @@ extension WindowsSessionAssembly {
         var recognizer: (any SpeechToTextProvider)?
         /// Nothing is said aloud: the answers are in the report.
         var silent = false
+        /// Who reads the replies, so that a test decides for how long.
+        var textToSpeech: (any TextToSpeechProvider)?
         /// All that the microphone brings, also what the open conversation then leaves out.
         var heard: (@Sendable (VoiceEvent) async -> Void)?
         var timing: (@Sendable (LoopTimingEvent) async -> Void)?

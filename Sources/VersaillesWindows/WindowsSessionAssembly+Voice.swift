@@ -202,7 +202,8 @@ extension WindowsSessionAssembly {
         // For the test as for the app: whoever may ask the internet hears only the request.
         let onlyHere: (any OnDeviceSpeechRecognizing)? = test.recognizer == nil ? local?.waiting : (test.recognizer as? WindowsParakeetProvider)?.onlyHere
         let here = WindowsParakeetProvider.knows(Self.speechLocale()) ? onlyHere : nil
-        let textToSpeech = await registry.textToSpeechProvider() ?? WindowsTextToSpeechProvider()
+        let chosenVoice = await registry.textToSpeechProvider()
+        let textToSpeech = test.textToSpeech ?? chosenVoice ?? WindowsTextToSpeechProvider()
         let memory = voiceMemory ?? MicrophoneVoiceMemory()
         let called = CalledVoiceIO(VoicePipeline(dependencies: .init(
             audioInput: listening.requests,
@@ -493,7 +494,11 @@ extension WindowsSessionAssembly {
     /// There is a recognizer for what the person says.
     public var hearsSpeech: Bool { stateLock.withLock { voiceState.canListen } }
 
-    /// The bar opened to speak or type: listens at once, unless a request is under way. False: nothing is listening.
+    /// A reply is being read aloud, or a question.
+    var isSpeaking: Bool { stateLock.withLock { voiceState.called }?.isSpeaking ?? false }
+
+    /// The bar opened to speak or type: listens at once, unless a request is under way. A reply read aloud gives way. False: nothing is
+    /// listening.
     @discardableResult
     public func listenForTheBar(held: Bool = false) async -> Bool {
         // Now, and not when the session is ready: the person speaks with the key.
@@ -502,7 +507,8 @@ extension WindowsSessionAssembly {
         let opening = !held && hearsSpeech ? Task { await listening.openAhead(WindowsHoldToTalk.inputOfARequest) } : nil
         await ensureSession()
         await endListening()
-        guard let state = await currentSession()?.state, [.idle, .interrupted, .error].contains(state), hearsSpeech else {
+        let state = await currentSession()?.state, isReadingAloud = await currentSession()?.isReadingAloud ?? false
+        guard state?.isResting == true || isReadingAloud, hearsSpeech else {
             await opening?.value
             await listening.closeIfUnused()
             await requests.cameBack(goesOn: false)

@@ -9,6 +9,25 @@ import VersaillesTestSupport
 @testable import VersaillesWindows
 import WinSDK
 
+/// Reads a reply until it is told to stop. No sound ever comes, so no speaker opens.
+private struct ReadsWithoutEnd: TextToSpeechProvider {
+    let id = ProviderID(rawValue: "teste-voz"), kind = ProviderKind.textToSpeech, displayName = "teste", capabilities: Set<Capability> = []
+    private let sound = AsyncThrowingStream<AudioChunk, Error>.makeStream()
+    func synthesize(_ text: String, voice: String?, locale: String) -> AsyncThrowingStream<AudioChunk, Error> { sound.stream }
+}
+
+/// What is asked cannot be done, and nothing is asked before it.
+private struct CannotDoIt: TurnRouter, StepExecutor {
+    func route(transcript: Transcript, context: RoutingContext) async throws -> TurnRoute {
+        .local(steps: [ActionStep(id: Foundation.UUID(), action: .wait(milliseconds: 1), origin: .planner)])
+    }
+    func executeStep(_ step: ActionStep, approvedTarget: ScreenElement?) async -> ActionExecutionResult {
+        ActionExecutionResult(step: step, outcome: .failed(reason: "teste"), duration: .zero, effectApplied: false)
+    }
+    func resetInterruptState() async {}
+    func stopMonitoring() {}
+}
+
 /// The app as it opens, with its real windows and no hands: the shortcut, the bar and what is said with the shortcut held.
 @MainActor private final class AnswerBench {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("versailles-win-tests-\(Foundation.UUID().uuidString)", isDirectory: true)
@@ -22,7 +41,8 @@ import WinSDK
     private let suite = "versailles-win-tests-\(Foundation.UUID().uuidString)"
 
     /// `answer`: what the voice on this computer makes of the recording; nil when there is no such voice.
-    init(answer: String? = nil, playing: Bool = false) throws {
+    /// `fails`: what is asked cannot be done, and the reply that says so is read without end.
+    init(answer: String? = nil, playing: Bool = false, fails: Bool = false) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         hints = try #require(UserDefaults(suiteName: suite))
         // Silence, a voice (a tone) and silence.
@@ -36,7 +56,8 @@ import WinSDK
         hooks.recognizer = answer.map { words in WindowsParakeetProvider(hear: { _ in words }, reserve: nil) }
         hooks.stopRecognizer = answer.map { WindowsOnDeviceParakeetProvider(inference: HearsOnly(text: $0)) }
         hooks.playback = SoundPlaying(playing)
-        hooks.silent = true
+        hooks.silent = !fails
+        if fails { (hooks.router, hooks.executor, hooks.textToSpeech) = (CannotDoIt(), CannotDoIt(), ReadsWithoutEnd()) }
         assembly.use(hooks)
         invocation = WindowsInvocation(host, assembly, hints: hints, clock: time, sleep: { [time] in try await time.sleep($0) })
     }
@@ -140,6 +161,23 @@ extension WindowsPillTests {
         bench.host.onShortcut?(.released, pressed + 100_000_000)
         await bench.until { await !session.hasPendingConfirmation }
         #expect(await bench.hands.steps == 0)
+        await bench.end()
+    }
+
+    /// The request before did not work, and the pill reads why. Whoever holds the shortcut then has something to say: the reading gives way.
+    @Test(.timeLimit(.minutes(1))) @MainActor func theShortcutSpeaksOverAReplyReadAloud() async throws {
+        let bench = try AnswerBench(answer: "", fails: true)
+        await bench.assembly.start()
+        let session = try #require(bench.assembly.currentSession())
+        Task { [assembly = bench.assembly] in await assembly.submitText("arruma a janela") }
+        await bench.until { await session.isReadingAloud && bench.invocation.situation().canHold }
+        #expect(await !session.state.isResting, "it still thinks")
+        bench.host.onShortcut?(.pressed, WindowsAudioInput.hostTimeNanos())
+        await bench.until { await session.state == .listening }
+        #expect(await !session.isReadingAloud)
+        #expect(bench.recording.hasStarted)
+        bench.host.onShortcut?(.cancelled, WindowsAudioInput.hostTimeNanos())
+        await bench.until { await session.state == .idle }
         await bench.end()
     }
 

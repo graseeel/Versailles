@@ -48,6 +48,7 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     private var conversing = false
     private var asking = false
     private var gaveSoundHint = false
+    private var speaking = 0
     /// How many conversations ended: words said in one of them are no request in the next.
     private var ended = 0
     private var reason = Reason.answer
@@ -111,6 +112,8 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     var isOpen: Bool { lock.withLock { open } }
     /// What is heard now, or was when the microphone failed, nobody asked to be heard.
     var hearsAnybody: Bool { lock.withLock { next == .anybody } }
+    /// The assistant reads something aloud, a question too.
+    var isSpeaking: Bool { lock.withLock { speaking > 0 } }
     /// Somebody is in the middle of a sentence.
     var isHearing: Bool { lock.withLock { open && talking } }
 
@@ -250,6 +253,8 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     }
 
     func speak(_ text: String, voice: String?, locale: String) async throws {
+        lock.withLock { speaking += 1 }
+        defer { lock.withLock { speaking -= 1 } }
         try await base.speak(text, voice: voice, locale: locale)
     }
 

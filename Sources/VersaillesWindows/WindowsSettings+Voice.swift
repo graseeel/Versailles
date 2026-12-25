@@ -10,6 +10,8 @@ struct VoicePageState {
     var phase = WindowsVoiceModels.Phase.idle
     /// Models that failed to load and should be downloaded again.
     var damaged: Set<String> = []
+    /// The voice the person was asked about removing, until they answer or do something else here.
+    var asked: String?
     /// The voice over the internet as it is saved, and what was refused about it.
     var online: ConfiguredProvider?, refused: (model: String?, why: String)?
     var leftWordsOut = false
@@ -33,18 +35,36 @@ extension WindowsSettings {
         case "replies.silent":
             defaults.set(on, forKey: WindowsSessionAssembly.silentModeDefaultsKey)
             await outside.setSilent(on)
-        case let id where id.hasPrefix("voice."):
-            guard let command = WindowsVoiceModels.Command(String(id.dropFirst("voice.".count))) else { return .quiet }
-            await voice.connect(changed: outside.sessionPartsChanged, moved: { [turns] in turns.yield { await $0.lookAtVoice() } })
-            await voice.perform(command)
-            hearing.phase = await voice.phase
-            hearing.damaged = await voice.damaged
+        case "voice.credit":
+            await outside.openPage(Self.voiceLicense)
+            return .quiet
+        case let id where id.hasPrefix("voice."): return await takeVoiceModel(String(id.dropFirst("voice.".count)))
         default: return .elsewhere
         }
         return .shown
     }
 
-    func closeVoice() { (hearing.refused, hearing.leftWordsOut) = (nil, false) }
+    func closeVoice() { (hearing.asked, hearing.refused, hearing.leftWordsOut) = (nil, nil, false) }
+
+    /// `ask` only asks. `remove` is the answer, and counts only for the voice that was asked about.
+    private func takeVoiceModel(_ id: String) async -> Taken {
+        let asked = hearing.asked
+        hearing.asked = nil
+        if id.hasPrefix("ask:"), case let model = String(id.dropFirst("ask:".count)), canRemove(model) { hearing.asked = model }
+        guard let command = WindowsVoiceModels.Command(id) else { return .shown }
+        if case let .remove(model) = command, model != asked || !canRemove(model) { return .shown }
+        await voice.connect(changed: outside.sessionPartsChanged, moved: { [turns] in turns.yield { await $0.lookAtVoice() } })
+        await voice.perform(command)
+        (hearing.phase, hearing.damaged) = (await voice.phase, await voice.damaged)
+        return .shown
+    }
+
+    /// As on the Mac, never the one in use: it is put out of use first. One that does not load is in nobody's use.
+    private func canRemove(_ id: String) -> Bool {
+        hearing.phase.model == nil && voice.models.contains {
+            $0.id == id && voice.isInstalled($0) && (voice.inUse != $0 || hearing.damaged.contains(id))
+        }
+    }
 
     func readVoice() async {
         await voice.connect(changed: outside.sessionPartsChanged, moved: { [turns] in turns.yield { await $0.lookAtVoice() } })
@@ -84,7 +104,14 @@ extension WindowsSettings {
     var voicePage: [SettingsLine] {
         let wake = WakeSettings.load(from: defaults)
         var lines: [SettingsLine] = [.page(.voice, title: text("Voz", "Voice")), .group(text("Voz neste computador", "Voice on this computer"))]
-        lines += modelLines(hearing.phase, damaged: hearing.damaged) + [.group(text("Voz pela internet", "Voice over the internet"))] + speechLines
+        lines += modelLines(hearing.phase, damaged: hearing.damaged) + [
+            .row(text("Quem fez estas vozes", "Who made these voices"),
+                 text("Parakeet v3: NVIDIA, convertida pelo projeto sherpa-onnx. Fluid Speech Pro: FluidVoice, feita sobre ela.",
+                      "Parakeet v3: NVIDIA, converted by the sherpa-onnx project. Fluid Speech Pro: FluidVoice, built on it.")),
+            .button("voice.credit", "CC BY 4.0", .link),
+            .note(text("A voz em uso ocupa de 0,8 a 1,2 GB de memória.", "The voice in use takes 0.8 to 1.2 GB of memory.")),
+            .group(text("Voz pela internet", "Voice over the internet")),
+        ] + speechLines
         lines += [
             .group(text("Enquanto você fala", "While you speak")),
             .row(SpeechLanguage.settingTitle(preferredLanguages: languages)),
@@ -122,6 +149,8 @@ extension WindowsSettings {
         }
     }
 
+    static let voiceLicense = URL(string: "https://creativecommons.org/licenses/by/4.0/")!
+
     /// One download or removal at a time: until it ends, the other models only go in and out of use.
     func modelLines(_ phase: WindowsVoiceModels.Phase, damaged: Set<String> = []) -> [SettingsLine] {
         voice.models.flatMap { model -> [SettingsLine] in
@@ -131,28 +160,38 @@ extension WindowsSettings {
                 return [.row(model.name, "\(speed) \(text("Baixando \(percent)% de \(size).", "Downloading \(percent)% of \(size)."))"), .progress(percent),
                         .button("voice.cancel", text("Cancelar", "Cancel"))]
             }
-            var lines: [SettingsLine] = [.row(model.name, "\(speed) \(size). \(text("O áudio não sai deste computador.", "The audio does not leave this computer."))")]
-            if phase == .removing(model.id) { return lines + [.status(.plain, text("Removendo…", "Removing…"))] }
             let isDamaged = damaged.contains(model.id) || phase == .failed(model.id, .damaged)
-            if case .failed(model.id, let failure) = phase {
-                lines.append(.status(.bad, failure.text(preferredLanguages: languages)))
-            } else if isDamaged {
-                lines.append(.status(.bad, WindowsVoiceModels.Failure.damaged.text(preferredLanguages: languages)))
-            }
-            let isFree = phase.model == nil
+            // One that does not load is in use only in name.
+            let isFree = phase.model == nil, isInUse = voice.inUse == model && !isDamaged
+            var about = "\(speed) \(size). \(text("O áudio não sai deste computador.", "The audio does not leave this computer."))"
+            if isInUse, isFree { about += text(" Para remover, clique antes em Não usar.", " To remove it, click Do not use first.") }
+            var lines: [SettingsLine] = [.row(model.name, about)]
+            if phase == .removing(model.id) { return lines + [.status(.plain, text("Removendo…", "Removing…"))] }
+            let failure: WindowsVoiceModels.Failure? = if case .failed(model.id, let failure) = phase { failure } else { isDamaged ? .damaged : nil }
+            let why = failure.map { SettingsLine.status(.bad, $0.text(preferredLanguages: languages)) }
             guard voice.isInstalled(model) else {
+                lines += why.map { [$0] } ?? []
                 return isFree ? lines + [.button("voice.get:\(model.id)", text("Baixar", "Download"))] : lines
             }
-            if isDamaged {
-                return isFree ? lines + [.button("voice.get:\(model.id)", text("Baixar de novo", "Download again")),
-                                         .button("voice.remove:\(model.id)", text("Remover", "Remove"))] : lines
-            }
-            if voice.inUse == model {
-                lines += [.status(.ok, text("Em uso", "In use")), .button("voice.off", text("Não usar", "Do not use"))]
-            } else {
+            if isInUse { lines.append(.status(.ok, text("Em uso", "In use"))) }
+            // Never last in the row: "Cancelar" is there while it downloads, and a click that comes late must not take the voice away.
+            if isFree { lines.append(.button("voice.ask:\(model.id)", text("Remover", "Remove"), enabled: !isInUse)) }
+            if isInUse {
+                lines.append(.button("voice.off", text("Não usar", "Do not use")))
+            } else if !isDamaged {
                 lines.append(.button("voice.use:\(model.id)", text("Usar", "Use")))
+            } else if isFree {
+                lines.append(.button("voice.get:\(model.id)", text("Baixar de novo", "Download again")))
             }
-            return isFree ? lines + [.button("voice.remove:\(model.id)", text("Remover", "Remove"))] : lines
+            // Below: beside the name, a sentence and two buttons would leave it no room.
+            if let why { lines += [.row(""), why] }
+            guard hearing.asked == model.id, isFree, !isInUse else { return lines }
+            return lines + [
+                .row(""),
+                .status(.plain, text("Remover o modelo \(model.name) deste computador? Para usar de novo, será preciso baixar \(size).",
+                                     "Remove the \(model.name) model from this computer? To use it again, you will have to download \(size).")),
+                .button("voice.remove:\(model.id)", text("Remover modelo", "Remove Model")), .button("voice.keep", text("Cancelar", "Cancel")),
+            ]
         }
     }
 

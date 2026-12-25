@@ -265,14 +265,14 @@ extension SettingsLine {
             return Array(lines[first...].dropFirst().prefix { if case .row = $0 { false } else { true } })
         }
         let get = SettingsLine.button("voice.get:fluid-speech-pro", "Baixar"), used = [SettingsLine.status(.ok, "Em uso"), .button("voice.off", "Não usar")]
-        #expect(await model("Parakeet v3", .idle) == used + [.button("voice.remove:parakeet-v3", "Remover")])
+        #expect(await model("Parakeet v3", .idle) == [used[0], .button("voice.ask:parakeet-v3", "Remover", enabled: false), used[1]])
         #expect(await model("Fluid Speech Pro", .idle) == [get])
         #expect(await model("Fluid Speech Pro", .downloading("fluid-speech-pro", percent: 42)) == [.progress(42), .button("voice.cancel", "Cancelar")])
         #expect(await model("Parakeet v3", .downloading("fluid-speech-pro", percent: 42)) == used, "one thing at a time")
         #expect(await model("Fluid Speech Pro", .failed("fluid-speech-pro", .space)) == [.status(.bad, "Falta espaço no disco."), get])
         #expect(await model("Parakeet v3", .removing("parakeet-v3")) == [.status(.plain, "Removendo…")])
         await bench.take("voice.off")
-        #expect(await model("Parakeet v3", .idle) == [.button("voice.use:parakeet-v3", "Usar"), .button("voice.remove:parakeet-v3", "Remover")])
+        #expect(await model("Parakeet v3", .idle) == [.button("voice.ask:parakeet-v3", "Remover"), .button("voice.use:parakeet-v3", "Usar")])
         #expect(bench.asked.take() == ["session"])
         let lines = await bench.settings.modelLines(.downloading("fluid-speech-pro", percent: 42))
         #expect(lines.contains(.row("Fluid Speech Pro", "Mais preciso, mais lento. Baixando 42% de 822 MB.")))
@@ -289,7 +289,7 @@ extension SettingsLine {
         let damagedText = WindowsVoiceModels.Failure.damaged.text(preferredLanguages: ["pt-BR"])
         #expect(ptLines.filter { $0 == .status(.bad, damagedText) }.count == 1)
         #expect(ptLines.contains(.button("voice.get:parakeet-v3", "Baixar de novo")))
-        #expect(ptLines.contains(.button("voice.remove:parakeet-v3", "Remover")))
+        #expect(ptLines.contains(.button("voice.ask:parakeet-v3", "Remover")))
         #expect(!ptLines.contains(.status(.ok, "Em uso")))
 
         let enBench = try Bench(languages: ["en-US"])
@@ -307,7 +307,7 @@ extension SettingsLine {
         let bench = try Bench { $0.sessionPartsChanged = { request }; $0.update = { update.yield($0) } }
         defer { bench.end() }
         try bench.voice.pretendToHave(.parakeet)
-        await bench.take("voice.remove:parakeet-v3", "typing\tpaste")
+        await bench.take("voice.off", "voice.ask:parakeet-v3", "voice.remove:parakeet-v3", "typing\tpaste")
         #expect(await bench.settings.lines.contains(.status(.plain, "Removendo…")))
         #expect(TypingSettings.load(from: bench.defaults).mode == .paste)
         end.yield()

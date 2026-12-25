@@ -104,6 +104,8 @@ actor WindowsVoiceModels {
     /// The download or the removal, which goes on by itself.
     private(set) var job: Task<Void, Never>?
     private var changed: (@Sendable () -> Task<Void, Never>)?
+    /// Until it ends, the session may still hold the model that was put out of use.
+    private var lettingGo: Task<Void, Never>?
     private var moved: (@Sendable () -> Void)?
 
     /// `settings`: a suite of its own instead of the app's, in tests.
@@ -160,13 +162,12 @@ actor WindowsVoiceModels {
         moved?()
     }
 
-    @discardableResult
-    private func choose(_ id: String) -> Task<Void, Never>? {
+    private func choose(_ id: String) {
         defaults.set(id, forKey: Self.choiceKey)
         // The download may end long after the window was closed: nothing else would write it.
         defaults.synchronize()
         if case .failed = phase { phase = .idle }
-        return changed?()
+        lettingGo = changed?()
     }
 
     /// Marks the model in `folder` as unable to load so Settings offers "Download again".
@@ -211,7 +212,8 @@ actor WindowsVoiceModels {
     /// count for nothing and the next download uses them.
     private func remove(_ model: WindowsVoiceModel) async -> Failure? {
         guard let folder = folder(of: model) else { return nil }
-        if inUse == model { await choose(models.first { $0 != model && isInstalled($0) }?.id ?? Self.off)?.value }
+        if inUse == model { choose(models.first { $0 != model && isInstalled($0) }?.id ?? Self.off) }
+        await lettingGo?.value
         await WindowsParakeet.beginRemoval(of: folder)
         defer { WindowsParakeet.endRemoval(of: folder) }
         let files = FileManager.default

@@ -13,6 +13,7 @@ private final class Stage: @unchecked Sendable {
     init(_ make: @escaping @Sendable () -> [HWND?]) {
         let ready = DispatchSemaphore(value: 0)
         Thread.detachNewThread { [self] in
+            registerStageClass()
             made = make().compactMap { $0 }
             ready.signal()
             var message = MSG()
@@ -24,11 +25,25 @@ private final class Stage: @unchecked Sendable {
     deinit { for window in made { PostMessageW(window, UINT(WM_CLOSE), 0, 0) } }
 }
 
+/// A real window, not a STATIC: UI Automation tells a STATIC as text, and then nothing inside it is read.
+private func registerStageClass() {
+    "VersaillesStage".withWide { name in
+        var kind = WNDCLASSW()
+        kind.lpszClassName = name
+        kind.hInstance = GetModuleHandleW(nil)
+        kind.lpfnWndProc = { window, message, wide, long in
+            if message == UINT(WM_DESTROY) { PostQuitMessage(0) }
+            return DefWindowProcW(window, message, wide, long)
+        }
+        RegisterClassW(&kind)
+    }
+}
+
 /// `accessory`: as a menu is made, which nobody works in.
 private func top(_ title: String = "", accessory: Bool = false, shown: Bool = true, owner: HWND? = nil) -> HWND? {
     let style = accessory ? DWORD(WS_POPUP) : DWORD(WS_OVERLAPPEDWINDOW)
     let window = title.withWide { title in
-        "STATIC".withWide {
+        "VersaillesStage".withWide {
             CreateWindowExW(accessory ? DWORD(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) : 0, $0, title, style, -9000, -9000, 300, 200,
                             owner, nil, GetModuleHandleW(nil), nil)
         }
@@ -38,9 +53,14 @@ private func top(_ title: String = "", accessory: Bool = false, shown: Bool = tr
 }
 
 private func child(_ kind: String, _ text: String, of parent: HWND?, _ style: Int32 = 0) -> HWND? {
-    text.withWide { text in
-        kind.withWide { CreateWindowExW(0, $0, text, DWORD(WS_CHILD | WS_VISIBLE | style), 0, 0, 120, 40, parent, nil, GetModuleHandleW(nil), nil) }
+    let window = kind.withWide {
+        CreateWindowExW(0, $0, nil, DWORD(WS_CHILD | WS_VISIBLE | style), 0, 0, 120, 40, parent, nil, GetModuleHandleW(nil), nil)
     }
+    guard let window else { return nil }
+    // An EDIT keeps only some tens of thousands of letters unless it is told otherwise, before the text is put in.
+    if kind == "EDIT" { _ = SendMessageW(window, UINT(EM_SETLIMITTEXT), 0, 0) }
+    text.withWide { _ = SetWindowTextW(window, $0) }
+    return window
 }
 
 private extension String {
@@ -121,7 +141,8 @@ struct WindowsReadingOnScreenTests {
         }
         let elements = try read(stage.made[0])
         func held(_ role: String) throws -> UnsafeMutableRawPointer {
-            try #require(versailles_uia_hold(try #require(elements.first { $0.role == role }).id))
+            let id = try #require(elements.first { $0.role == role }).id
+            return try #require(versailles_uia_hold(id))
         }
         func signs(_ held: UnsafeMutableRawPointer) -> String? {
             guard let text = versailles_uia_signs(held) else { return nil }
@@ -152,15 +173,20 @@ private final class Heard: @unchecked Sendable {
     func add(_ kind: Int32) { continuation.yield(kind) }
 }
 
+/// A C function pointer cannot be a closure inside `#require`.
+private func heardChange(_ kind: Int32, _ pid: Int32, _ runtimeId: UnsafePointer<CChar>?, _ context: UnsafeMutableRawPointer?) {
+    guard let context else { return }
+    Unmanaged<Heard>.fromOpaque(context).takeUnretainedValue().add(kind)
+}
+
 @Suite("What a program announces", .timeLimit(.minutes(1)))
 struct WindowsAnnouncementTests {
     /// Every button of a dialog, and every menu, counted as a new window: the step then waited all it could.
     @Test func onlyAWindowSomeoneWorksInCountsAsOne() async throws {
         let stage = Stage { [top("Folha de teste", shown: false), top(accessory: true, shown: false)] }
         let (main, menu) = (stage.made[0], stage.made[1]), heard = Heard()
-        let watcher = try #require(versailles_uia_events_start(Int32(GetCurrentProcessId()), { kind, _, _, context in
-            Unmanaged<Heard>.fromOpaque(context!).takeUnretainedValue().add(Int32(kind))
-        }, Unmanaged.passUnretained(heard).toOpaque()))
+        let started = versailles_uia_events_start(Int32(GetCurrentProcessId()), heardChange, Unmanaged.passUnretained(heard).toOpaque())
+        let watcher = try #require(started)
         defer { versailles_uia_events_stop(watcher) }
         var told = heard.kinds.makeAsyncIterator()
         func next(_ kind: Int32) async -> [Int32] {

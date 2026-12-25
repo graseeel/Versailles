@@ -498,6 +498,21 @@ bool cachedRect(IUIAutomationElement* element, RECT& out) {
 // compared with what was read of it before.
 constexpr int kLongestText = 100000;
 
+// UI Automation of a plain Edit stops after a few thousand letters. The control itself still has the rest, unless it is a
+// password.
+std::string textOfWindow(HWND window) {
+    if (!window || (GetWindowLongW(window, GWL_STYLE) & ES_PASSWORD)) return "";
+    const int length = GetWindowTextLengthW(window);
+    if (length <= 0) return "";
+    std::wstring wide(static_cast<size_t>(length) + 1, L'\0');
+    const int copied = GetWindowTextW(window, wide.data(), length + 1);
+    if (copied <= 0) return "";
+    BSTR bstr = SysAllocStringLen(wide.data(), static_cast<UINT>(copied));
+    const std::string out = utf8FromBSTR(bstr, kLongestText);
+    SysFreeString(bstr);
+    return out;
+}
+
 // The page of a browser (or of an app made of one), not a text document: browsers expose the page root as Document.
 bool isWebDocument(const NodeInfo& node) {
     return node.controlType == UIA_DocumentControlTypeId
@@ -617,19 +632,35 @@ NodeInfo readNode(IUIAutomationElement* element, IUIAutomationCacheRequest* cach
         // ValuePattern where offered (Edit, Document, and rich editors that
         // expose it despite a Custom control type, like modern Notepad).
         if (node.valueAvailable && cachedString(cachedSource, UIA_ValueValuePropertyId, node.value, kLongestText)) node.hasValue = true;
-        if (!node.hasValue && node.focusable && node.textAvailable && !isWebDocument(node)) {
-            // TextPattern fallback for focusable rich-text surfaces.
+        if (node.focusable && node.textAvailable && !isWebDocument(node)) {
+            // TextPattern fallback for focusable rich-text surfaces, and for a value the cache cut short.
             ComPtr<IUIAutomationTextPattern> textPattern;
             if (SUCCEEDED(element->GetCurrentPatternAs(UIA_TextPatternId, __uuidof(IUIAutomationTextPattern), reinterpret_cast<void**>(textPattern.out()))) && textPattern) {
                 ComPtr<IUIAutomationTextRange> range;
                 if (SUCCEEDED(textPattern->get_DocumentRange(range.out())) && range) {
                     BSTR bstr = nullptr;
                     if (SUCCEEDED(range->GetText(kLongestText, &bstr)) && bstr) {
-                        node.value = utf8FromBSTR(bstr, kLongestText);
-                        node.hasValue = true;
+                        const std::string live = utf8FromBSTR(bstr, kLongestText);
                         SysFreeString(bstr);
+                        if (!node.hasValue || live.size() > node.value.size()) {
+                            node.value = live;
+                            node.hasValue = true;
+                        }
                     }
                 }
+            }
+        }
+        // A plain Edit tells UI Automation only a few thousand letters of what it holds.
+        if (node.controlType == UIA_EditControlTypeId || node.controlType == UIA_DocumentControlTypeId) {
+            UIA_HWND native = nullptr;
+            if (FAILED(element->get_CurrentNativeWindowHandle(&native)) || !native) {
+                int handle = 0;
+                if (cachedInt(cachedSource, UIA_NativeWindowHandlePropertyId, handle)) native = reinterpret_cast<UIA_HWND>(static_cast<intptr_t>(handle));
+            }
+            const std::string live = textOfWindow(static_cast<HWND>(native));
+            if (!live.empty() && (!node.hasValue || live.size() > node.value.size())) {
+                node.value = live;
+                node.hasValue = true;
             }
         }
     }

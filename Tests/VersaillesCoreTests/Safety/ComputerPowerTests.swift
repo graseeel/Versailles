@@ -35,11 +35,12 @@ struct ComputerPowerTests {
     private static func key(_ line: String) throws -> Action { try #require(Action(line: "press \(line)", on: .windows)) }
 
     private static func evaluation(
-        _ action: Action, _ target: TargetContext, said: String?, by speaker: RequestSpeaker, origin: ActionOrigin = .planner
+        _ action: Action, _ target: TargetContext, said: String?, by speaker: RequestSpeaker, origin: ActionOrigin = .planner,
+        taint: TaintState = .clean
     ) -> SafetyEvaluation {
         SafetyGate().evaluate(
             step: ActionStep(id: UUID(), action: action, origin: origin), context: SafetyContext(target: target, now: Date(timeIntervalSince1970: 1_700_000_000)),
-            taint: .clean, asksBefore: [], requestText: said, speaker: speaker)
+            taint: taint, asksBefore: [], requestText: said, speaker: speaker)
     }
 
     /// Asked about or refused, whatever was said, by whom, and with every question turned off.
@@ -155,20 +156,25 @@ struct ComputerPowerTests {
 
     /// The key, and the item of the menu.
     private static func locks() throws -> [(Action, TargetContext)] {
-        let editor = app(#"c:\program files\editor\editor.exe"#)
-        return [(try key("lock-screen"), target(editor, "Texto", .textArea)),
-                (press, target(start, "Bloquear")), (press, target(start, "Lock"))]
+        [(try key("lock-screen"), target(app(#"c:\program files\editor\editor.exe"#), "Texto", .textArea)), (press, target(start, "Bloquear")), (press, target(start, "Lock"))]
     }
 
-    @Test("asked for in full it is done, as on a Mac", arguments: [
+    @Test("asked for in full, it asks where a Mac asks", arguments: [
         "bloqueia a tela", "Bloqueia a tela.", "bloquear a tela", "bloqueie o computador", "tranca o pc agora", "bloqueia a tela por favor",
         "fecha o Notas e bloqueia a tela", "lock the screen", "lock my computer", "please lock this computer",
     ])
     func lockingAsAsked(said: String) throws {
-        for (action, target) in try Self.locks() { #expect(Self.evaluation(action, target, said: said, by: .person).verdict == .allow, "\(action)") }
-        let field = ScreenElement(id: Self.id, role: .textArea, rawRole: "AXTextArea", frame: Rect(x: 1, y: 1, width: 90, height: 90), isFocused: true)
-        let onAMac = TargetContext(app: AppRef(bundleID: "com.apple.TextEdit", name: "TextEdit", pid: 1), windowTitle: nil, element: field)
-        #expect(Self.evaluation(try #require(CommonCommand.lockScreen.keys(on: .mac).first.map(Action.press)), onAMac, said: said, by: .person).verdict == .allow)
+        let editor = AppRef(bundleID: "com.apple.TextEdit", name: "TextEdit", pid: 1)
+        let onAMac = [(try #require(CommonCommand.lockScreen.keys(on: .mac).first.map(Action.press)), Self.target(editor, "Texto", .textArea, on: .mac)),
+                      (Self.press, Self.target(editor, "Bloquear Tela", on: .mac)), (Self.press, Self.target(editor, "Lock Screen", on: .mac))]
+        for ((action, target), (theirs, mac)) in zip(try Self.locks(), onAMac) {
+            #expect(Self.evaluation(action, target, said: said, by: .person).verdict == .allow, "\(action)")
+            #expect(Self.evaluation(theirs, mac, said: said, by: .person).verdict == .allow, "\(theirs)")
+            // Once the text of the screen went to the model the key waits for a yes on both. The item of the menu waits only here.
+            let read = TaintState.contaminated(since: .distantPast, reasons: [.externalInstructions])
+            #expect(Self.evaluation(action, target, said: said, by: .person, taint: read).verdict == .confirm, "\(action)")
+            #expect((Self.evaluation(theirs, mac, said: said, by: .person, taint: read).verdict == .confirm) == (theirs != Self.press), "\(theirs)")
+        }
     }
 
     @Test("without those words it asks", arguments: [

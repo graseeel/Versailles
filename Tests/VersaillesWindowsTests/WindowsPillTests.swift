@@ -225,18 +225,19 @@ extension WindowsPillTests {
         GetCursorPos(&before)
         defer {
             SetCursorPos(before.x, before.y)
+            pill.host.setHighContrast(nil)
             pill.host.stop()
         }
         SetCursorPos(10, 10)
-        // A long answer starts at line 1 (top) and scrolls down with the wheel.
-        pill.host.setTheme(.dark)
+        // On a solid surface: the glass shows what is behind it, which changes pixels although no text moved.
+        pill.host.setHighContrast(true)
         let long = (1...10).map { "Linha \($0): esta resposta longa precisa começar no topo e permitir rolar." }.joined(separator: "\n")
         await pill.overlay.showAnswer(long, isComplete: true)
         #expect(await ShownPill.says { $0.hasPrefix("Linha 1:") }.hasPrefix("Linha 1:"))
         try? await Task.sleep(for: .milliseconds(900))
         let window = try #require(ownWindow("VersaillesPill"))
         let atTop = sampleTextMask(window)
-        #expect(atTop.contains(true))
+        #expect(atTop.contains(true) && atTop.contains(false))
         // Scrolling up when already at the top moves no text.
         let up = WPARAM(UInt64(UInt16(bitPattern: Int16(120))) << 16)
         SendMessageW(window, UINT(WM_MOUSEWHEEL), up, 0)
@@ -248,7 +249,6 @@ extension WindowsPillTests {
         try? await Task.sleep(for: .milliseconds(150))
         #expect(sampleTextMask(window) != atTop, "the wheel moves down from the beginning")
         #expect(pill.received().contains(.answer(.scrolled)))
-        pill.host.setTheme(.liquidGlass)
     }
 
     /// A5: live words appear while speaking in the invocation bar and in the listening pill, with secrets hidden.

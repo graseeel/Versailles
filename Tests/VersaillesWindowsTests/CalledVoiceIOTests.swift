@@ -17,7 +17,12 @@ private final class Source: WindowsRequestVoice, @unchecked Sendable {
     var open: Bool { lock.withLock { isOpen } }
     func startListening(locale: String, format: AudioFormat) async throws { lock.withLock { isOpen = true } }
     func stopListening() async { lock.withLock { isOpen = false } }
-    func speak(_ text: String, voice: String?, locale: String) async throws {}
+    private var speaks: (@Sendable () -> Void)?
+    var whileSpeaking: (@Sendable () -> Void)? { get { lock.withLock { speaks } } set { lock.withLock { speaks = newValue } } }
+    func speak(_ text: String, voice: String?, locale: String) async throws {
+        whileSpeaking?()
+        whileSpeaking = nil
+    }
     func stopSpeaking() async {}
     func say(_ text: String) {
         input.yield(.transcript(Transcript(id: UUID(), text: text, isFinal: true, locale: "pt-BR",
@@ -42,6 +47,33 @@ struct CalledVoiceIOTests {
         try await voice.startListening(locale: "pt-BR", format: format)
         #expect(!source.isHeld, "the conversation ends on silence again")
         await voice.stopListening()
+    }
+
+    /// As on the Mac: music goes on over a microphone that may wait for long.
+    @Test func onlyWhoIsSpeakingHasTheSoundLowered() async throws {
+        let voice = CalledVoiceIO(Source())
+        func opened() async throws -> Duration? {
+            try await voice.startListening(locale: "pt-BR", format: format)
+            return voice.lowersTheSound
+        }
+        voice.press(held: true)
+        #expect(try await opened() == ShortcutHold.tapLimit)
+        voice.press(origin: .wakePhrase)
+        #expect(try await opened() == .zero)
+        voice.press(conversation: true)
+        #expect(try await opened() == nil)
+        voice.goOn()
+        #expect(try await opened() == nil)
+        #expect(try await opened() == nil, "for a question of the assistant")
+    }
+
+    /// The shortcut speaks over it.
+    @Test func whatIsReadAloudIsKnownWhileItLasts() async throws {
+        let source = Source(), voice = CalledVoiceIO(source)
+        #expect(!voice.isSpeaking)
+        source.whileSpeaking = { #expect(voice.isSpeaking) }
+        try await voice.speak("Não deu", voice: nil, locale: "pt-BR")
+        #expect(source.whileSpeaking == nil && !voice.isSpeaking)
     }
 
     @Test("the sentence after the press is a request; later ones pass only when they are for the assistant")

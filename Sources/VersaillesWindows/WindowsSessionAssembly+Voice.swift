@@ -382,10 +382,9 @@ extension WindowsSessionAssembly {
             hearsHere: { [weak self] in self?.hearsHere == true },
             tellHow: { [weak self] in await self?.tellHowToSpeakAgain(coordinator) }, over: { await requests.conversationEnded() }),
             window: { WakeSettings.load().listeningDuration },
-            // A tap of the shortcut is no speech: the sound stays as it is until it is known to be held.
             volume: { [volume = voice.volume] in
-                guard $0 else { return volume.listeningEnded() }
-                volume.listeningBegan(after: called.listensFor == .request(held: true) ? ShortcutHold.tapLimit : .zero)
+                guard $0, let wait = called.lowersTheSound else { return volume.listeningEnded() }
+                volume.listeningBegan(after: wait)
             })
     }
 

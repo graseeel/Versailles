@@ -89,7 +89,6 @@ FailureReportVoice.channels: V61 — ready in voiceForFailureReport(); the repor
 FailureReportVoice.microphone: V61 — ready in voiceForFailureReport(); the report screen (patte-5) has not called it yet
 FailureReportVoice.sampleRate: V61 — ready in voiceForFailureReport(); the report screen (patte-5) has not called it yet
 WakeController.report(): V61 — called by voiceForFailureReport(); the report screen (patte-5) has not called that yet
-WakeStatusModel.isTesting: V34
 WakeStatusModel.tryAgain(): V34
 UnwrittenName: V27
 

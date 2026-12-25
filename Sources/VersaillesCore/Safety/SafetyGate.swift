@@ -196,7 +196,7 @@ public struct SafetyGate: Sendable {
             // "Bloqueia a tela" asks no more than the key that locks a Mac does. With nobody asking for it, it is asked about.
             if verdict == .confirm, !preferenceChanged, step.origin != .untrusted, !strongContamination, speaker != .loudspeaker,
                ComputerPower.isLocked(by: step.action, context.target),
-               Set(reasons).subtracting([.contaminatedSession]).isSubset(of: [.possibleDataLoss]),
+               Set(reasons).isSubset(of: [.possibleDataLoss]),
                RequestIntent(requestText).asksToLockTheComputer {
                 verdict = .allow
                 preferenceChanged = true

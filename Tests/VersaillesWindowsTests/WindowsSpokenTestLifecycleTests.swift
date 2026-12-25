@@ -88,9 +88,10 @@ import VersaillesTestSupport
         }
         defer { bench.end() }
         await bench.settings.show(welcome: false)
+        _ = levels.take()
         await bench.take("window.closed\t")
         #expect(testing.take() == ["false"])
-        #expect(levels.take() == ["0"])
+        #expect(levels.take().last == "0")
     }
 
     @Test(.timeLimit(.minutes(1))) func microphoneTestDrivesLevelsAndClosesOnEveryExit() async throws {
@@ -190,7 +191,7 @@ import VersaillesTestSupport
         let started = await opening.value
         await cancelling.value
 
-        #expect(!started)
+        #expect(started != .started)
         #expect(microphone.starts == 1)
         #expect(microphone.stops == 1)
     }
@@ -342,7 +343,9 @@ private struct SpokenLifeBench {
             }
             $0.openCalculator = { demoResult }
             $0.prepareSpokenTest = { await assembly.prepareSpokenTest() }
-            $0.beginSpokenTestListening = { onWords in await assembly.beginSpokenTestListening(onWords: onWords) }
+            $0.beginSpokenTestListening = { onWords, onCancelled in
+                await assembly.beginSpokenTestListening(onWords: onWords, onCancelled: onCancelled)
+            }
             $0.finishSpokenTestListening = { await assembly.finishSpokenTestListening() }
             $0.cancelSpokenTestListening = { await assembly.cancelSpokenTestListening() }
         }

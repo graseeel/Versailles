@@ -360,7 +360,7 @@ import WinSDK
             $0.microphone = { .granted }
             $0.computer = { Self.pc(memoryGiB: 16) }
             $0.prepareSpokenTest = { nil }
-            $0.beginSpokenTestListening = { onWords in
+            $0.beginSpokenTestListening = { onWords, _ in
                 onWords("abre a Calculadora")
                 return nil
             }
@@ -517,7 +517,7 @@ extension WindowsPillTests {
             $0.computer = { pc16 }
             $0.openCalculator = { .succeeded }
             $0.prepareSpokenTest = { nil }
-            $0.beginMicrophoneTest = { _, _ in true }
+            $0.beginMicrophoneTest = { _, _ in .started }
             $0.isScreenReaderActive = { true }
         }
         defer { bench.end() }

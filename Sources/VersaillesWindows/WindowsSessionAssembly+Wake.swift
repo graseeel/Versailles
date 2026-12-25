@@ -51,7 +51,13 @@ extension WindowsSessionAssembly {
     /// The request of the person, told to the only one who waits for the next sentence.
     func makeRequestUnderWay() -> RequestUnderWay {
         RequestUnderWay(.init(
-            started: { [weak self] in await self?.wakeOnMain.requestStarted(opensMicrophone: $0) },
+            started: { [weak self] opensMicrophone in
+                if opensMicrophone {
+                    await self?.stopMicrophoneTest(forRequest: true)
+                    await self?.cancelSpokenTestListening(forRequest: true)
+                }
+                await self?.wakeOnMain.requestStarted(opensMicrophone: opensMicrophone)
+            },
             ended: { [weak self] in await self?.wakeOnMain.requestEnded(goesOn: $0) },
             isConversing: { [weak self] in self?.isConversing == true },
             isAtRest: { [weak self] in

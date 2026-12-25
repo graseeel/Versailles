@@ -103,9 +103,9 @@ struct VoicePageState {
     var wakeTest = WindowsWakeTestSnapshot()
     /// Follows the test and the listening for the name, only while the window is open.
     var wakeTestTask: Task<Void, Never>?
-    /// Live microphone-level preview in Voice settings or step 3 of setup.
+    enum MicrophoneTestNotice: Equatable, Sendable { case busy, failed }
     var micTesting = false
-    var micTestFailed = false
+    var micTestNotice: MicrophoneTestNotice?
     var micTestGeneration: UInt64 = 0
 }
 
@@ -279,21 +279,29 @@ extension WindowsSettings {
         }
         hearing.micTestGeneration &+= 1
         let generation = hearing.micTestGeneration
-        hearing.micTestFailed = false
+        hearing.micTestNotice = nil
         hearing.micTesting = true
         let showLevel = outside.showLevel
-        let started = await outside.beginMicrophoneTest(
+        let outcome = await outside.beginMicrophoneTest(
             { level in showLevel(level) },
             { [turns] failed in turns.yield { await $0.microphoneTestEnded(generation: generation, failed: failed) } }
         )
         guard hearing.micTestGeneration == generation else {
-            await outside.stopMicrophoneTest()
-            outside.showLevel(0)
+            if outcome == .started {
+                await outside.stopMicrophoneTest()
+                outside.showLevel(0)
+            }
             return
         }
-        if !started {
+        switch outcome {
+        case .started:
+            break
+        case .busy:
             hearing.micTesting = false
-            hearing.micTestFailed = true
+            hearing.micTestNotice = .busy
+        case .failed:
+            hearing.micTesting = false
+            hearing.micTestNotice = .failed
             outside.showLevel(0)
         }
     }
@@ -311,7 +319,7 @@ extension WindowsSettings {
     private func microphoneTestEnded(generation: UInt64, failed: Bool) {
         guard hearing.micTestGeneration == generation, hearing.micTesting else { return }
         hearing.micTesting = false
-        hearing.micTestFailed = failed
+        hearing.micTestNotice = failed ? .failed : nil
         outside.showLevel(0)
         showChanges()
     }
@@ -333,7 +341,7 @@ extension WindowsSettings {
     }
 
     func closeVoice() async {
-        (hearing.asked, hearing.refused, hearing.refusedReply, hearing.leftWordsOut, hearing.wakePhrases, hearing.micTestFailed) = (nil, nil, nil, false, nil, false)
+        (hearing.asked, hearing.refused, hearing.refusedReply, hearing.leftWordsOut, hearing.wakePhrases, hearing.micTestNotice) = (nil, nil, nil, false, nil, nil)
         await stopVoiceTests(refreshWake: false)
     }
 
@@ -622,8 +630,13 @@ extension WindowsSettings {
         } else {
             lines.append(.status(.plain, text("Microfone sem permissão", "Microphone not allowed")))
         }
-        if hearing.micTestFailed {
+        switch hearing.micTestNotice {
+        case .busy:
+            lines += [.row(""), .status(.plain, text("O Versailles já está ouvindo.", "Versailles is already listening."))]
+        case .failed:
             lines += [.row(""), .status(.bad, text("Não foi possível testar o microfone.", "Couldn't test the microphone."))]
+        case nil:
+            break
         }
         return lines
     }

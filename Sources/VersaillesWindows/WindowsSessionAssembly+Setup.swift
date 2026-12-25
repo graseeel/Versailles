@@ -4,12 +4,20 @@ import VersaillesPlatform
 import VersaillesProviders
 import VersaillesRuntime
 
-/// Holds one live microphone-level preview capture, never retaining or sending audio.
+enum MicrophoneTestStartResult: Equatable, Sendable {
+    case started
+    case busy
+    case failed
+}
+
 actor MicrophoneTestCapture {
     private let input: any AudioInput
     private let limit: Duration
     private var levelTask: Task<Void, Never>?
     private var streamTask: Task<Void, Never>?
+    private var onLevel: (@Sendable (Int) -> Void)?
+    private var onEnded: (@Sendable (Bool) async -> Void)?
+    private var didStart = false
     private var stopped = false
 
     init(input: any AudioInput, limit: Duration = .seconds(60)) {
@@ -27,12 +35,15 @@ actor MicrophoneTestCapture {
         onLevel: @escaping @Sendable (Int) -> Void,
         onEnded: @escaping @Sendable (Bool) async -> Void
     ) async throws {
+        self.onLevel = onLevel
+        self.onEnded = onEnded
         let levels = input.level
         let chunks = try await input.start(AudioInputConfiguration(voiceProcessing: false))
         guard !stopped else {
             await input.stop()
             return
         }
+        didStart = true
         levelTask = Task {
             for await rms in levels {
                 guard !Task.isCancelled else { break }
@@ -44,7 +55,7 @@ actor MicrophoneTestCapture {
             let timeout = Task {
                 do { try await Task.sleep(for: limit) } catch { return }
                 guard !Task.isCancelled else { return }
-                await self?.finishFromInside(failed: false, onLevel: onLevel, onEnded: onEnded)
+                await self?.finishFromInside(failed: false)
             }
             defer { timeout.cancel() }
             var failed = false
@@ -55,48 +66,63 @@ actor MicrophoneTestCapture {
             } catch {
                 failed = true
             }
-            await self?.finishFromInside(failed: failed, onLevel: onLevel, onEnded: onEnded)
+            await self?.finishFromInside(failed: failed)
         }
     }
 
-    private func finishFromInside(
-        failed: Bool,
-        onLevel: @escaping @Sendable (Int) -> Void,
-        onEnded: @escaping @Sendable (Bool) async -> Void
-    ) async {
+    private func finishFromInside(failed: Bool) async {
         guard !stopped else { return }
+        let shouldStopInput = didStart
         stopped = true
+        didStart = false
         levelTask?.cancel()
         levelTask = nil
         streamTask?.cancel()
         streamTask = nil
-        await input.stop()
-        onLevel(0)
-        await onEnded(failed)
+        let levelCallback = onLevel
+        let endedCallback = onEnded
+        onLevel = nil
+        onEnded = nil
+        if shouldStopInput {
+            await input.stop()
+        }
+        levelCallback?(0)
+        await endedCallback?(failed)
     }
 
-    func stop() async {
-        let alreadyStopped = stopped
+    func stop(notifyEnded: Bool = false) async {
+        let shouldStopInput = didStart && !stopped
+        let wasStopped = stopped
         stopped = true
+        didStart = false
         levelTask?.cancel()
         levelTask = nil
         streamTask?.cancel()
         streamTask = nil
-        if !alreadyStopped {
+        let levelCallback = onLevel
+        let endedCallback = onEnded
+        onLevel = nil
+        onEnded = nil
+        if shouldStopInput {
             await input.stop()
+        }
+        if notifyEnded, !wasStopped {
+            levelCallback?(0)
+            await endedCallback?(false)
         }
     }
 }
 
-/// Holds one live spoken-test capture on step 6 of the setup, isolated from the normal session router and logs.
 actor SpokenTestCapture {
     private let pipeline: VoicePipeline
+    private let onPreempted: @Sendable () -> Void
     private var readerTask: Task<Void, Never>?
     private var lastTranscript: Transcript?
     private var lastError: VersaillesError?
 
-    init(pipeline: VoicePipeline) {
+    init(pipeline: VoicePipeline, onPreempted: @escaping @Sendable () -> Void = {}) {
         self.pipeline = pipeline
+        self.onPreempted = onPreempted
     }
 
     func start(locale: String, onWords: @escaping @Sendable (String) -> Void) async throws {
@@ -160,12 +186,13 @@ actor SpokenTestCapture {
         return result
     }
 
-    func cancel() async {
+    func cancel(notifyPreempted: Bool = false) async {
         readerTask?.cancel()
         readerTask = nil
         await pipeline.stopListening()
         lastTranscript = nil
         lastError = nil
+        if notifyPreempted { onPreempted() }
     }
 }
 
@@ -191,13 +218,20 @@ extension WindowsSessionAssembly {
         return nil
     }
 
-    /// Starts a live microphone-level preview without retaining or sending audio.
+    private func isBusyForVoiceTest() async -> Bool {
+        if await requests.isRunning || isConversing || isWaitingForWords { return true }
+        guard let session = currentSession() else { return false }
+        return !(await session.state.isResting)
+    }
+
     func beginMicrophoneTest(
         limit: Duration = .seconds(60),
         onLevel: @escaping @Sendable (Int) -> Void,
         onEnded: @escaping @Sendable (Bool) -> Void
-    ) async -> Bool {
+    ) async -> MicrophoneTestStartResult {
+        if await isBusyForVoiceTest() { return .busy }
         await stopMicrophoneTest()
+        if await isBusyForVoiceTest() { return .busy }
         let generation = stateLock.withLock { () -> UInt64 in
             voiceState.microphoneTestGeneration &+= 1
             return voiceState.microphoneTestGeneration
@@ -208,14 +242,14 @@ extension WindowsSessionAssembly {
             voiceState.microphoneTestCapture = capture
             return true
         }
-        guard registered else { return false }
+        guard registered else { return .failed }
         await voiceTestListens(true)
         let stillBeforeStart = stateLock.withLock {
             voiceState.microphoneTestGeneration == generation && voiceState.microphoneTestCapture === capture
         }
         guard stillBeforeStart else {
             await voiceTestListens(false)
-            return false
+            return .failed
         }
         do {
             try await capture.start(onLevel: onLevel) { [weak self] failed in
@@ -237,41 +271,55 @@ extension WindowsSessionAssembly {
                 await capture.stop()
                 await voiceTestListens(false)
                 onLevel(0)
-                return false
+                return .failed
             }
-            return true
+            return .started
         } catch {
-            stateLock.withLock {
-                if voiceState.microphoneTestCapture === capture { voiceState.microphoneTestCapture = nil }
+            let stillOurs = stateLock.withLock { () -> Bool in
+                guard voiceState.microphoneTestCapture === capture else { return false }
+                voiceState.microphoneTestCapture = nil
+                return true
             }
-            await capture.stop()
-            await voiceTestListens(false)
-            onLevel(0)
-            return false
+            if stillOurs {
+                await voiceTestListens(false)
+            }
+            return .failed
         }
     }
 
-    /// Stops any live microphone-level preview and closes the microphone.
-    func stopMicrophoneTest() async {
+    func stopMicrophoneTest(forRequest: Bool = false) async {
         guard let capture = stateLock.withLock({ () -> MicrophoneTestCapture? in
             voiceState.microphoneTestGeneration &+= 1
             defer { voiceState.microphoneTestCapture = nil }
             return voiceState.microphoneTestCapture
         }) else { return }
-        await capture.stop()
-        await voiceTestListens(false)
+        await capture.stop(notifyEnded: forRequest)
+        if !forRequest {
+            await voiceTestListens(false)
+        }
     }
 
-    /// Starts listening for step 6's spoken Calculator test without sending anything to a decision model or log.
-    func beginSpokenTestListening(onWords: @escaping @Sendable (String) -> Void) async -> String? {
+    func beginSpokenTestListening(
+        onWords: @escaping @Sendable (String) -> Void,
+        onCancelled: @escaping @Sendable () -> Void = {}
+    ) async -> String? {
+        if await isBusyForVoiceTest() {
+            return appText("O Versailles já está ouvindo.", "Versailles is already listening.")
+        }
         await stopMicrophoneTest()
         await cancelSpokenTestListening()
+        if await isBusyForVoiceTest() {
+            return appText("O Versailles já está ouvindo.", "Versailles is already listening.")
+        }
         let generation = stateLock.withLock { () -> UInt64 in
             voiceState.spokenTestGeneration &+= 1
             return voiceState.spokenTestGeneration
         }
         await ensureSession()
         guard stateLock.withLock({ voiceState.spokenTestGeneration == generation }) else { return nil }
+        if await isBusyForVoiceTest() {
+            return appText("O Versailles já está ouvindo.", "Versailles is already listening.")
+        }
         if let trouble = await whyItCannotHear() { return trouble.why }
         guard stateLock.withLock({ voiceState.spokenTestGeneration == generation }) else { return nil }
         guard let speechToText = stateLock.withLock({ voiceState.speechToText }) else {
@@ -283,13 +331,21 @@ extension WindowsSessionAssembly {
             hostTime: { WindowsAudioInput.hostTimeNanos() },
             releasedAt: { [tail] in tail.releasedAt }
         ))
-        let capture = SpokenTestCapture(pipeline: pipeline)
+        let capture = SpokenTestCapture(pipeline: pipeline, onPreempted: onCancelled)
         let registered = stateLock.withLock { () -> Bool in
             guard voiceState.spokenTestGeneration == generation else { return false }
             voiceState.spokenTestCapture = capture
             return true
         }
         guard registered else { return nil }
+        await voiceTestListens(true)
+        let stillBeforeStart = stateLock.withLock {
+            voiceState.spokenTestGeneration == generation && voiceState.spokenTestCapture === capture
+        }
+        guard stillBeforeStart else {
+            await voiceTestListens(false)
+            return nil
+        }
         do {
             try await capture.start(locale: Self.speechLocale(), onWords: onWords)
             let stillCurrent = stateLock.withLock { voiceState.spokenTestGeneration == generation && voiceState.spokenTestCapture === capture }
@@ -298,18 +354,20 @@ extension WindowsSessionAssembly {
                 await voiceTestListens(false)
                 return nil
             }
-            await voiceTestListens(true)
             return nil
         } catch {
-            stateLock.withLock {
-                if voiceState.spokenTestCapture === capture { voiceState.spokenTestCapture = nil }
+            let stillOurs = stateLock.withLock { () -> Bool in
+                guard voiceState.spokenTestCapture === capture else { return false }
+                voiceState.spokenTestCapture = nil
+                return true
             }
-            await voiceTestListens(false)
+            if stillOurs {
+                await voiceTestListens(false)
+            }
             return VoiceProblem.describing(error).message()
         }
     }
 
-    /// Finishes step 6's spoken attempt, judges it with the local grammar, and opens Calculator only if that was the request.
     func finishSpokenTestListening() async -> SpokenTestCaptureResult {
         guard let capture = stateLock.withLock({ () -> SpokenTestCapture? in
             voiceState.spokenTestGeneration &+= 1
@@ -334,15 +392,16 @@ extension WindowsSessionAssembly {
         return .heardNothing(microphone: nil)
     }
 
-    /// Aborts any live spoken-test capture and drops heard words from memory.
-    func cancelSpokenTestListening() async {
+    func cancelSpokenTestListening(forRequest: Bool = false) async {
         guard let capture = stateLock.withLock({ () -> SpokenTestCapture? in
             voiceState.spokenTestGeneration &+= 1
             defer { voiceState.spokenTestCapture = nil }
             return voiceState.spokenTestCapture
         }) else { return }
-        await capture.cancel()
-        await voiceTestListens(false)
+        await capture.cancel(notifyPreempted: forRequest)
+        if !forRequest {
+            await voiceTestListens(false)
+        }
     }
 
     /// Before the microphone: with nothing to understand it, or nothing to open, it would only end in "listening was interrupted".

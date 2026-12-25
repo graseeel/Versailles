@@ -123,15 +123,51 @@ struct WindowsMouseMoveInterruptTests {
     @Test("real mouse movement past the deadzone triggers immediately, even as the first move")
     func firstRealMoveTriggersImmediately() {
         var filter = makeFilter(at: (200, 200))
-        let kind = versailles_win_hooks_classify_mouse(&filter, Self.move, 220, 200, 0, 0, 5)
+        let kind = versailles_win_hooks_classify_mouse(&filter, Self.move, 220, 200, 0, 0, 5, 96)
         #expect(kind == 1)
+    }
+
+    @Test("deadzone keeps the same apparent logical distance at 100%, 150%, and 200% monitor scale")
+    func deadzoneScalesWithMonitorDPI() {
+        for (dpi, below, atThreshold) in [(UInt32(96), Int32(5), Int32(6)), (144, 8, 9), (192, 11, 12), (0, 5, 6)] {
+            var belowFilter = makeFilter(at: (500, 500))
+            #expect(
+                versailles_win_hooks_classify_mouse(&belowFilter, Self.move, 500 + below, 500, 0, 0, 100, dpi) == -1,
+                "dpi=\(dpi) should ignore \(below) px"
+            )
+            var triggerFilter = makeFilter(at: (500, 500))
+            #expect(
+                versailles_win_hooks_classify_mouse(&triggerFilter, Self.move, 500 + atThreshold, 500, 0, 0, 100, dpi) == 1,
+                "dpi=\(dpi) should trigger at \(atThreshold) px"
+            )
+        }
+        // At 200% scale, 6 physical px is only 3 logical px and must not stop work.
+        var hidpi = makeFilter(at: (500, 500))
+        #expect(versailles_win_hooks_classify_mouse(&hidpi, Self.move, 506, 500, 0, 0, 100, 192) == -1)
+    }
+
+    @Test("cached monitor DPI lookup picks the monitor containing the cursor or the nearest edge")
+    func monitorDpiLookupMatchesCursorMonitorAndNearestEdge() {
+        let monitors = [
+            versailles_win_monitor_dpi(left: 0, top: 0, right: 1920, bottom: 1080, dpi: 96),
+            versailles_win_monitor_dpi(left: 1920, top: 0, right: 5760, bottom: 2160, dpi: 192),
+            versailles_win_monitor_dpi(left: -2560, top: 0, right: 0, bottom: 1440, dpi: 144),
+        ]
+        monitors.withUnsafeBufferPointer { buffer in
+            #expect(versailles_win_hooks_dpi_at(buffer.baseAddress, buffer.count, 500, 500) == 96)
+            #expect(versailles_win_hooks_dpi_at(buffer.baseAddress, buffer.count, 2500, 900) == 192)
+            #expect(versailles_win_hooks_dpi_at(buffer.baseAddress, buffer.count, -100, 700) == 144)
+            #expect(versailles_win_hooks_dpi_at(buffer.baseAddress, buffer.count, -2570, 700) == 144)
+            #expect(versailles_win_hooks_dpi_at(buffer.baseAddress, buffer.count, 5770, 900) == 192)
+        }
+        #expect(versailles_win_hooks_dpi_at(nil, 0, 500, 500) == 96)
     }
 
     @Test("zero-displacement WM_MOUSEMOVE never triggers")
     func zeroDisplacementNeverTriggers() {
         var filter = makeFilter(at: (300, 300))
         for t in stride(from: Int64(0), through: 5_000, by: 100) {
-            #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 300, 300, 0, 0, t) == -1)
+            #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 300, 300, 0, 0, t, 96) == -1)
         }
     }
 
@@ -145,43 +181,43 @@ struct WindowsMouseMoveInterruptTests {
         ]
         var now: Int64 = 100
         for (x, y) in jitter {
-            #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, x, y, 0, 0, now) == -1, "jitter (\(x), \(y))")
+            #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, x, y, 0, 0, now, 96) == -1, "jitter (\(x), \(y))")
             now += 60
         }
 
         // Peak-to-peak across +-2 px starting from an extreme (-2, -2) -> (+2, +2): distance sqrt(32) = 5.66 px.
         var peakFilter = makeFilter(at: (498, 498))
-        #expect(versailles_win_hooks_classify_mouse(&peakFilter, Self.move, 502, 502, 0, 0, 100) == -1)
-        #expect(versailles_win_hooks_classify_mouse(&peakFilter, Self.move, 498, 498, 0, 0, 200) == -1)
+        #expect(versailles_win_hooks_classify_mouse(&peakFilter, Self.move, 502, 502, 0, 0, 100, 96) == -1)
+        #expect(versailles_win_hooks_classify_mouse(&peakFilter, Self.move, 498, 498, 0, 0, 200, 96) == -1)
     }
 
     @Test("the app's own movement never triggers, and subsequent zero-move or tremor at the new spot never triggers")
     func ownAppMoveUpdatesAnchorAndNeverTriggers() {
         var filter = makeFilter(at: (200, 200))
         // Agent moves cursor far away (both with LLMHF_INJECTED + agentTag, and with agentTag alone).
-        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 800, 500, Self.injected, Self.tag, 100) == -1)
+        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 800, 500, Self.injected, Self.tag, 100, 96) == -1)
         // Windows sends a non-injected zero-displacement WM_MOUSEMOVE after a window opens under the cursor.
-        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 800, 500, 0, 0, 180) == -1)
+        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 800, 500, 0, 0, 180, 96) == -1)
         // Optical mouse jitters 1-2 px at the new location.
-        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 801, 501, 0, 0, 260) == -1)
-        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 802, 499, 0, 0, 340) == -1)
+        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 801, 501, 0, 0, 260, 96) == -1)
+        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 802, 499, 0, 0, 340, 96) == -1)
 
         // Agent moves again with agentTag alone (without LLMHF_INJECTED) to verify dwExtraInfo itself filters.
-        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 120, 90, 0, Self.tag, 420) == -1)
-        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 120, 90, 0, 0, 500) == -1)
-        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 121, 91, 0, 0, 580) == -1)
+        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 120, 90, 0, Self.tag, 420, 96) == -1)
+        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 120, 90, 0, 0, 500, 96) == -1)
+        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 121, 91, 0, 0, 580, 96) == -1)
 
         // Injected moves from another process are also ignored and re-anchor.
-        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 600, 600, Self.lowerInjected, 0, 660) == -1)
-        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 600, 600, 0, 0, 740) == -1)
+        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 600, 600, Self.lowerInjected, 0, 660, 96) == -1)
+        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 600, 600, 0, 0, 740, 96) == -1)
     }
 
     @Test("real user movement immediately after an agent move triggers without waiting for throttle")
     func realMoveRightAfterAgentMoveTriggersImmediately() {
         var filter = makeFilter(at: (200, 200))
-        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 700, 400, Self.injected, Self.tag, 100) == -1)
+        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 700, 400, Self.injected, Self.tag, 100, 96) == -1)
         // Only 5 ms later, the person moves the mouse 15 px.
-        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 715, 400, 0, 0, 105) == 1)
+        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 715, 400, 0, 0, 105, 96) == 1)
     }
 
     @Test("slow continuous real movement accumulating past the deadzone triggers")
@@ -189,7 +225,7 @@ struct WindowsMouseMoveInterruptTests {
         var filter = makeFilter(at: (400, 400))
         var triggeredAt: Int32?
         for step in Int32(1)...15 {
-            let kind = versailles_win_hooks_classify_mouse(&filter, Self.move, 400 + step, 400, 0, 0, Int64(step) * 10)
+            let kind = versailles_win_hooks_classify_mouse(&filter, Self.move, 400 + step, 400, 0, 0, Int64(step) * 10, 96)
             if kind == 1 {
                 triggeredAt = step
                 break
@@ -202,31 +238,31 @@ struct WindowsMouseMoveInterruptTests {
     func idlePauseReanchorsSubThresholdTail() {
         var filter = makeFilter(at: (300, 300))
         // Person stops moving with a 4 px sub-threshold tail.
-        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 304, 300, 0, 0, 100) == -1)
+        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 304, 300, 0, 0, 100, 96) == -1)
         // 1 second later while the agent is acting, the optical mouse twitches 2 px in the same direction.
-        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 306, 300, 0, 0, 1_100) == -1)
+        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 306, 300, 0, 0, 1_100, 96) == -1)
         // A real 10 px move from the resting spot still triggers immediately.
-        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 316, 300, 0, 0, 1_120) == 1)
+        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 316, 300, 0, 0, 1_120, 96) == 1)
     }
 
     @Test("repeated continuous real moves are throttled to 40 ms intervals")
     func continuousMovesThrottleRepeatedEmissions() {
         var filter = makeFilter(at: (100, 100))
-        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 120, 100, 0, 0, 100) == 1)
-        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 140, 100, 0, 0, 110) == -1)
-        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 160, 100, 0, 0, 139) == -1)
-        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 180, 100, 0, 0, 140) == 1)
+        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 120, 100, 0, 0, 100, 96) == 1)
+        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 140, 100, 0, 0, 110, 96) == -1)
+        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 160, 100, 0, 0, 139, 96) == -1)
+        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 180, 100, 0, 0, 140, 96) == 1)
     }
 
     @Test("real mouse click returns 2 and updates the move anchor")
     func realClickUpdatesAnchor() {
         var filter = makeFilter(at: (100, 100))
-        #expect(versailles_win_hooks_classify_mouse(&filter, Self.leftDown, 450, 350, 0, 0, 100) == 2)
+        #expect(versailles_win_hooks_classify_mouse(&filter, Self.leftDown, 450, 350, 0, 0, 100, 96) == 2)
         // Zero-displacement and 2 px jitter at click location do not emit a move.
-        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 450, 350, 0, 0, 110) == -1)
-        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 452, 350, 0, 0, 120) == -1)
+        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 450, 350, 0, 0, 110, 96) == -1)
+        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 452, 350, 0, 0, 120, 96) == -1)
         // Real move immediately after click still triggers.
-        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 465, 350, 0, 0, 125) == 1)
+        #expect(versailles_win_hooks_classify_mouse(&filter, Self.move, 465, 350, 0, 0, 125, 96) == 1)
     }
 
     // MARK: - WindowsSessionAssembly integration (headless)
@@ -264,7 +300,7 @@ struct WindowsMouseMoveInterruptTests {
 
         var filter = makeFilter(at: (300, 300))
         func feed(_ x: Int32, _ y: Int32, flags: UInt32 = 0, extra: UInt = 0, at ms: Int64) {
-            let kind = versailles_win_hooks_classify_mouse(&filter, Self.move, x, y, flags, extra, ms)
+            let kind = versailles_win_hooks_classify_mouse(&filter, Self.move, x, y, flags, extra, ms, 96)
             if kind >= 0 {
                 assembly.input.hub.deliver(kind: Int(kind), x: Double(x), y: Double(y), timestampMs: ms)
             }
@@ -459,7 +495,7 @@ extension WindowsPillTests {
         filter.last_y = Int32(p1.y)
         let movedX = Int32(p1.x) + 30
         let movedY = Int32(p1.y)
-        let kind = versailles_win_hooks_classify_mouse(&filter, UInt32(WM_MOUSEMOVE), movedX, movedY, 0, 0, 500)
+        let kind = versailles_win_hooks_classify_mouse(&filter, UInt32(WM_MOUSEMOVE), movedX, movedY, 0, 0, 500, 96)
         #expect(kind == 1)
         SetCursorPos(movedX, movedY)
         assembly.input.hub.deliver(kind: Int(kind), x: Double(movedX), y: Double(movedY), timestampMs: 500)

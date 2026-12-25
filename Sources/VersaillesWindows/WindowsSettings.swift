@@ -231,6 +231,7 @@ public actor WindowsSettings {
                     macModel: nil
                 )
             },
+            reportVoice: { await assembly.voiceForFailureReport() },
             reportSender: sender,
             test: { await ProviderConnectionTester(secretStore: assembly.secrets, transport: transport).test($0) },
             testPaid: { await ProviderConnectionTester(secretStore: assembly.secrets, transport: transport).testJevWithRealCall($0) }),

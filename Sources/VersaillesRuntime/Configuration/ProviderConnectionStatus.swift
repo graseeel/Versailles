@@ -60,11 +60,13 @@ public struct ProviderConnectionStatus: Hashable, Sendable {
     }
 
     /// Short badge text in the person's language.
-    public var labelPtBR: String {
+    public var labelPtBR: String { label() }
+
+    public func label(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         switch state {
-        case .keySaved: return appText("Chave salva", "Key saved")
-        case .verified: return appText("Testado e funcionando", "Tested and working")
-        case .failed: return appText("Falhou no último teste", "Failed the last test")
+        case .keySaved: return appText("Chave salva", "Key saved", preferredLanguages: preferredLanguages)
+        case .verified: return appText("Testado e funcionando", "Tested and working", preferredLanguages: preferredLanguages)
+        case .failed: return appText("Falhou no último teste", "Failed the last test", preferredLanguages: preferredLanguages)
         }
     }
 

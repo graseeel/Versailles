@@ -53,6 +53,7 @@ typedef void (*versailles_win_input_callback)(
 );
 
 void* versailles_win_hooks_start(uintptr_t agent_tag, versailles_win_input_callback callback, void* context);
+void* versailles_win_hooks_start_keyboard(uintptr_t agent_tag, versailles_win_input_callback callback, void* context);
 void versailles_win_hooks_stop(void* handle);
 
 // --- WIC image encoding ----------------------------------------------------

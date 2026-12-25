@@ -32,13 +32,18 @@ struct WindowsSessionPortsTests {
             var seen = 0
             for child in Mirror(reflecting: value).children {
                 let port = "\(type).\(child.label ?? "")", inside = Mirror(reflecting: child.value)
-                // Off unless somebody of the team turns it on.
-                guard survey.ports[port]?.onWindows != nil, port != "TurnRouterEngine.jevOnly" else { continue }
+                // Off unless somebody of the team turns it on, or given only to the session that judges words in doubt (as on Mac `AppComposition.swift:849`).
+                guard survey.ports[port]?.onWindows != nil,
+                      port != "TurnRouterEngine.jevOnly",
+                      port != "SessionCoordinator.Dependencies.mayTakeWordsInDoubt" else { continue }
                 seen += 1
                 #expect(inside.displayStyle != .optional || !inside.children.isEmpty, "The code connects \(port), and a session does not have it")
             }
             #expect(seen > 0, "\(type)")
         }
+        let judged = await bench.assembly.makeJudgedSession(events: EventBus()) { true }
+        let judgedDependencies = try #require(find(SessionCoordinator.Dependencies.self, in: judged.coordinator))
+        #expect(judgedDependencies.mayTakeWordsInDoubt != nil)
     }
 
     /// The gate reads around the element it judges, and says why in the log: over the reader that is here.

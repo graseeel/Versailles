@@ -56,31 +56,11 @@ struct WindowsSessionWakeTests {
         assembly.applyWakeNow(WakeSettings(isEnabled: true, phrases: ["Versailles"], preferredLanguages: ["pt-BR"]))
         await assembly.start()
         func isIdle() async -> Bool { await MainActor.run { assembly.wakeStateForTest().idle } }
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask {
-                try await Task.sleep(for: .seconds(2))
-                throw CancellationError()
-            }
-            group.addTask {
-                while await isIdle() { try await Task.sleep(for: .milliseconds(20)) }
-            }
-            try await group.next()
-            group.cancelAll()
-        }
+        await waitWhile { await isIdle() }
         #expect(!assembly.wakeStateForTest().idle)
         #expect(assembly.wakeStateForTest().observing)
 
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask {
-                try await Task.sleep(for: .seconds(8))
-                throw CancellationError()
-            }
-            group.addTask {
-                while router.heard == nil { try await Task.sleep(for: .milliseconds(20)) }
-            }
-            try await group.next()
-            group.cancelAll()
-        }
+        await waitWhile { router.heard == nil }
         #expect(router.heard?.text == "abre a Calculadora")
         #expect(router.heard?.origin == .wakePhrase)
         await assembly.stop()
@@ -451,13 +431,14 @@ struct WindowsSessionWakeTests {
         }
     }
 
-    @Test func secondsSinceLastKeyIgnoresMouseAndResetsWhenStopped() throws {
+    @Test func secondsSinceLastKeyIgnoresMouseAndModifiersAndResetsWhenStopped() throws {
         let clock = SteppedClock()
         let hub = WindowsUserActivityHub(agentTag: 1, now: { clock.now })
         #expect(hub.secondsSinceLastKey == nil)
 
         hub.deliver(kind: 1, x: 10, y: 20, timestampMs: 1_000)
         hub.deliver(kind: 2, x: 10, y: 20, timestampMs: 1_000)
+        hub.deliver(kind: 4, x: 0, y: 0, timestampMs: 1_000)
         #expect(hub.secondsSinceLastKey == nil)
 
         hub.deliver(kind: 3, x: 0, y: 0, timestampMs: 1_000)
@@ -466,8 +447,9 @@ struct WindowsSessionWakeTests {
         clock.advance(by: .seconds(4))
         hub.deliver(kind: 1, x: 50, y: 60, timestampMs: 5_000)
         hub.deliver(kind: 2, x: 50, y: 60, timestampMs: 5_000)
-        let afterMouse = try #require(hub.secondsSinceLastKey)
-        #expect(afterMouse == 4)
+        hub.deliver(kind: 4, x: 0, y: 0, timestampMs: 5_000)
+        let afterMouseAndModifier = try #require(hub.secondsSinceLastKey)
+        #expect(afterMouseAndModifier == 4)
 
         clock.advance(by: .seconds(1))
         hub.deliver(kind: 0, x: 0, y: 0, timestampMs: 6_000)
@@ -476,6 +458,44 @@ struct WindowsSessionWakeTests {
         hub.stopHooks()
         #expect(hub.secondsSinceLastKey == nil)
         #expect(WindowsInputDriver().secondsSinceLastKey == nil)
+    }
+
+    @Test @MainActor func wakeWatchesKeysOnlyWithoutASessionAndClearsWhenTurnedOff() async throws {
+        let assembly = makeAssembly(AgentTestAudioInput(recording: AgentTestWAV(samples: [])))
+        defer { assembly.stopWake() }
+        var hooks = WindowsSessionAssembly.TestHooks()
+        hooks.recognizer = WindowsParakeetProvider(hear: { _ in "" }, reserve: nil)
+        assembly.use(hooks)
+        #expect(assembly.currentSession() == nil)
+        #expect(!assembly.input.hub.hookState.hasHook)
+        #expect(assembly.input.secondsSinceLastKey == nil)
+
+        assembly.applyWakeNow(WakeSettings(isEnabled: true, phrases: ["Versailles"], preferredLanguages: ["pt-BR"]))
+        #expect(assembly.input.hub.hookState.hasHook)
+        #expect(!assembly.input.hub.hookState.includesMouse)
+        assembly.input.hub.deliver(kind: 4, x: 0, y: 0, timestampMs: 0)
+        #expect(assembly.input.secondsSinceLastKey == nil)
+        assembly.input.hub.deliver(kind: 3, x: 0, y: 0, timestampMs: 0)
+        #expect(assembly.input.secondsSinceLastKey != nil)
+
+        // Subscribing to userActivity upgrades to keyboard+mouse without losing lastKeyAt; ending it downgrades back.
+        let events = Locked<[UserInputEvent]>([])
+        let activity = assembly.input.userActivity
+        let watcher = Task { for await event in activity { events.update { $0.append(event) } } }
+        await waitWhile { !assembly.input.hub.hookState.includesMouse }
+        #expect(assembly.input.hub.hookState.hasHook)
+        #expect(assembly.input.secondsSinceLastKey != nil)
+        assembly.input.hub.deliver(kind: 4, x: 0, y: 0, timestampMs: 1_000)
+        await waitWhile { events.value.isEmpty }
+        #expect(events.value.first == .keyPressed)
+        watcher.cancel()
+        await waitWhile { assembly.input.hub.hookState.includesMouse }
+        #expect(assembly.input.hub.hookState.hasHook)
+        #expect(assembly.input.secondsSinceLastKey != nil)
+
+        assembly.applyWakeNow(WakeSettings(isEnabled: false, phrases: ["Versailles"], preferredLanguages: ["pt-BR"]))
+        #expect(!assembly.input.hub.hookState.hasHook)
+        #expect(assembly.input.secondsSinceLastKey == nil)
     }
 }
 

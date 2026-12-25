@@ -35,8 +35,6 @@ TargetHere.tabs: T48
 [8a conversation by the shortcut]
 
 [8b the name]
-HeardVoice: V22d
-WakeListener.settle(): V22c
 
 [8c the rest of the voice, for whoever comes first]
 FailureReportVoice.appleModel: Windows has no Apple speech model; the report omits it.
@@ -56,6 +54,7 @@ AccessibilityQuery.unlimited: UI Automation goes on from where it stopped, so no
 AgentTestRecorder.finish(paidCallLimitExceeded:): The Mac writes the default in full.
 AgentTestRecorder.finish(paidCalls:): The Mac writes the default in full.
 HardwareInfo.efficiencyCores: Only a line of the command tool reads it.
+HeardVoice: All static decision helpers are used on Windows; only the panel voice wrapper belongs to the Mac panel.
 InstalledAppEligibility: It tells apps from the helpers of macOS. The Start menu has only what a person opens.
 PaidCallLimitedTransport.limit: The Mac writes the default in full.
 InvocationConfiguration.typingTimeout: The Mac writes the default in full.
@@ -87,3 +86,4 @@ ScreenTree: UI Automation is asked for the page and what is inside it by itself,
 ScreenSource.isCaptureAllowed: There is no permission to take a picture. A screen out of reach says so in `ScreenSource.outOfReach`.
 ScreenSource.prepareCapture(_:): There is no permission to ask for, and nothing that is slow to start.
 TaintTracker: Each gate makes its own, and each session has its own gate, as on the Mac.
+WakeListener.settle(): Test-only helper already called through WakeController.settleForTesting() in Windows tests.

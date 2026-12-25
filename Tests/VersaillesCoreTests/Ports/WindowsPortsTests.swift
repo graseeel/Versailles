@@ -163,9 +163,14 @@ struct WindowsPortsTests {
         #expect(await Self.missing(Self.whole + more, from: "") != [])
     }
 
-    /// With the variable somewhere else, too.
-    @Test func whatIsSetInAnotherWayIsConnected() async {
-        let windows = Self.whole.replacingOccurrences(of: "dependencies.origin = ", with: "var held: Session.Dependencies? = dependencies\nheld?.origin = ")
+    /// The same object by another variable, which may be empty or come from a closure.
+    @Test(arguments: [
+        ("dependencies.origin = ", "var held: Session.Dependencies? = dependencies\nheld?.origin = "),
+        ("await session.hold()", "let held: Session? = session\nif let other = held { await other.hold() }"),
+        ("await session.hold()", "let make: @Sendable () -> Session = { session }\nlet other = make()\nawait other.hold()"),
+    ])
+    func whatIsHeldInAnotherWayIsConnected(_ was: String, _ became: String) async {
+        let windows = Self.whole.replacingOccurrences(of: was, with: became)
         #expect(windows != Self.whole)
         #expect(await Self.missing(windows) == [])
     }

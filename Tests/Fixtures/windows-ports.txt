@@ -77,6 +77,7 @@ SpeechPrewarming: V49
 
 [7 microphone, shortcut and speech]
 AudioInputConfiguration.voiceProcessing: V13
+MicrophoneVoiceMemory: V14
 VoicePipeline.Dependencies.voiceHeard: V14
 
 [8a conversation by the shortcut]

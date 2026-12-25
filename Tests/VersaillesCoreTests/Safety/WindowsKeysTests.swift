@@ -44,18 +44,19 @@ private enum Desk {
 
     static func evaluation(
         _ action: Action, at target: TargetContext, said: String? = nil, by speaker: RequestSpeaker = .person, origin: ActionOrigin = .planner,
-        clipboard: ClipboardAssessment? = nil
+        clipboard: ClipboardAssessment? = nil, locale: String? = nil
     ) -> SafetyEvaluation {
         SafetyGate().evaluate(
-            step: ActionStep(id: UUID(), action: action, origin: origin), context: SafetyContext(target: target, clipboard: clipboard, now: now),
+            step: ActionStep(id: UUID(), action: action, origin: origin),
+            context: SafetyContext(target: target, clipboard: clipboard, now: now, locale: locale),
             taint: .contaminated(since: now, reasons: [.externalInstructions]), asksBefore: [], requestText: said, speaker: speaker)
     }
 
     static func press(
         _ line: String, at target: TargetContext, said: String? = nil, by speaker: RequestSpeaker = .person, origin: ActionOrigin = .planner,
-        clipboard: ClipboardAssessment? = nil
+        clipboard: ClipboardAssessment? = nil, locale: String? = nil
     ) throws -> SafetyEvaluation {
-        evaluation(.press(try key(line)), at: target, said: said, by: speaker, origin: origin, clipboard: clipboard)
+        evaluation(.press(try key(line)), at: target, said: said, by: speaker, origin: origin, clipboard: clipboard, locale: locale)
     }
 
     /// The question about a key, as the gate would ask it.
@@ -217,6 +218,38 @@ struct WindowsKeysTests {
         for key in ["ctrl+left", "ctrl+shift+left", "ctrl+home", "ctrl+end", "cmd+end", "cmd+down", "ctrl+shift+end", "ctrl+a", "ctrl+y", "ctrl+z"] {
             #expect(try Desk.press(key, at: text, by: speaker).verdict == .allow, "\(key) in a text")
         }
+    }
+
+    /// D4: "vai pro fim da página" never asks "Apertar ⌘End?", in any flow, on either system.
+    @Test("going to the end or the start never asks, in any flow")
+    func toTheEndOrStart() throws {
+        for flows in [Set<SensitiveFlow>(), [.documentEditing], [.messaging]] {
+            var target = Desk.file()
+            target.sensitiveFlows = flows
+            for key in ["ctrl+end", "cmd+end", "ctrl+home", "cmd+home"] {
+                #expect(try Desk.press(key, at: target, said: "vai pro fim da página").verdict == .allow, "\(key) \(flows)")
+            }
+            var mac = Desk.file(on: .mac)
+            mac.sensitiveFlows = flows
+            #expect(try Desk.press("cmd+end", at: mac, said: "go to the end of the page").verdict == .allow, "mac \(flows)")
+        }
+        // Over a loudspeaker the same keys still ask, as any key does there — but in the system's own words.
+        let asked = try Desk.press("ctrl+end", at: Desk.file(), by: .loudspeaker)
+        #expect(asked.verdict == .confirm, "\(asked.verdict)")
+        #expect(!asked.summary.contains("⌘"), "\(asked.summary)")
+    }
+
+    /// D12: a question asked in the language it was asked in, whatever the machine's language.
+    @Test("a confirmation is asked in the language of the request")
+    func questionLanguage() throws {
+        let english = try Desk.press("forward-delete", at: Desk.file(), said: "open the documents folder", locale: "en-US")
+        #expect(english.verdict == .confirm, "\(english.verdict): \(english.summary)")
+        #expect(english.summary.contains("Move"), "\(english.summary)")
+        #expect(english.summary.contains("Recycle Bin"), "\(english.summary)")
+        let portuguese = try Desk.press("forward-delete", at: Desk.file(), said: "abre a pasta de documentos", locale: "pt-BR")
+        #expect(portuguese.verdict == .confirm, "\(portuguese.verdict): \(portuguese.summary)")
+        #expect(portuguese.summary.contains("Mover"), "\(portuguese.summary)")
+        #expect(portuguese.summary.contains("Lixeira"), "\(portuguese.summary)")
     }
 
     @Test("Alt+← from a field of the page asks: what is written there goes with it")

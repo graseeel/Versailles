@@ -355,6 +355,10 @@ public actor SessionCoordinator {
     private var turnOwnTextIsThere = false
     /// What was selected in a field before the model selected some of it, to be selected again when what that was for gets no yes.
     private var turnSelectionBefore: (field: ScreenElement, text: FieldText)?
+    /// The field this turn changed a text in: all of it before the first step there, and after the last one (`ChangedText`).
+    private var turnChange: (field: ScreenElement, before: String, after: String?)?
+    /// The changes there are left to go back from, when this turn went back.
+    private var turnChangesLeft: [ChangedText]?
     /// The person asked for text where they are, and the planner is the one to write it (`WritingPlan.hint`).
     private var turnWritesWhereTheyAre = false
     /// Where the steps of this turn left the cursor.
@@ -2627,6 +2631,9 @@ public actor SessionCoordinator {
         turnOwnText = nil
         turnOwnTextIsThere = false
         turnSelectionBefore = nil
+        // A request that was stopped changed a text, and it was not kept: what comes before it is no longer what is there.
+        if turnChange != nil { dependencies.recentRequest.conversation.forgetChanges() }
+        (turnChange, turnChangesLeft) = (nil, nil)
         turnWritesWhereTheyAre = false
         turnCursor = .asTheyLeftIt
         turnFilledField = nil
@@ -2714,16 +2721,19 @@ public actor SessionCoordinator {
         }
         // Read before what may be of a player or of the screen: "continua", after some text, is of the text.
         let writing = isANewRequest ? whatIsAskedOfAText(transcript) : nil
+        // "Volta como estava", after a change of a text.
+        let goingBack = isANewRequest && mayBeAboutAText(transcript) ? dependencies.recentRequest.conversation.goingBack(
+            transcript, now: timeSource.now(), with: FastPathEngine(appResolver: applicationResolver)) : nil
 
-        let place = isANewRequest && turnItem == nil ? namedPlace(in: transcript) : nil
-        let isOfAText = writing != nil || place != nil
+        let place = isANewRequest && turnItem == nil && goingBack == nil ? namedPlace(in: transcript) : nil
+        let isOfAText = writing != nil || place != nil || goingBack != nil
 
         // "Vai pro meio", "pula 10": about the media only if a player is there, which the screen says.
         // "Vai para o Mail" said of the app stays the app's, even over a video in full screen.
         let asked = createdItemApplication == nil && turnConversation == nil && !isOfAText && !isUnaddressed
             ? FastPathEngine().playerRequest(transcript).flatMap { $0.isHeardWrong && Self.endsWithAnAppsName(transcript.text, applicationResolver) ? nil : $0 } : nil
         let ofTheirText = isANewRequest && asked == nil ? whatIsAskedOfTheirText(transcript) : nil
-        let isAboutAText = writing != nil || ofTheirText != nil
+        let isAboutAText = writing != nil || ofTheirText != nil || goingBack != nil
         let asSaid = transcript
 
         do {
@@ -2847,6 +2857,7 @@ public actor SessionCoordinator {
                 return
             }
 
+            if let goingBack, await putBack(goingBack, turnID: turnID, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) { return }
             if let place, await write(in: place, transcript: transcript, turnID: turnID, turnDeadline: turnDeadline,
                                       executedSteps: &executedSteps, generation: generation) { return }
             if isAboutAText {
@@ -3120,6 +3131,7 @@ public actor SessionCoordinator {
         // Talk nobody asked for, and what the person took back, say nothing about what comes next.
         if ["ignored", "declined"].contains(detail) || detail?.hasPrefix("interrupted") == true {
             if let screen { forgetWhereItIsPrivate(screen) }
+            if turnChange != nil { conversation.forgetChanges() }
             return
         }
         if suspiciousPage.markedFront != nil || turnScreenInstructionScore >= SafetyPolicy.default.injectionTaintThreshold
@@ -3169,7 +3181,8 @@ public actor SessionCoordinator {
             }
             return
         }
-        conversation.note(exchange, at: now, begun: turnTimesForgotten)
+        conversation.note(exchange, at: now, begun: turnTimesForgotten, changes: turnChangesLeft ?? changesOfTheText(after: conversation.changes(now: now)))
+        turnChange = nil
         diagnose("conversation exchanges=\(conversation.exchanges(now: now).count)")
         if turnReply == nil, turnText == nil, let screen { forgetWhereItIsPrivate(screen) }
         if case let .clock(_, language)? = thread {
@@ -6201,6 +6214,7 @@ public actor SessionCoordinator {
         // Hand over the very element the gate evaluated; the executor acts on it or refuses.
         var marked = ExistingTextProtection.marked(step, request: currentRequestText, mayBeNobody: currentSpeaker == .loudspeaker, mayBeForAnother: currentSpeaker == .overheard)
         marked.mayBreakTheLine = mayBreakTheLine
+        await keepWhatIsThere(before: step, in: resolvedElement)
         let target = scroll != nil && observationIsUnanswered ? nil : approvedTarget
         var executionResult = if reobserveAfter, afterwards.endsTheRequest, AfterStep.isClick(step.action) {
             await dependencies.executor.executeLastStep(
@@ -6255,6 +6269,7 @@ public actor SessionCoordinator {
                 turnCopiedIn = combo.key == "c" ? gateContext.focusedApp : nil
             }
             keepTyped(marked, into: resolvedElement, result: executionResult, frontApplication: gateContext.focusedApp)
+            if step.rationale != ActionStep.directWriteRationale { await keepWhatIsLeft(after: step.action) }
             if DeletingKeyGuard.choosesItem(step.action), let approvedTarget { turnSubject = approvedTarget }
             switch step.action {
             case .typeText, .setValue: turnFilledField = resolvedElement.flatMap { ExistingTextProtection.isMultiline($0) ? nil : $0 }
@@ -6270,6 +6285,7 @@ public actor SessionCoordinator {
         // A stop that waits for a change of text waits until here, where it is known how that ended, and never for the voice further on.
         (dependencies.executor as? any ChangingText)?.resultWasRead()
         if Task.isCancelled || activeTurnGeneration != generation {
+            if Self.changesAText(step.action) { dependencies.recentRequest.conversation.forgetChanges() }
             turnStoppedHalfway = executionResult.stoppedHalfway
             return .stopTurnInterrupted
         }
@@ -8186,6 +8202,7 @@ public actor SessionCoordinator {
             }
         }
         executedSteps += 1
+        if let lastAction { await keepWhatIsLeft(after: lastAction) }
         diagnose("direct write done pieces=\(pieces) chars=\(typedCharacters)\(isCut ? " cut" : "")")
         diagnoseMark("written")
         if typedCharacters == 0 {
@@ -9025,7 +9042,8 @@ public actor SessionCoordinator {
         if isDictated { return there?.selection == nil ? .asItIs : .at(.afterSelected) }
         let engine = FastPathEngine(appResolver: applicationResolver), said = engine.withoutTheCall(request)
         let asked = ExistingTextProtection.Asked(
-            said, writing: engine.writing(in: request, afterText: true), mayBeNobody: currentSpeaker == .loudspeaker, cursor: turnCursor)
+            said, writing: engine.writing(in: request, afterText: true), mayBeNobody: currentSpeaker == .loudspeaker, cursor: turnCursor,
+            before: dependencies.recentRequest.conversation.changes(now: timeSource.now()).map(\.before))
         // An editor that tells nothing of what it holds may still have something selected.
         return ExistingTextProtection.place(for: step.action, over: there ?? FieldText(whole: ""), asked: asked)
     }
@@ -9145,6 +9163,77 @@ public actor SessionCoordinator {
         turnTextField = field.id
         turnTextPlace = (field, start)
         turnFoundItsText = result.foundItsText == true
+    }
+
+    // MARK: - A text as it was before a change
+
+    /// Whether `action` may change a text by itself. A Return may send it: what is gone from the box then is no change to go back from.
+    private static func changesAText(_ action: Action) -> Bool {
+        switch action {
+        case .typeText, .setValue: true
+        case let .press(combo): DeletingKeyGuard.deletes(combo) || combo.isPaste || combo.key == "x" && combo.modifiers == [.command]
+        default: false
+        }
+    }
+
+    private func keepWhatIsThere(before step: ActionStep, in field: ScreenElement?) async {
+        guard turnChange == nil, turnChangesLeft == nil, Self.changesAText(step.action),
+              let field = field ?? WritingPlan.editor(on: currentObservation, named: nil), let app = field.app ?? currentObservation?.snapshot.app,
+              WritingPlan.isEditor(field, app: app), !WritingPlan.isEmpty(field), let there = await dependencies.executor.text(in: field) else { return }
+        turnChange = (field, there.whole, nil)
+    }
+
+    /// Read right after the step, before the person types any more.
+    private func keepWhatIsLeft(after action: Action) async {
+        guard let field = turnChange?.field, Self.changesAText(action) else { return }
+        turnChange?.after = await dependencies.executor.text(in: field)?.whole
+    }
+
+    /// The changes there are to go back from, with the one this turn made; nil when it made none, and none at all when nobody knows what it left.
+    private func changesOfTheText(after earlier: [ChangedText]) -> [ChangedText]? {
+        guard let turnChange else { return nil }
+        guard let after = turnChange.after, let app = turnChange.field.app ?? currentObservation?.snapshot.app else { return [] }
+        guard after != turnChange.before else { return nil }
+        let text = turnTexts.last { $0.app.map { Self.sameApplication($0, app) } == true && turnChange.before.contains($0.whole) }
+        guard var change = ChangedText(before: turnChange.before, after: after, app: app, text: text) else { return [] }
+        change.begins = turnRequest.flatMap { FastPathEngine(appResolver: applicationResolver).writing(in: $0.transcript.text, afterText: true) }?.kind == .compose
+        return earlier + [change]
+    }
+
+    /// Puts back the text there was before the last change, or before all of them, with no model. Only what the assistant put there goes away,
+    /// so nobody is asked. False: it is none of the texts it left there, and the request is decided as any other.
+    private func putBack(
+        _ going: GoingBack, turnID: UUID, turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
+    ) async -> Bool {
+        let changes = dependencies.recentRequest.conversation.changes(now: timeSource.now())
+        guard let field = WritingPlan.editor(on: currentObservation, named: nil), let app = field.app ?? currentObservation?.snapshot.app,
+              let there = await dependencies.executor.text(in: field)?.whole,
+              let before = ChangedText.goBack(going, from: there, in: app, after: changes) else { return false }
+        await dependencies.router.cancelSpeculation()
+        guard canContinueGeneration(generation) else { return true }
+        diagnose("text put back changes=\(changes.count - before.left.count)")
+        await emitTiming(stage: .routeDecided, detail: "putBack")
+        // With the step refused or stopped, there is as much to go back from as before.
+        turnChangesLeft = changes
+        var step = ActionStep(
+            id: UUID(), action: .typeText(text: before.whole, into: .focused), rationale: ActionStep.directWriteRationale, origin: .planner,
+            provenance: StepProvenance(textFromScreen: true, snapshotGeneration: currentObservation?.generation ?? 0))
+        (step.textPlacement, step.takesOnlyItsOwnText) = (ChangedText.isBlank(there) ? nil : .instead(of: there), true)
+        let result = await runSingleStep(step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation, reobserveAfter: false)
+        guard await goesOn(after: result, generation: generation) else { return true }
+        turnChangesLeft = before.left
+        // "Mais curto", said next, is of the text that is there again, and that one is whose it was.
+        turnText = before.text ?? turnText.map { typed in
+            var text = typed
+            text.isOfThePerson = true
+            return text
+        }
+        turnTextPlace = (field, nil)
+        launchDetachedTeardownIfActive(generation: generation)
+        guard canContinueGeneration(generation) else { return true }
+        await emitTiming(stage: .turnFinished, turnID: turnID, detail: "done")
+        await transition(to: .idle, detail: nil, expectedGeneration: generation)
+        return true
     }
 
     /// The assistant's text that `asked` is about, as the field holds it now. When the last one is gone ("desfaz"), the one before it that

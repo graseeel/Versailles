@@ -1077,8 +1077,10 @@ public struct ActionExecutor: Sendable {
                 await tracker.markEffectApplied()
                 return
             }
+            let key = await asThisMacTakesIt(combo, in: app, approved: approvedTarget)
+            try Task.checkCancellation()
             await tracker.use(.keys)
-            try await input.execute(.press(combo))
+            try await input.execute(.press(key))
             await tracker.markEffectApplied()
 
         case let .press(combo):
@@ -2116,6 +2118,25 @@ public struct ActionExecutor: Sendable {
     /// Return, Enter, the space bar and the two delete keys act on whatever has the focus, modifiers or not.
     private static func actsOnFocus(_ combo: KeyCombo) -> Bool {
         ["return", "enter", "space", "delete", "forward-delete"].contains(combo.key.lowercased())
+    }
+
+    /// The start and the end of a text, asked for with the keys of other systems: Command or Control with Home or End. In a text of a Mac
+    /// those only scroll, so the cursor stays where it was and what is typed next goes in there. The ones that move it have the arrows. A
+    /// sheet, a list and a page take the others as they come, and a shell goes to its marks with the arrows.
+    private func asThisMacTakesIt(_ combo: KeyCombo, in app: AppRef, approved: ScreenElement?) async -> KeyCombo {
+        guard let arrow = ["home": "up", "end": "down"][combo.key], !combo.modifiers.isDisjoint(with: [.command, .control]),
+              !combo.modifiers.contains(.option), !KnownApplications.isTerminal(app.bundleID),
+              let focused = await focusedNow(in: app) ?? approved, focused.role != .comboBox, Self.takesText(focused) else { return combo }
+        return (try? KeyCombo(
+            key: Self.movesWithHomeAndEnd(app) ? combo.key : arrow, modifiers: combo.modifiers.subtracting([.control]).union([.command]))) ?? combo
+    }
+
+    private func focusedNow(in app: AppRef) async -> ScreenElement? { try? await accessibility.focusedElementNow(in: app) }
+
+    /// Applications that move the cursor with Command and End, and do something else with the arrows: the next paragraph, the source of a name.
+    private static func movesWithHomeAndEnd(_ app: AppRef) -> Bool {
+        guard let id = app.bundleID?.lowercased() else { return false }
+        return id == "com.microsoft.word" || id == "com.google.android.studio" || id.hasPrefix("com.jetbrains.")
     }
 
     private static func takesText(_ element: ScreenElement) -> Bool {

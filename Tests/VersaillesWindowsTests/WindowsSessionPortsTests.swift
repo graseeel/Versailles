@@ -129,24 +129,41 @@ struct WindowsSessionPortsTests {
         #expect(bench.router.directTextStream(instruction: "corrige de novo", revising: text, isAgain: true, locale: "pt-BR") != nil)
     }
 
-    /// What a failure report has to go on: the kind of what stopped a request and the verb of each action, never the words.
-    @Test(.timeLimit(.minutes(1))) func theRecordSaysWhyARequestStoppedAndNothingThatWasSaid() async throws {
-        let bench = try await SessionBench([.jev(), .anthropic()])
+    /// What a failure report has to go on: the kind of what stopped a request and the verb of each action, never the words. With the
+    /// privacy option off, nothing at all.
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func theRecordSaysWhyARequestStoppedAndNothingThatWasSaid(isKept: Bool) async throws {
+        let bench = try await SessionBench([.jev(), .anthropic()]), suite = "versailles-win-tests-\(UUID().uuidString)"
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        // A record and an option of its own: the ones of this computer are everybody's.
+        let settings = try #require(UserDefaults(suiteName: suite)), told = Locked<[String]>([])
+        defer {
+            settings.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        settings.set(isKept, forKey: FailureLogStore.defaultsKey)
+        let trace = WindowsTrace.open(in: folder, suite: suite)
+        var hooks = WindowsSessionAssembly.TestHooks()
+        hooks.log = { line in
+            trace.append(line)
+            told.update { $0.append(line) }
+        }
+        bench.assembly.use(hooks)
         await bench.assembly.ensureSession()
         let step = ActionStep(id: UUID(), action: .typeText(text: "frase inventada", into: nil), origin: .planner)
-        // The record outlives a run: only what this one marked counts.
-        let run = Int.random(in: 1_000...999_999)
-        await bench.assembly.eventBus.publish(.stepFinished(step, .failed(reason: "no window \(run)")))
-        await bench.assembly.eventBus.publish(.failure(.http(status: run, bodyPreview: "corpo inventado")))
-        let file = FailureLogStore.defaultDirectory().appendingPathComponent(TraceLogFile.activeFilename)
-        var written = ""
-        while !written.contains("session failure kind=http-\(run)"), !Task.isCancelled {
-            try await Task.sleep(for: .milliseconds(20))
-            WindowsTrace.flush()
-            written = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        await bench.assembly.eventBus.publish(.stepFinished(step, .failed(reason: "no window")))
+        await bench.assembly.eventBus.publish(.failure(.http(status: 503, bodyPreview: "corpo inventado")))
+        while !told.value.contains("session failure kind=http-503"), !Task.isCancelled { try await Task.sleep(for: .milliseconds(20)) }
+        trace.flush()
+        let file = folder.appendingPathComponent(TraceLogFile.activeFilename)
+        if isKept {
+            let written = try String(contentsOf: file, encoding: .utf8)
+            #expect(written.contains("step failed action=type origin=planner reason=no window"))
+            #expect(written.contains("session failure kind=http-503"))
+            #expect(!written.contains("frase inventada") && !written.contains("corpo inventado"))
+        } else {
+            #expect(!FileManager.default.fileExists(atPath: file.path))
         }
-        #expect(written.contains("step failed action=type origin=planner reason=no window \(run)"))
-        #expect(!written.contains("frase inventada") && !written.contains("corpo inventado"))
         await bench.assembly.stop()
     }
 }

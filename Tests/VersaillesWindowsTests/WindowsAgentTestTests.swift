@@ -308,14 +308,23 @@ struct WindowsAgentTestTests {
     private static let app = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("VersaillesWinApp.exe")
 
     @Test("opened by its icon, with no console, the app still keeps its log",
-          .enabled(if: FileManager.default.fileExists(atPath: Self.app.path)), .timeLimit(.minutes(1)))
-    func theInstalledAppKeepsItsLog() async throws {
+          .enabled(if: FileManager.default.fileExists(atPath: Self.app.path)), .timeLimit(.minutes(1)), arguments: [true, false])
+    func theInstalledAppKeepsItsLog(isKept: Bool) async throws {
         let bench = try Bench(), folder = bench.options().reportDirectory
         defer { bench.end() }
         // Ends before any window: there is no such recording.
         let missing = bench.folder.appendingPathComponent("nada.wav").path
-        #expect(await exitCode(of: Self.app, ["--agent-test-audio", missing, "--agent-test-report", folder.path], on) == 1)
+        // The privacy option and the folder of the record are of this launch alone.
+        let option = ["-\(FailureLogStore.defaultsKey)", isKept ? "YES" : "NO"], own = on.merging(["LOCALAPPDATA": bench.folder.path]) { $1 }
+        #expect(await exitCode(of: Self.app, ["--agent-test-audio", missing, "--agent-test-report", folder.path] + option, own) == 1)
+        let trace = FailureLogStore.defaultDirectory(environment: own).appendingPathComponent(TraceLogFile.activeFilename)
+        guard isKept else {
+            #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("result.json").path), "it ran to its end")
+            #expect(!FileManager.default.fileExists(atPath: trace.path))
+            return
+        }
         #expect(try String(contentsOf: folder.appendingPathComponent("log.txt"), encoding: .utf8).contains("agent test: error"))
+        #expect(try String(contentsOf: trace, encoding: .utf8).contains("agent test: error"))
     }
 
     @Test func thePaidCallLimitIsSignaledOnceByTheTransport() async throws {

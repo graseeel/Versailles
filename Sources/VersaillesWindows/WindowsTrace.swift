@@ -7,10 +7,14 @@ import VersaillesRuntime
 /// in `%LOCALAPPDATA%\Versailles` all happen on a background utility queue so audio and
 /// keyboard paths never block.
 enum WindowsTrace {
-    private static let file = TraceLogFile(
-        directoryURL: FailureLogStore.defaultDirectory(),
-        isEnabled: { UserDefaults.standard.bool(forKey: FailureLogStore.defaultsKey) }
-    )
+    private static let file = open(in: FailureLogStore.defaultDirectory())
+
+    /// `suite`: whose settings have the privacy option, read again at each line. Nil: the app's.
+    static func open(in directory: URL, suite: String? = nil) -> TraceLogFile {
+        TraceLogFile(directoryURL: directory, isEnabled: {
+            (suite.flatMap { UserDefaults(suiteName: $0) } ?? .standard).bool(forKey: FailureLogStore.defaultsKey)
+        })
+    }
 
     static func log(_ line: String) {
         file.append(line) { formatted in

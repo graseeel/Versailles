@@ -10,10 +10,13 @@ import VersaillesTestSupport
 struct EndOfTextKeysTests {
     private static let list = "Lista de compras: arroz, feijão e leite."
 
-    private static func press(_ combo: KeyCombo, in app: AppRef, by reader: any AccessibilityReader, _ input: any InputDriver, target: ScreenElement? = nil) async -> ActionOutcome {
+    private static func press(
+        _ combo: KeyCombo, in app: AppRef, by reader: any AccessibilityReader, _ input: any InputDriver,
+        target: ScreenElement? = nil, system: HostSystem = .current
+    ) async -> ActionOutcome {
         let executor = ActionExecutor(
             input: input, applications: FakeApplicationController(runningApplications: [app]), accessibility: reader, clock: RecordingClock(),
-            style: { ActionStyle(typingMode: .fastTyping, visibility: .foreground) })
+            style: { ActionStyle(typingMode: .fastTyping, visibility: .foreground) }, system: system)
         let step = ActionStep(id: UUID(), action: .press(combo), origin: .planner)
         return await executor.executeStep(step, approvedTarget: target, approvedDropTarget: nil, approvedApplication: app).outcome
     }
@@ -104,5 +107,41 @@ struct EndOfTextKeysTests {
         #expect(await Self.press(combo, in: editor.app, by: editor, editor, target: editor.screen.snapshot.elements.first) == .success)
         let line = try Action.press(combo).line
         #expect(editor.sent.map { "press " + $0 } == [line])
+    }
+
+    @Test("Page-end keys read the screen to focus the page only on Windows")
+    func pageEndReadsTheScreenOnlyOnWindows() async throws {
+        let app = AppRef(bundleID: "com.example.browser", name: "Browser", pid: 721)
+        let page = ScreenElement(
+            id: ElementID(rawValue: "page"), role: .other, rawRole: "AXWebArea", label: "Página",
+            frame: Rect(x: 0, y: 80, width: 1200, height: 800), isEnabled: true, actions: ["AXFocus"], app: app
+        )
+        let button = ScreenElement(
+            id: ElementID(rawValue: "b1"), role: .button, rawRole: "AXButton", label: "Menu",
+            frame: Rect(x: 20, y: 10, width: 80, height: 30), isEnabled: true, isFocused: true, actions: ["AXPress"], app: app
+        )
+        let screen = AccessibilitySnapshot(
+            app: app, windowTitle: "Página", elements: [page, button],
+            capturedAt: Date(timeIntervalSince1970: 0), focusedElement: button.id
+        )
+        let cases: [(KeyCombo, ScreenElement?)] = [
+            (try KeyCombo(key: "down", modifiers: [.command]), nil),
+            (try KeyCombo(key: "end"), button),
+        ]
+        for (combo, target) in cases {
+            for system in HostSystem.allCases {
+                let reader = FakeAccessibilityReader(snapshots: [screen], frontmost: app)
+                let driver = FakeInputDriver()
+                #expect(await Self.press(combo, in: app, by: reader, driver, target: target, system: system) == .success, "\(system) \(combo)")
+                #expect(driver.recordedPrimitives() == [.press(combo)], "\(system) \(combo)")
+                if system == .mac {
+                    #expect(reader.recordedQueries().isEmpty, "\(combo)")
+                    #expect(reader.recordedActions().isEmpty, "\(combo)")
+                } else {
+                    #expect(reader.recordedQueries().count == 1, "\(combo)")
+                    #expect(reader.recordedActions() == [RecordedAccessibilityAction(kind: .perform, element: page.id, value: "AXFocus")], "\(combo)")
+                }
+            }
+        }
     }
 }

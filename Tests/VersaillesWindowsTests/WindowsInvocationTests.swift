@@ -154,9 +154,9 @@ private final class SlowVoice: AudioInput, SpeechToTextProvider {
     }
 
     func end() async {
-        clock.letGo()
         await assembly.stop()
         await recording.stop()
+        clock.letGo()
         host.stop()
         hints.removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: folder)

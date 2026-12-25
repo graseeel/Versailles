@@ -42,9 +42,11 @@ struct WindowsInstalledApplicationsMonitorTests {
         let catalog = InstalledAppsCatalog(initialApps: [notepad])
         let reading = Reading([notepad, editor]), clock = Clock()
         let monitor = WindowsInstalledApplicationsMonitor(catalog: catalog, read: reading.read, now: { clock.now })
+        // Subscribed before the refresh: one that ends first would leave nothing to wait for.
+        let updates = monitor.updates()
         let received = Task {
             var snapshots: [[InstalledApp]] = []
-            for await apps in monitor.updates() {
+            for await apps in updates {
                 snapshots.append(apps)
                 if snapshots.count == 2 { break }
             }

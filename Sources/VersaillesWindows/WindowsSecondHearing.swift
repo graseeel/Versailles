@@ -35,6 +35,14 @@ enum WindowsSecondHearing {
             let grammar = SecondHearing.Grammar(fastPath, locale: first.locale, line: recentLine())
             return SecondHearing.rescues(second.text, from: first.text, grammar: grammar,
                                          isAnotherLanguage: { HeardLanguage.isPlainlyAnother($0) })
-        }))
+        }), clock: ContinuousWakeClock(), decided: { outcome in
+            // No words: only whose reading stood, whether the second came, and the times.
+            WindowsTrace.log("second hearing: stood=\(outcome.stood.rawValue) waited=\(outcome.waited.inMilliseconds) ms"
+                + " read=\(outcome.second != nil) heard=\(outcome.secondSound.inMilliseconds) ms")
+        })
     }
+}
+
+private extension Duration {
+    var inMilliseconds: Int { Int(self / .milliseconds(1)) }
 }

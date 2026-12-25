@@ -46,12 +46,14 @@ struct PlayByName: Equatable {
     static let resultsNote = "The search results for what was asked are already open. Do not open the search again: press the result that is it and make sure it plays."
 
     static func read(_ transcript: Transcript, front: AppRef?, windowTitle: String? = nil) -> PlayByName? {
-        guard OrdinalReference.parse(transcript.text) == nil,
+        // "Toca o terceiro da lista" is one of those in view: nothing is called so.
+        guard OrdinalReference.parse(transcript.text) == nil, OrdinalReference.position(inTheList: transcript.text) == nil,
               JevOnlyClauses.split(transcript.text).count == 1,
               PlaybackRequest.orderAfterPlaying(transcript.text) == nil else { return nil }
         // "Abre o de baixo", "toca o vídeo de cima": one of those in view by where it is, with no name to search for.
         if let place = ShownByName.Offer.place(askedFor: transcript.text) {
-            return PlayByName(query: "", page: nil, site: "", namesTheKind: true, asksWhich: true, place: place)
+            let saysVideo = allWords(transcript.text).contains(where: namesMedia)
+            return PlayByName(query: "", page: nil, site: "", namesTheKind: saysVideo, asksWhich: true, place: place)
         }
         let words = transcript.text.split(whereSeparator: \.isWhitespace)
             .map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?\"")) }
@@ -366,7 +368,7 @@ struct PlayByName: Equatable {
             return !ads.contains(index) && item.title != nil && abs(item.frame.minX - left) <= 24
                 && !isCollection(item.text, terms: terms)
                 && !isShort(item.text, beside: owned[index] ?? [])
-                && OrdinalTargeting.hasDuration(item, in: items, snapshot: snapshot)
+                && OrdinalTargeting.hasDuration(item, in: items, snapshot: snapshot, owned: owned)
                 // Side by side with another one: a shelf of the page, not its list.
                 && !items.contains { $0.element.id != item.element.id && OrdinalTargeting.sameRow($0.frame, item.frame) }
         }
@@ -414,10 +416,8 @@ struct PlayByName: Equatable {
     }
 
     static func shownTitle(_ words: String) -> String {
-        let text = onOneLine(words)
-        guard OrdinalTargeting.endsWithLength(text),
-              let length = text.range(of: writtenLength, options: [.regularExpression, .caseInsensitive]) else { return text }
-        return String(text[..<length.lowerBound])
+        let text = onOneLine(words), said = PageText.of(text)
+        return said.endsWithLength ? said.withoutLength ?? text : text
     }
 
     /// A karaoke, cover or live version, by what its title says, when the name asked for does not say so.
@@ -594,11 +594,6 @@ struct PlayByName: Equatable {
     private static let spokenLength: String = {
         let part = "[0-9]+ (?:hora|horas|minuto|minutos|segundo|segundos|hour|hours|minute|minutes|second|seconds)"
         return "^" + part + "(?: (?:e |and )?" + part + ")*$"
-    }()
-    /// The same at the end of a title as it is written, with what parts it from the title.
-    private static let writtenLength: String = {
-        let part = #"[0-9]+\s+(?:horas?|minutos?|segundos?|hours?|minutes?|seconds?)"#
-        return #"[\s,;:.\-–—|(]*\b"# + part + #"(?:,?\s+(?:e\s+|and\s+)?"# + part + #")*[\s.)]*$"#
     }()
     private static let shortMarks: Set<String> = ["shorts"]
     private static let otherBlocks = [

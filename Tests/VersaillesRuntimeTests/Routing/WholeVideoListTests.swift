@@ -103,7 +103,7 @@ struct WholeVideoListTests {
 }
 
 /// What the router does with a request in front of the page, with no model to ask.
-private func routed(_ text: String, on page: AccessibilitySnapshot) async throws -> String {
+func routedInFront(_ text: String, on page: AccessibilitySnapshot) async throws -> String {
     let jev = FakeDecisionProvider(answers: [:])
     let engine = TurnRouterEngine(decisionProvider: jev, generator: nil, plannerSpeculationEnabled: false)
     let decision = try await engine.route(
@@ -121,6 +121,8 @@ private func routed(_ text: String, on page: AccessibilitySnapshot) async throws
     default: return "model"
     }
 }
+
+private func routed(_ text: String, on page: AccessibilitySnapshot) async throws -> String { try await routedInFront(text, on: page) }
 
 private func which(_ cards: Range<Int>) -> String { SpokenMessages.whichToPlay(VideoGrid.cards[cards].map(\.title), naming: 3) }
 
@@ -167,7 +169,7 @@ struct VideoPositionTests {
         #expect(try await routed(text, on: VideoGrid.page()) == "press t\(card)")
     }
 
-    @Test("the screen is read without its picture for a position and a place", arguments: ["abre o último", "o terceiro da lista", "abre o segundo vídeo"])
+    @Test("the screen is read without its picture for a position and a place", arguments: ["abre o último", "o terceiro da lista", "abre o segundo vídeo", "abre o de baixo", "clica no de cima", "open the bottom one"])
     func need(_ text: String) {
         let engine = TurnRouterEngine(decisionProvider: nil, generator: nil, plannerSpeculationEnabled: false)
         #expect(engine.screenNeed(OrdinalFixtures.transcript(text), context: RoutingContext(sessionOpen: true)) == .tree)

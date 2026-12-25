@@ -17,6 +17,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <string>
 
 namespace {
@@ -60,8 +61,13 @@ char* versailles_strdup(const char* text) { return _strdup(text); }
 char* versailles_strdup(const char* text) { return strdup(text); }
 #endif
 
+// The start of SherpaOnnxOfflineRecognizerResult, in the same versions.
 struct Result {
-    const char* text; // the fields after it are not read
+    const char* text;
+    const float* timestamps; // one for each token, in seconds
+    int32_t count;
+    const char* tokens;
+    const char* const* tokenList; // the fields after it are not read
 };
 
 struct Engine {
@@ -169,7 +175,18 @@ char* versailles_win_parakeet_transcribe(void* handle, const float* samples, int
     engine->accept(stream, sample_rate, samples, count);
     engine->decode(engine->recognizer, stream);
     const Result* result = engine->result(stream);
-    char* text = result && result->text ? versailles_strdup(result->text) : nullptr;
+    char* text = nullptr;
+    if (result && result->text) {
+        std::ostringstream heard;
+        heard.imbue(std::locale::classic());
+        heard << result->text << '\n';
+        // A word starts at the piece that brings the space before it.
+        for (int32_t at = 0; result->timestamps && result->tokenList && at < result->count; ++at) {
+            const char* piece = result->tokenList[at];
+            if (piece && (piece[0] == ' ' || std::strncmp(piece, "\xE2\x96\x81", 3) == 0)) heard << result->timestamps[at] << ' ';
+        }
+        text = versailles_strdup(heard.str().c_str());
+    }
     if (result) engine->destroyResult(result);
     engine->destroyStream(stream);
     return text;

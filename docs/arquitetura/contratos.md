@@ -509,4 +509,5 @@ As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realist
 - `RoutingMetrics.pressedMenuItem` (Runtime): um item de menu já fez o pedido, ou o começo dele. Sem passos a dar, não há o que explicar.
 - `SearchSite.isTold` (Core): se o modelo fica sabendo da página de busca do site. Com `false`, só os comandos locais a usam, e o texto fixo do pedido não cresce.
 - `SystemNames` (Core, só dentro do pacote): como a pessoa chama o computador, o sistema e o navegador dele, para os textos que todos os sistemas mostram.
+- `VoiceIO.isListening` (Runtime): se o microfone da sessão está aberto. Numa sessão que lê o próprio microfone, é o que diz se ela já ouve um “pare” e uma resposta, ou se precisa do microfone que só ouve isso. Quem não implementa responde que sim, como antes.
 - Linux: nenhum protocolo novo. `VersaillesLinux` cumpre os de `VersaillesPlatform` e compartilha com o Windows a sessão, a voz e os Ajustes. Ver [`linux.md`](linux.md).

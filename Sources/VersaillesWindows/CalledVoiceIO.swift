@@ -21,6 +21,7 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     private let wordsCount: @Sendable () -> Bool
     private let lock = NSLock()
     private var opening = Next.answer
+    private var called = RequestOrigin.shortcut
     private var next = Next.anybody
     private var open = false
     private var talking = false
@@ -37,8 +38,11 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
         self.wordsCount = wordsCount
     }
 
-    /// The person pressed the button: a conversation starts, and the next microphone to open is for their request.
-    func press() { lock.withLock { (opening, conversing) = (.request, true) } }
+    /// The person pressed the button, or said the name: a conversation starts, and the next microphone to open is for their
+    /// request.
+    func press(by origin: RequestOrigin = .shortcut) { lock.withLock { (opening, conversing, called) = (.request, true, origin) } }
+    /// The request came with the name: the conversation starts after it.
+    func converse() { lock.withLock { conversing = true } }
     /// The next microphone to open goes on with the conversation.
     func goOn() { lock.withLock { opening = .anybody } }
     func endConversation() { lock.withLock { conversing = false } }
@@ -47,6 +51,7 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
 
     var isConversing: Bool { lock.withLock { conversing } }
     var isOpen: Bool { lock.withLock { open } }
+    var isListening: Bool { isOpen }
     /// Somebody is in the middle of a sentence.
     var isHearing: Bool { lock.withLock { open && talking } }
 
@@ -83,11 +88,15 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
 
     private func judged(_ heard: Transcript) async -> Transcript? {
         var transcript = heard
-        let (saidFor, answers) = lock.withLock {
+        let (saidFor, answers, called, overSound) = lock.withLock {
             defer { if heard.isFinal { next = .anybody } }
-            return (next, asking)
+            return (next, asking, self.called, heardSound)
         }
-        if saidFor == .request { transcript.origin = .shortcut }
+        if saidFor == .request {
+            transcript.origin = called
+            // A video may say the name too, and what comes after it.
+            if called == .wakePhrase { transcript.soundWhileSaid = overSound }
+        }
         guard saidFor == .anybody, heard.isFinal else { return transcript }
         if StopPhrases.isStop(normalized: TextNormalizer.normalize(heard.text), config: .default) { return transcript }
         // An answer keeps its own proof of who said it.

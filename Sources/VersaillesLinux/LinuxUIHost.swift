@@ -38,7 +38,10 @@ public final class LinuxUIHost: @unchecked Sendable {
             shell.events { [weak self] kind, details in self?.heard(kind, details) },
             // The extension leaves when the screen locks and comes back after: it knows nothing of us then.
             SessionBus.session.listen(from: "org.freedesktop.DBus", interface: "org.freedesktop.DBus", member: "NameOwnerChanged") { [weak self] signal in
-                if signal.values[0]?.text == GnomeShell.name, signal.values[2]?.text?.isEmpty == false { self?.attach() }
+                if signal.values[0]?.text == GnomeShell.name, signal.values[2]?.text?.isEmpty == false {
+                    self?.attach()
+                    self?.act(.personReturned)
+                }
             },
         ]
         attach()

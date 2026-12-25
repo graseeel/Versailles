@@ -53,7 +53,8 @@ struct AnswerByVoiceTests {
 
         /// `labels`: the buttons a plan clicks, one after the other. Each asks.
         /// The text of the screen went to the model, as in every request it plans. `injection`: how much it looks like orders.
-        init(_ labels: [String] = ["Enviar"], reading: Duration? = nil, injection: Double? = nil, shortcut: String? = nil) {
+        init(_ labels: [String] = ["Enviar"], reading: Duration? = nil, injection: Double? = nil, shortcut: String? = nil,
+             isListening: Bool = true) {
             let app = AppRef(bundleID: "com.google.Chrome", name: "Google Chrome", pid: 41)
             let buttons = labels.enumerated().map { index, label in
                 ScreenElement(id: ElementID(rawValue: "b\(index)"), role: .button, rawRole: "AXButton", title: label,
@@ -65,7 +66,7 @@ struct AnswerByVoiceTests {
                 focusedApp: app, elementOwners: Dictionary(uniqueKeysWithValues: buttons.map { ($0.id, app) }), containsScreenReadText: true))
             observer = FakeObserver(snapshot: snapshot, reobserveHandler: { _, _ in read })
             screen = read
-            voice = FakeVoiceIO(speakDelay: reading ?? .zero)
+            voice = FakeVoiceIO(speakDelay: reading ?? .zero, isListening: isListening)
             microphone = LeftMicrophone(base: audio)
             listener = StopOnlyListener(audioInput: microphone, recognizer: recognizer, names: { WakePhraseDetector(phrases: ["Versailles"]) },
                                         clock: time.source)
@@ -379,6 +380,24 @@ struct AnswerByVoiceTests {
         bench.time.advance(by: .seconds(5))
         await turn.value
         #expect(await bench.executor.executedSteps.isEmpty)
+        await bench.end(turn)
+    }
+
+    @Test("a session that reads its own microphone listens for the answer to a request by name only while that one is closed", arguments: [true, false])
+    func ownMicrophone(isOpen: Bool) async {
+        let bench = Bench(isListening: isOpen)
+        await bench.coordinator.start(monitorVoice: true)
+        let turn = await bench.ask(.wakePhrase)
+        if isOpen {
+            bench.time.advance(by: .seconds(2))
+            await bench.staysAsking()
+            #expect(await bench.recognizer.sessions.isEmpty)
+        } else {
+            await bench.listening()
+            await bench.say("confirmar")
+            await bench.settle()
+            #expect(await bench.runs())
+        }
         await bench.end(turn)
     }
 

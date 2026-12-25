@@ -537,8 +537,10 @@ actor FakeVoiceIO: VoiceIO {
     private(set) var spokenTexts: [String] = []
     private(set) var stopSpeakingCount = 0
     private var speakDelay: Duration
+    nonisolated let isListening: Bool
 
-    init(speakDelay: Duration = .zero) {
+    init(speakDelay: Duration = .zero, isListening: Bool = true) {
+        self.isListening = isListening
         let (stream, continuation) = AsyncStream.makeStream(
             of: VoiceEvent.self,
             bufferingPolicy: .bufferingNewest(64)

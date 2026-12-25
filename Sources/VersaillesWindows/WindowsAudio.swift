@@ -153,7 +153,7 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
         }
     }
 
-    private static func nowNanos() -> UInt64 {
+    static func nowNanos() -> UInt64 {
         UInt64(Date().timeIntervalSince1970 * 1_000_000_000)
     }
 }

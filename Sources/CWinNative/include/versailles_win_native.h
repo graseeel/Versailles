@@ -107,7 +107,8 @@ int versailles_win_sapi_synthesize(
 // --- Parakeet: speech to text on this computer ------------------------------
 // folder_utf8 holds the model and the sherpa-onnx engine. NULL when it cannot be loaded. Takes 2-3 s.
 void* versailles_win_parakeet_load(const char* folder_utf8, int threads);
-// The words in mono samples from -1 to 1, or NULL when it failed. One call at a time. Release with versailles_win_free.
+// The words in mono samples from -1 to 1 and, in a second line, the second where each word starts; NULL when it failed.
+// One call at a time. Release with versailles_win_free.
 char* versailles_win_parakeet_transcribe(void* handle, const float* samples, int count, int sample_rate);
 void versailles_win_parakeet_unload(void* handle);
 

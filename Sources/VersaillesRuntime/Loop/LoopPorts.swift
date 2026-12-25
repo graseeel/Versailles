@@ -795,9 +795,15 @@ public protocol VoiceIO: Sendable {
     func speak(_ text: String, voice: String?, locale: String) async throws
     /// Stops any in-flight speech playback immediately.
     func stopSpeaking() async
+    /// Whether its microphone is open. A session that takes its words from `events` hears a "pare" and an answer there, and
+    /// needs no other one only while it is.
+    var isListening: Bool { get }
 }
 
 extension VoiceIO {
+    /// For who keeps it open through the whole session.
+    public var isListening: Bool { true }
+
     /// Default error source for conformers that never fail while listening: a stream
     /// that simply never yields, so consumers can subscribe unconditionally.
     public var errors: AsyncStream<VersaillesError> {

@@ -38,6 +38,14 @@ A leitura da tela é por AT-SPI, o barramento dos leitores de tela, falado diret
 - **Documento do Writer** é um campo só, com o texto dos parágrafos que aparecem. No AT-SPI cada parágrafo tem o foco sozinho, e cada Enter cria outro.
 - **Menus fechados** têm a árvore inteira montada em programas grandes; a leitura para no estado do que não aparece.
 
+## Voz
+
+- **O modelo** (Parakeet, pelo sherpa-onnx) é um só para o app inteiro e sai da memória 5 min depois do último uso. Fica enquanto “Manter a voz sempre pronta” ou “Acionar pela voz” está ligado (cerca de 1 GB). A sessão que o usa é a do Mac, `ParakeetSpeechSession`.
+- **Uma thread.** Com mais, o motor gira meio segundo depois de cada leitura: quatro gastavam 4,9 s de processador para ler 3 s de som, e uma gasta 0,18 s.
+- **O idioma.** O modelo descobre o idioma pelo som, e uma frase curta não basta: “para” saía “But”, e o nome, “Версай”. `ParakeetOpening` põe antes do som algumas palavras do eSpeak no idioma da pessoa e tira do texto o que veio delas.
+- **Chamar pelo nome.** `NameListening` é o `WakeListener` do Mac com o microfone daqui. Parado, só mede o volume (1% de um núcleo); o modelo só lê quando alguém fala. Fecha com a tela bloqueada e nunca usa um reconhecedor de fora.
+- **Durante um pedido** feito pela voz, `StopOnlyListener` escuta só o que o interrompe e a resposta de uma pergunta.
+
 ## Protocolo da extensão
 
 Nome `dev.versailles.Shell`, objeto `/dev/versailles/Shell`. `Call(método, argumentos em JSON)` devolve JSON; `Picture(arquivo, cursor)` escreve um PNG no arquivo recebido; o sinal `Event(tipo, detalhes em JSON)` vai só para quem chamou `Watch` ou `Attach`. Os métodos estão em `METHODS`, no `extension.js`.

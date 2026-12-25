@@ -24,6 +24,8 @@ public actor WindowsSettings {
         /// The person's yes to the notice about their Claude plan.
         var acceptsClaudeRisk: @Sendable () async -> Bool = { false }
         var setSilent: @Sendable (Bool) async -> Void = { _ in }
+        /// The voice that stays loaded, or the listening for the name.
+        var voiceSettingsChanged: @Sendable () async -> Void = {}
         /// False when another program has it: the one before stays.
         var setShortcut: @Sendable (WindowsShortcut, _ name: String) -> Bool = { _, _ in true }
         var test: @Sendable (ConfiguredProvider) async -> ProviderConnectionReport
@@ -91,6 +93,7 @@ public actor WindowsSettings {
             sessionPartsChanged: { assembly.sessionPartsChanged() },
             acceptsClaudeRisk: { await Self.askAboutClaudeRisk(host) },
             setSilent: { await assembly.setSilentMode($0) },
+            voiceSettingsChanged: { await assembly.voiceSettingsChanged() },
             setShortcut: { host.setShortcut($0, name: $1) },
             test: { await ProviderConnectionTester(secretStore: assembly.secrets, transport: URLSessionTransport()).test($0) }))
     }
@@ -164,6 +167,12 @@ public actor WindowsSettings {
             _ = outside.sessionPartsChanged()
         case "followUp.enabled": defaults.set(on, forKey: WakeSettings.followUpEnabledKey)
         case "followUp.seconds": Int(value).map { defaults.set(WakeSettings(followUpSeconds: $0).followUpSeconds, forKey: WakeSettings.followUpSecondsKey) }
+        case "voiceModel.kept":
+            VoiceModelResidency.setKeepVoiceModelLoaded(on, in: defaults)
+            await outside.voiceSettingsChanged()
+        case "wake.enabled": await changeWake { $0.isEnabled = on }
+        case "wake.phrases": await changeWake { $0.setPhrases(value.split(separator: ",").map(String.init)) }
+        case "wake.sensitivity": if let value = WakeSensitivity(rawValue: value) { await changeWake { $0.sensitivity = value } }
         case "sound.lowers": defaults.set(on, forKey: ListeningVolume.enabledKey)
         case "words": keep(words: value)
         case "replies.silent":
@@ -389,10 +398,50 @@ extension WindowsSettings {
         _ = outside.sessionPartsChanged()
     }
 
+    private func changeWake(_ change: (inout WakeSettings) -> Void) async {
+        var wake = WakeSettings.load(from: defaults)
+        change(&wake)
+        // With no phrase left there is nothing to call it by.
+        if wake.phrases.isEmpty { wake.setPhrases(WakeSettings.suggestedPhrases(preferredLanguages: languages)) }
+        wake.save(to: defaults)
+        await outside.voiceSettingsChanged()
+    }
+
+    /// Only with a model on this computer: what is said to nobody goes nowhere else.
+    private func wakeLines(_ wake: WakeSettings) -> [SettingsLine] {
+        guard voice.inUse != nil else { return [] }
+        var lines: [SettingsLine] = [
+            .row(text("Manter a voz sempre pronta", "Keep voice always ready"),
+                 text("Responde mais rápido ao apertar o atalho, mas ocupa cerca de 1 GB de memória o tempo todo.",
+                      "Responds faster when you press the shortcut, but takes about 1 GB of memory all the time.")),
+            .toggle("voiceModel.kept", VoiceModelResidency.keepVoiceModelLoaded(in: defaults)),
+        ]
+        #if os(Linux)
+        lines += [
+            .group(WakeSettingsText.title(preferredLanguages: languages)),
+            .row(WakeSettingsText.toggle(preferredLanguages: languages),
+                 text("Diga “Versailles, abre o YouTube” sem apertar nada. O microfone fica ligado enquanto o app está aberto, e tudo é conferido neste computador: nenhum áudio sai daqui antes de você chamar.",
+                      "Say “Versailles, open YouTube” without pressing anything. The microphone stays on while the app is open, and everything is checked on this computer: no audio leaves it before you call.")),
+            .toggle("wake.enabled", wake.isEnabled),
+        ]
+        if wake.isEnabled {
+            lines += [
+                .row(WakeSettingsText.phrasesTitle(preferredLanguages: languages), text("Separadas por vírgula. Só valem no começo da fala.",
+                                                                                        "Separated by commas. Only at the start of what you say.")),
+                .text("wake.phrases", value: wake.phrases.joined(separator: ", "), width: 260, hint: ""),
+                .row(WakeSettingsText.sensitivityTitle(preferredLanguages: languages)),
+                .list("wake.sensitivity", value: wake.sensitivity.rawValue, width: 200,
+                      WakeSensitivity.allCases.map { .init(value: $0.rawValue, title: WakeSettingsText.sensitivity($0, preferredLanguages: languages)) }),
+            ]
+        }
+        #endif
+        return lines
+    }
+
     private var voicePage: [SettingsLine] {
         let wake = WakeSettings.load(from: defaults)
         var lines: [SettingsLine] = [.page(.voice, title: text("Voz", "Voice")), .group(text("Voz neste computador", "Voice on this computer"))]
-        lines += modelLines(voicePhase) + [.group(text("Voz pela internet", "Voice over the internet"))] + speechLines
+        lines += modelLines(voicePhase) + wakeLines(wake) + [.group(text("Voz pela internet", "Voice over the internet"))] + speechLines
         lines += [
             .group(text("Enquanto você fala", "While you speak")),
             .row(SpeechLanguage.settingTitle(preferredLanguages: languages)),

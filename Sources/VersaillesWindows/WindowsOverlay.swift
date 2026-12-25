@@ -31,6 +31,8 @@ public enum WindowsUIAction: Sendable, Equatable {
     case invocationOpened
     /// Nobody is at the computer any more: it was locked, went to sleep or has another user.
     case personLeft
+    /// And is back, with what is shown on the screen again.
+    case personReturned
     /// Something done in the Settings window: `"id\tvalue"`.
     case settingsChanged(String)
 }

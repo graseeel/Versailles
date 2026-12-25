@@ -67,6 +67,7 @@ struct Bench {
             return Task {}
         }
         outside.setSilent = { [asked] in asked.note("silent \($0)") }
+        outside.voiceSettingsChanged = { [asked] in asked.note("voice") }
         change(&outside)
         settings = WindowsSettings(store: store, secrets: secrets, voice: voice, outside: outside, settings: suite, languages: languages)
     }
@@ -286,6 +287,31 @@ private extension SettingsLine {
         let lines = await bench.settings.modelLines(.downloading("fluid-speech-pro", percent: 42))
         #expect(lines.contains(.row("Fluid Speech Pro", "Mais preciso, mais lento. Baixando 42% de \(downloads.fluid) MB.")))
         #expect(lines.contains(.row("Parakeet v3", "Rápido. \(downloads.parakeet) MB. O áudio não sai deste computador.")))
+    }
+
+    /// What is said to nobody is heard only on this computer, so without a model here there is nothing to turn on.
+    @Test func theVoiceThatStaysReadyNeedsAModelOnThisComputer() async throws {
+        let bench = try Bench()
+        defer { bench.end() }
+        func has(_ id: String) async -> Bool { await bench.settings.lines.contains { $0.id == id } }
+        await bench.settings.show(welcome: false)
+        #expect(await !has("voiceModel.kept"))
+        #expect(await !has("wake.enabled"))
+        try bench.voice.pretendToHave(.parakeet)
+        #expect(await bench.settings.lines.contains(.toggle("voiceModel.kept", false)))
+        await bench.take("voiceModel.kept\t1")
+        #expect(VoiceModelResidency.keepVoiceModelLoaded(in: bench.defaults))
+        #if os(Linux)
+        #expect(await bench.settings.lines.contains(.toggle("wake.enabled", false)))
+        #expect(await !has("wake.phrases"))
+        await bench.take("wake.enabled\t1", "wake.phrases\tVersailles, Ei computador", "wake.sensitivity\tstrict")
+        var wake = WakeSettings.load(from: bench.defaults)
+        #expect(wake.isActive && wake.phrases == ["Versailles", "Ei computador"] && wake.sensitivity == .strict)
+        await bench.take("wake.phrases\t ")
+        wake = WakeSettings.load(from: bench.defaults)
+        #expect(!wake.phrases.isEmpty, "with none, nothing calls it")
+        #expect(bench.asked.take() == ["open - false"] + Array(repeating: "voice", count: 5), "the session goes on")
+        #endif
     }
 
     /// With a request under way, the model it uses takes long to leave. The window goes on.

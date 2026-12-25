@@ -51,6 +51,7 @@ host.onAction = { action in
     case .openOnboarding: settings.open(welcome: true)
     case .settingsChanged(let change): settings.heard(change)
     case .personLeft: Task { await assembly.personLeft() }
+    case .personReturned: Task { await assembly.personReturned() }
     case .quitRequested: Task { await shutdown() }
     case .invocationCancelled, .confirmationResolved: break
     }
@@ -67,6 +68,8 @@ Task {
     await settings.start()
     await assembly.start()
     let isReady = await turnOnExtension()
+    // Nothing listens before there is where to show it.
+    if isReady { await assembly.personReturned() }
     if await !assembly.hasEnabledProviders() { settings.open(welcome: true) } else if !isReady { settings.open() }
 }
 

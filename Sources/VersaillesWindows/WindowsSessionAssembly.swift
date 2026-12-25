@@ -303,6 +303,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     private var calledVoice: CalledVoiceIO?
     private var canListen = false
     private var parakeet: WindowsParakeet?
+    private var stopListener: StopOnlyListener?
+    /// Listens for the name between requests. Nil with nothing on the screen to show it.
+    private(set) var names: NameListening?
     /// Another folder in the tests that start it: the person's model would take seconds to load, and be cut in the middle.
     var voiceModels = WindowsVoiceModels()
     private var fastPath: FastPathEngine?
@@ -372,6 +375,31 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         screenObserver = ScreenObserver(accessibilityReader: accessibility, screenSource: screen, configuration: observation)
         catalog.setMissHandler { [weak self] in self?.readApplications() }
         readApplications()
+        guard let uiHost else { return }
+        names = NameListening(app: .init(
+            recognizer: { [weak self] in
+                guard self?.parakeetInUse() != nil else { return nil }
+                // Whichever is in use when somebody speaks.
+                return SpeechProviderWakeRecognizer(provider: WindowsParakeetProvider(hear: { [weak self] in
+                    guard let engine = self?.parakeetInUse() else { throw VersaillesError.providerUnavailable("No voice model") }
+                    return try await engine.read($0)
+                }, reserve: nil), isOnDevice: true)
+            },
+            microphone: { NameMicrophone(tail: tail) },
+            soundPlaying: { CoreAudioPlaybackProbe.anotherProcessIsAudible() },
+            isOrder: { [weak self, recentRequest] in
+                recentRequest.isAnswered(byName: $0) || self?.stateLock.withLock { self?.fastPath }?.isAnOrderHeardWrong($0) == true
+            },
+            show: { [weak self] in
+                // A browser builds its page only when asked: by the end of the sentence it is there.
+                self?.personCalled()
+                uiHost.overlayShow(stateCode: WindowsOverlay.stateCode(for: .listening), detail: $0)
+            },
+            level: { uiHost.setAudioLevel($0) },
+            hide: { [weak self] in Task { if await self?.currentSession()?.state == .idle { uiHost.overlayHide() } } },
+            open: { [weak self] in await self?.called($0) ?? false },
+            isResting: { [weak self] in await self?.isResting() ?? true },
+            requestMicrophoneOpened: { [microphone] in for await _ in microphone.level { return } }), tail: tail)
     }
 
     /// Which programs there are, with the apps of the Store: over half a second, so it is done on the side. At the start, and
@@ -403,6 +431,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             return current
         }
         listeningTask?.cancel()
+        await names?.stop()
         listeningVolume.giveBackBeforeQuitting()
         if let current {
             await current.stop()
@@ -439,11 +468,15 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         listeningTask?.cancel()
         let conversation = stateLock.withLock { calledVoice }.map { openConversation(over: $0, coordinator) }
         listeningTask = Task {
-            for await event in events { await conversation?.handle(event) }
+            for await event in events {
+                await conversation?.handle(event)
+                if case let .stateChanged(state) = event { await names?.changed(to: state) }
+            }
             await conversation?.end()
         }
         await coordinator.start(monitorVoice: true)
         sessionLock.withLock { (session, building) = (coordinator, nil) }
+        await names?.apply()
     }
 
     private func openConversation(over voice: CalledVoiceIO, _ coordinator: SessionCoordinator) -> OpenConversation {
@@ -502,13 +535,16 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             style: { ActionStyle.load() },
             logSink: StderrLogSink()
         )
-        let speechToText = onThisComputer(await registry.speechToTextProvider()) ?? UnavailableSpeechToTextProvider()
+        let reserve = await registry.speechToTextProvider(), parakeet = parakeetInUse()
+        let speechToText = parakeet.map { WindowsParakeetProvider(hear: $0.read, reserve: reserve, prepare: $0.prepare) } ?? reserve ?? UnavailableSpeechToTextProvider()
         let textToSpeech = await registry.textToSpeechProvider() ?? WindowsSapiTextToSpeechProvider()
         let voice = CalledVoiceIO(VoicePipeline(dependencies: .init(
             audioInput: listening.requests,
             speechToText: speechToText,
             textToSpeech: textToSpeech,
-            audioOutput: assistantSpeakers
+            audioOutput: assistantSpeakers,
+            hostTime: { WindowsAudioInput.nowNanos() },
+            releasedAt: { [tail] in tail.releasedAt }
         )), soundPlaying: { CoreAudioPlaybackProbe.anotherProcessIsAudible() != false },
             isRequest: { [weak self, accessibility] words, soundPlaying in
                 if self?.isForTheConversation(words, soundPlaying: soundPlaying) == true { return true }
@@ -519,7 +555,18 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 }
             },
             wordsCount: { [uiHost] in uiHost?.invocationGivesWay() ?? true })
-        stateLock.withLock { (calledVoice, canListen) = (voice, !(speechToText is UnavailableSpeechToTextProvider)) }
+        // While a request runs, the same microphone hears only what stops it, and over a question its answer. Only with a
+        // recognizer on this computer: nobody asked for that sound to go anywhere.
+        let stopListener = parakeet.map { engine in
+            StopOnlyListener(
+                audioInput: listening.commands, recognizer: ParakeetSentences(hear: engine.read),
+                mayOpenMicrophone: { versailles_win_has_microphone() != 0 },
+                names: { WakePhraseDetector(settings: .load()) }, diagnostics: { WindowsTrace.log($0) },
+                hostTime: { WindowsAudioInput.nowNanos() }, onCommand: { [tail] in tail.begin() })
+        }
+        stateLock.withLock {
+            (calledVoice, canListen, self.stopListener) = (voice, !(speechToText is UnavailableSpeechToTextProvider), stopListener)
+        }
         let gate = SafetyStepGate(
             ownProcessIdentity: agentIdentity(),
             preferencesStore: UserDefaultsConfirmationPreferencesStore(),
@@ -541,6 +588,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 readAgain: { [accessibility] in await StepReread.of($0, on: $1, with: accessibility) }),
             diagnostics: { WindowsTrace.log($0) },
             frontWaiter: WindowsFrontApplicationWaiter(),
+            stopListener: stopListener,
             mediaPlayback: CoreAudioPlaybackProbe(),
             recentRequest: recentRequest
         )
@@ -575,19 +623,13 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         return result.registry
     }
 
-    /// The model chosen for this computer, in front of the recognizer from Settings if there is one. With none in use,
-    /// it leaves the memory.
-    private func onThisComputer(_ reserve: (any SpeechToTextProvider)?) -> (any SpeechToTextProvider)? {
-        guard let model = voiceModels.inUse, let folder = voiceModels.folder(of: model) else {
-            stateLock.withLock { parakeet = nil }
-            return reserve
+    /// The model chosen for this computer. With none in use, it leaves the memory.
+    private func parakeetInUse() -> WindowsParakeet? {
+        let folder = voiceModels.inUse.flatMap(voiceModels.folder(of:))
+        return stateLock.withLock {
+            if parakeet?.folder != folder { parakeet = folder.map { WindowsParakeet(folder: $0) } }
+            return parakeet
         }
-        let engine = stateLock.withLock { () -> WindowsParakeet in
-            let engine = parakeet.flatMap { $0.folder == folder ? $0 : nil } ?? WindowsParakeet(folder: folder)
-            parakeet = engine
-            return engine
-        }
-        return WindowsParakeetProvider(hear: { try await engine.words(in: $0) }, reserve: reserve)
     }
 
     /// The installed applications, with what only the system knows of them.
@@ -799,7 +841,47 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     public func personLeft() async {
         recentRequest.conversation.forget()
         stateLock.withLock { calledVoice }?.endConversation()
+        await names?.personLeft()
+        await stateLock.withLock { stopListener }?.close()
         if await currentSession()?.hasPendingConfirmation == true { await interrupt() } else { await endListening() }
+    }
+
+    /// The person is back, and what is shown is seen.
+    public func personReturned() async { await names?.personReturned() }
+
+    /// "Manter a voz sempre pronta" or "Acionar pela voz" changed.
+    func voiceSettingsChanged() async {
+        if let parakeet = parakeetInUse() {
+            if VoiceModelResidency.keepVoiceModelLoaded() || WakeSettings.load().isActive { parakeet.prepare() } else { parakeet.mayLeave() }
+        }
+        await names?.apply()
+    }
+
+    /// Somebody said the name. With a request it is done, and otherwise listened to. False: something else goes on.
+    private func called(_ call: WakeActivation) async -> Bool {
+        await ensureSession()
+        guard call.phrase != nil, let session = currentSession(), let voice = stateLock.withLock({ calledVoice }) else { return false }
+        guard await isResting() else { return false }
+        guard let request = call.request, !request.isEmpty else {
+            voice.press(by: .wakePhrase)
+            // They went on talking and none of it was written: the microphone of the request hears it again.
+            if call.isUnfinished, tail.offersACall { tail.hearTheCallAgain() }
+            await session.beginListening(locale: nil)
+            return true
+        }
+        voice.converse()
+        let now = Date()
+        var transcript = Transcript(id: UUID(), text: request, isFinal: true, locale: Self.speechLocale(), startedAt: now, updatedAt: now,
+                                    providerID: "windows-parakeet", origin: .wakePhrase, soundWhileSaid: call.soundWhileSaid)
+        transcript.wordTimes = call.wordTimes
+        await session.runTurn(transcript: transcript)
+        return true
+    }
+
+    private func isResting() async -> Bool {
+        guard let session = currentSession() else { return true }
+        let state = await session.state, isReadingAloud = await session.isReadingAloud
+        return [.idle, .interrupted, .error].contains(state) || isReadingAloud
     }
 
     /// Stops voice listening (and any active turn) back to idle.

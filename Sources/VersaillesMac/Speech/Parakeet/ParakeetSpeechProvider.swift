@@ -1,8 +1,12 @@
+#if canImport(AVFoundation)
 import AVFoundation
+#endif
 import Foundation
 import VersaillesCore
 import VersaillesProviders
 
+// The session is also the one of the other systems, which have another engine and another converter.
+#if canImport(AVFoundation)
 /// What a press that did not become speech left of the voice model (logged as `voice model not needed … action=`).
 public enum ParakeetListeningRelease: String, Sendable {
     /// The press loaded the model (or was loading it), and it went back at once.
@@ -119,6 +123,17 @@ public final class ParakeetSpeechToTextProvider: SpeechToTextProvider, SpeechPre
     }
 }
 
+extension ParakeetCoreMLInference: ParakeetTranscribing {}
+#endif
+
+/// What was read in an utterance. `wordMarks`: the samples where each word starts and then where the last one ends, or
+/// none when nobody says.
+struct ParakeetReading: Sendable {
+    var text: String
+    var confidence: Double?
+    var wordMarks: [Int] = []
+}
+
 /// When the session re-transcribes the audio so far to publish a partial.
 struct ParakeetPartialPolicy: Sendable {
     /// New audio needed before the next partial.
@@ -164,7 +179,6 @@ extension ParakeetTranscribing {
         return ParakeetReading(text: text, confidence: confidence)
     }
 }
-extension ParakeetCoreMLInference: ParakeetTranscribing {}
 
 actor ParakeetSpeechSession: SpeechToTextSession {
     private let locale: String
@@ -422,6 +436,7 @@ actor ParakeetSpeechSession: SpeechToTextSession {
         pair.continuation.finish()
     }
 
+    #if canImport(AVFoundation)
     fileprivate static func convert(_ chunk: AudioChunk) throws -> [Float] {
         let sourceFormat: AVAudioCommonFormat = chunk.format.encoding == .pcmInt16 ? .pcmFormatInt16 : .pcmFormatFloat32
         let bytesPerSample = chunk.format.encoding == .pcmInt16 ? 2 : 4
@@ -451,8 +466,10 @@ actor ParakeetSpeechSession: SpeechToTextSession {
         guard let data = output.floatChannelData else { return [] }
         return Array(UnsafeBufferPointer(start: data[0], count: Int(output.frameLength)))
     }
+    #endif
 }
 
+#if canImport(AVFoundation)
 /// `@unchecked Sendable` justification: every access to `consumed` happens inside `lock`, and the
 /// class has no other state. It is only handed to the synchronous `AVAudioConverter` callback.
 private final class LockedFlag: @unchecked Sendable {
@@ -465,3 +482,4 @@ private final class LockedFlag: @unchecked Sendable {
         return false
     }
 }
+#endif

@@ -78,7 +78,7 @@ host.onAction = { action in
         Task { await assembly.personLeft() }
     case .quitRequested:
         Task { await shutdown() }
-    case .invocationCancelled, .confirmationResolved:
+    case .invocationCancelled, .confirmationResolved, .personReturned:
         break
     }
 }

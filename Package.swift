@@ -48,7 +48,11 @@ let shared = [
     "VersaillesMac/AppShell/SessionGateEnrichment.swift",
     "VersaillesMac/AppShell/WebPageContext.swift",
     "VersaillesMac/Audio/ListeningVolume.swift",
+    "VersaillesMac/Speech/Parakeet/ParakeetSpeechLevels.swift",
+    "VersaillesMac/Speech/Parakeet/ParakeetSpeechProvider.swift",
+    "VersaillesMac/Speech/Parakeet/VoiceModelResidency.swift",
     "VersaillesMac/Speech/PersonalWords.swift",
+    "VersaillesMac/Speech/UtteranceClock.swift",
     "VersaillesMac/System/BrowserHistorySites.swift",
 ]
 // Everything else under Sources, folder by folder, so that SwiftPM does not warn about each file.
@@ -123,10 +127,10 @@ let hasDesktopLibraries = ["glib-2.0/gio/gio.h", "libsecret-1/libsecret/secret.h
 }
 // The parts of the Windows layer that say nothing of Windows but its name (`LinuxSharedNames.swift`).
 let sharedWithWindows = [
-    "CalledVoiceIO", "OpenConversation", "SettingsPage", "WindowsAudio", "WindowsOverlay", "WindowsParakeet", "WindowsProviderForm",
+    "CalledVoiceIO", "NameListening", "OpenConversation", "SettingsPage", "WindowsAudio", "WindowsOverlay", "WindowsParakeet", "WindowsProviderForm",
     "WindowsSessionAssembly", "WindowsSettings", "WindowsSharedSupport", "WindowsTextInserter", "WindowsVoiceModels",
 ].map { "VersaillesWindows/\($0).swift" }
-let sharedTests = ["CalledVoiceIO", "WindowsAudio", "WindowsParakeet", "WindowsSettings", "WindowsVoiceModels"].map { "VersaillesWindowsTests/\($0)Tests.swift" }
+let sharedTests = ["CalledVoiceIO", "NameListening", "WindowsAudio", "WindowsParakeet", "WindowsSettings", "WindowsVoiceModels"].map { "VersaillesWindowsTests/\($0)Tests.swift" }
 if hasDesktopLibraries {
     targets += [
         .systemLibrary(name: "CLinux", path: "Sources/CLinux", pkgConfig: "libsecret-1"),

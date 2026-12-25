@@ -11,12 +11,15 @@ import VersaillesProviders
 @Suite struct WindowsParakeetTests {
     static let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16)
 
+    /// `ParakeetOpening` has no words in it, so what is read is what was heard.
+    static let withoutAnOpening = "es-ES"
+
     static func chunk(_ values: [Int16], format: AudioFormat = format) -> AudioChunk {
         AudioChunk(format: format, data: values.withUnsafeBufferPointer { Data(buffer: $0) }, hostTimeNanos: 0)
     }
 
-    static func heard(locale: String = "pt-BR", by hear: @escaping @Sendable ([AudioChunk]) async throws -> String) async throws -> [Transcript] {
-        let provider = WindowsParakeetProvider(hear: hear, reserve: Reserve())
+    static func heard(locale: String = "pt-BR", by hear: @escaping @Sendable ([Float]) async throws -> String) async throws -> [Transcript] {
+        let provider = WindowsParakeetProvider(hear: { ParakeetReading(text: try await hear($0)) }, reserve: Reserve())
         let session = try await provider.makeSession(locale: locale, format: format)
         try await session.append(chunk([0, 9_000, -9_000]))
         try await session.finishInput()
@@ -41,7 +44,7 @@ import VersaillesProviders
     }
 
     @Test func noWordsIsNotAFailure() async throws {
-        #expect(try await Self.heard { _ in "" }.isEmpty)
+        #expect(try await Self.heard { _ in "" }.map(\.text) == [""])
     }
 
     @Test func channelsBecomeOne() {
@@ -51,7 +54,7 @@ import VersaillesProviders
     }
 
     @Test func withoutAnotherRecognizerItStillHears() async throws {
-        let alone = WindowsParakeetProvider(hear: { _ in "abre o YouTube" }, reserve: nil)
+        let alone = WindowsParakeetProvider(hear: { _ in ParakeetReading(text: "abre o YouTube") }, reserve: nil)
         let session = try await alone.makeSession(locale: "pt-BR", format: Self.format)
         try await session.append(Self.chunk([9_000]))
         try await session.finishInput()
@@ -65,6 +68,89 @@ import VersaillesProviders
         let session = try await alone.makeSession(locale: "pt-BR", format: Self.format)
         try await session.append(Self.chunk([9_000]))
         await #expect(throws: VersaillesError.self) { try await session.finishInput() }
+    }
+
+    @Test func aWordInAnotherAlphabetIsWrittenInOurs() async throws {
+        #expect(try await Self.heard { _ in "Версай." }.map(\.text) == ["Versai."])
+        #expect(WindowsParakeet.inLetters(of: "pt-BR", "Olá, João – ação") == "Olá, João – ação")
+        #expect(WindowsParakeet.inLetters(of: "ru-RU", "Версай") == "Версай")
+    }
+
+    @Test func aShortSoundIsReadAfterWordsOfItsLanguageWhichAreLeftOut() async throws {
+        let opening = [Float](repeating: 0.1, count: 16_000), short = [Float](repeating: 0.2, count: 8_000)
+        let read = try await ParakeetOpening.read(short, after: opening) { sound in
+            #expect(sound.count == 27_200 && sound.first == 0.1 && sound.last == 0.2)
+            return ParakeetReading(text: "Tudo bem. Para tudo.", wordMarks: [1_000, 9_000, 19_900, 23_200, 27_200])
+        }
+        #expect(read.text == "Para tudo." && read.wordMarks == [700, 4_000, 8_000])
+        #expect(try await ParakeetOpening.read(short, after: opening) { _ in ParakeetReading(text: "Tudo bem.", wordMarks: [0, 9_000, 16_000]) }.text == "")
+        // Long enough by itself, or with nothing that tells the two apart: it is read alone.
+        let long = [Float](repeating: 0.2, count: ParakeetOpening.longest)
+        for sound in [long, short] {
+            let alone = try await ParakeetOpening.read(sound, after: opening) { ParakeetReading(text: $0.count == sound.count ? "alone" : "with it") }
+            #expect(alone.text == "alone")
+        }
+    }
+
+    @Test func eachWordHasTheMomentItWasSaid() {
+        let reading = WindowsParakeet.reading(" abre o YouTube\n0.08 0.4 1.2 ", of: 24_000)
+        #expect(reading.text == "abre o YouTube")
+        #expect(reading.wordMarks == [2_560, 7_680, 20_480, 24_000])
+        #expect(WindowsParakeet.reading("\n", of: 100).wordMarks.isEmpty)
+    }
+
+    // MARK: A microphone open for minutes
+
+    /// 100 ms of a voice, or of a quiet room.
+    private static func sound(_ isVoice: Bool) -> AudioChunk { chunk([Int16](repeating: isVoice ? 6_000 : 10, count: 1_600)) }
+
+    /// Waits for what a reading under way will write, without a clock.
+    private static func settled(_ readings: Readings, _ count: Int) async {
+        while await readings.count < count { await Task.yield() }
+        for _ in 0..<200 { await Task.yield() }
+    }
+
+    @Test func aSentenceEndsByItselfAndTheNextStartsFromNothing() async throws {
+        let readings = Readings(["para", "para", "role para cima", "role para cima"])
+        let session = try await ParakeetSentences(hear: { await readings.read($0) }).makeSession(locale: Self.withoutAnOpening, format: Self.format)
+        for expected in [1, 3] {
+            for _ in 0..<5 { try await session.append(Self.sound(true)) }
+            for _ in 0..<3 { try await session.append(Self.sound(false)) }
+            await Self.settled(readings, expected)
+            for _ in 0..<5 { try await session.append(Self.sound(false)) }
+            await Self.settled(readings, expected + 1)
+        }
+        await session.cancel()
+        let heard = try await session.transcripts.reduce(into: [Transcript]()) { $0.append($1) }
+        #expect(heard.map(\.text) == ["para", "para", "role para cima", "role para cima"])
+        #expect(heard.map(\.isFinal) == [false, true, false, true])
+        // The second one has only its own sound.
+        #expect(await readings.lengths.allSatisfy { $0 <= 13 * 1_600 })
+    }
+
+    @Test func silenceIsForgottenWithoutBeingRead() async throws {
+        let readings = Readings(["para"])
+        let session = try await ParakeetSentences(hear: { await readings.read($0) }).makeSession(locale: Self.withoutAnOpening, format: Self.format)
+        for _ in 0..<350 { try await session.append(Self.sound(false)) }
+        #expect(await readings.count == 0)
+        for _ in 0..<5 { try await session.append(Self.sound(true)) }
+        try await session.finishInput()
+        await session.cancel()
+        // Of the 35 s there are at most the last ten.
+        #expect(await readings.lengths.allSatisfy { $0 <= 168_000 })
+        #expect(try await session.transcripts.reduce(into: []) { $0.append($1.text) }.last == "para")
+    }
+}
+
+/// Answers with the next text of a list, and notes how much sound came.
+private actor Readings {
+    private var texts: [String]
+    private(set) var lengths: [Int] = []
+    var count: Int { lengths.count }
+    init(_ texts: [String]) { self.texts = texts }
+    func read(_ samples: [Float]) -> ParakeetReading {
+        lengths.append(samples.count)
+        return ParakeetReading(text: texts.count > 1 ? texts.removeFirst() : texts.first ?? "")
     }
 }
 

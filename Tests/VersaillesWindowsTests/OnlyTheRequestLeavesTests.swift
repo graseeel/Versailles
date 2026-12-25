@@ -24,6 +24,23 @@ private struct Internet {
     }
 }
 
+/// Answers only when the test says so.
+private final class SlowInternet: HTTPTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    private let asked = AsyncStream<Void>.makeStream(), answers = AsyncStream<String>.makeStream()
+    var sent: Int { lock.withLock { count } }
+    func isAsked() async { for await _ in asked.stream { break } }
+    func answer(_ words: String) { answers.continuation.yield(words) }
+    func send(_ request: HTTPRequest) async throws -> HTTPResponse {
+        lock.withLock { count += 1 }
+        asked.continuation.yield()
+        for await words in answers.stream { return HTTPResponse(statusCode: 200, body: Data(#"{"text":"\#(words)"}"#.utf8)) }
+        throw CancellationError()
+    }
+    func stream(_ request: HTTPRequest) -> AsyncThrowingStream<Data, Error> { AsyncThrowingStream { $0.finish() } }
+}
+
 /// Who hears on this computer.
 enum HeardHere: CaseIterable, Sendable {
     case works, fails, missing
@@ -80,6 +97,30 @@ struct OnlyTheRequestLeavesTests {
             #expect(internet.sent == sends * request, "talk after it stays here")
             await session.cancel()
         }
+    }
+
+    @Test("what is said while the words of the request are still on their way back is not sent either", .timeLimit(.minutes(1)))
+    func talkBeforeTheAnswerOfTheInternet() async throws {
+        let internet = SlowInternet()
+        let asked = OpenAISpeechToTextProvider(configuration: OpenAISpeechConfiguration(baseURL: try #require(URL(string: "https://voz.example.com"))), transport: internet)
+        let here = WindowsParakeetProvider(hear: { _ in "daqui" }, reserve: nil).onlyHere
+        // The request and two sentences to somebody else, all said before the internet answers.
+        let quiet = AudioChunk(format: format, data: Data(count: 3_200), hostTimeNanos: 0)
+        let sentence = Array(repeating: voice, count: 7) + Array(repeating: quiet, count: 20)
+        let room = FakeAudioInput(chunks: sentence + sentence + sentence, staysOpen: true)
+        let pipeline = VoicePipeline(dependencies: .init(audioInput: room, speechToText: OnlyTheRequestLeaves(asked: asked, waiting: here),
+                                                         textToSpeech: nil, audioOutput: nil))
+        try await OnlyTheRequestLeaves.$isAsked.withValue(true) { try await pipeline.startListening(locale: "pt-BR", format: format) }
+        await internet.isAsked()
+        internet.answer("de longe")
+        var heard: [String] = []
+        for await event in pipeline.events {
+            if case let .transcript(words) = event, words.isFinal { heard.append(words.text) }
+            if heard.count == 3 { break }
+        }
+        #expect(heard == ["de longe", "daqui", "daqui"])
+        #expect(internet.sent == 1)
+        await pipeline.stop()
     }
 
     @Test("a noise is not the request: the sentence after it still is")

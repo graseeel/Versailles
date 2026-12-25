@@ -668,7 +668,14 @@ void place() {
         Item& item = items[i];
         switch (item.kind) {
         case Kind::Subtitle: y += s(12); words(item, Body, left + s(2), wide - s(4)); break;
-        case Kind::Note: endPanel(); y += s(i ? 8 : 12); words(item, Small, left + s(2), wide - s(4)); break;
+        case Kind::Note: {
+            endPanel();
+            const bool underGroup = i > 0 && (items[i - 1].kind == Kind::Group || (i > 1 && items[i - 1].kind == Kind::Button && items[i - 2].kind == Kind::Group));
+            y += underGroup ? -s(6) : s(i ? 8 : 12);
+            words(item, Small, left + s(2), wide - s(4));
+            if (i + 1 < items.size() && (items[i + 1].kind == Kind::Title || items[i + 1].kind == Kind::Option || items[i + 1].kind == Kind::Keys)) y += s(10);
+            break;
+        }
         case Kind::Group: {
             endPanel();
             y += s(i ? kSide : 18);

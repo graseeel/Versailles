@@ -47,7 +47,7 @@ struct WindowsShortcut: Equatable, Sendable {
         return "\(modifiers),\(key),\(physicalModifiers.rawValue)"
     }
 
-    enum Refusal: Equatable { case keys, types(String), taken }
+    enum Refusal: Equatable { case keys, types(String), taken, altGr, changesKeyboardLanguage }
 
     /// Why it cannot be the one, before Windows is asked. One modifier alone belongs to the programs (Ctrl+C, Alt+F4), the
     /// Windows key to the system and F12 to debuggers. `types`: what it writes, if anything.
@@ -57,7 +57,9 @@ struct WindowsShortcut: Equatable, Sendable {
         if let physicalModifiers {
             return switch physicalModifiers.refusal {
             case .some(.singleModifier), .some(.systemKey): .keys
-            case .some(.altGr), .some(.changesKeyboardLanguage), .none: .taken
+            case .some(.altGr): .altGr
+            case .some(.changesKeyboardLanguage): .changesKeyboardLanguage
+            case .none: nil
             }
         }
         if key == 0 { return held > 1 ? .taken : .keys }

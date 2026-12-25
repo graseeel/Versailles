@@ -588,6 +588,28 @@ extension SettingsLine {
         #expect(await Self.page(bench) == (["Alt", "Shift", "F10"], nil, true))
     }
 
+    @Test func aPhysicalModifierChordIsRecordedWithItsSides() async throws {
+        let (bench, asked) = try Self.bench()
+        defer { bench.end() }
+        await bench.settings.start()
+        await bench.take("shortcut.record\t", "shortcut.record\t3,0,5")
+        #expect(asked.take().last == "3,0,5 Ctrl esquerdo+Alt esquerdo")
+        #expect(await Self.page(bench) == (["Ctrl esquerdo", "Alt esquerdo"], nil, true))
+        #expect(bench.defaults.string(forKey: WindowsShortcut.defaultsKey) == "3,0,5")
+    }
+
+    @Test(arguments: [
+        ("3,0,9", "Ctrl esquerdo+Alt direito é o AltGr do seu teclado e serve para escrever caracteres. Ele não pode abrir o Versailles."),
+        ("6,0,17", "Ctrl esquerdo+Shift esquerdo também troca o idioma do teclado no Windows. Para não abrir o app sem querer, escolha outra combinação."),
+    ]) func aPhysicalChordThatWouldTypeOrChangeLanguageIsRefused(_ pressed: String, _ why: String) async throws {
+        let (bench, _) = try Self.bench()
+        defer { bench.end() }
+        await bench.settings.start()
+        await bench.take("shortcut.record\t\(pressed)")
+        #expect(await Self.page(bench) == (["Ctrl", "Alt", "Espaço"], why, false))
+        #expect(bench.defaults.string(forKey: WindowsShortcut.defaultsKey) == nil)
+    }
+
     @Test func withoutAnyThePageSaysSo() async throws {
         let (bench, _) = try Self.bench(taken: ["3,32", "6,32"])
         defer { bench.end() }

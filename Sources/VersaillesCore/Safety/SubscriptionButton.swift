@@ -122,6 +122,15 @@ public enum SubscriptionButton {
             && (isAWayToPay(text) || !RequestIntent.words(name).contains { matches($0, #"^(19|20)\d\d$"#) })
     }
 
+    /// The same on a screen that nobody said is of a payment: dots before four digits are a card, and "… 3400 comentários" is one only with the name of it.
+    static func showsACard(_ text: String) -> Bool {
+        guard text.contains(where: \.isNumber) else { return false }
+        if matches(text, #"[•●∙]{2,}[-\s]*\d{4}(?!\d)"#) { return true }
+        let name = SafetyTextAnalysis.normalized(text)
+        return (matches(text, hiddenNumber) || matches(name, endOfACard)) && !waysToPay.union(cards).isDisjoint(with: RequestIntent.words(name))
+    }
+    private static let cards: Set<String> = ["visa", "mastercard", "elo", "amex", "hipercard", "maestro"]
+
     /// Whether an option to choose is a way to pay.
     public static func isAWayToPay(_ option: String) -> Bool {
         !waysToPay.isDisjoint(with: RequestIntent.words(SafetyTextAnalysis.normalized(option)))

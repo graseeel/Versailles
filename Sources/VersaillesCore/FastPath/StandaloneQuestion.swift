@@ -113,11 +113,12 @@ public enum StandaloneQuestion {
 
     /// Whether `text`, heard with no name right after an answer or a search, only says of which place or day it asks now: "lá venta amanhã",
     /// "nessa cidade faz frio em julho?", "e no fim de semana", "is it cold there?". Portuguese says a question in the order of a
-    /// statement, and some recognizers leave the "?" out: then the sky or a day tells it from a remark ("lá é caro").
+    /// statement, and some recognizers leave the "?" out. Then only two are surely one: the sky of a place that `asked` names, and another
+    /// day of something that has one. "Vai ficar cheio lá no sábado" may be told to somebody there.
     ///
     /// "Lá" also ends half of what people say to each other ("sei lá", "vai lá", "tá lá em casa"). So it has to be at an end of the
     /// sentence, and what is left has to open as what is said of a place, with nothing of the people or of the house in it.
-    public static func goesOnWithThePlaceOrTheDay(_ text: String) -> Bool {
+    public static func goesOnWithThePlaceOrTheDay(_ text: String, after asked: String) -> Bool {
         let said = text.lowercased().split(whereSeparator: \.isWhitespace).map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "?!.,;:…")) }.filter { !$0.isEmpty }
         // "É caro lá" is no "e".
         let isJoined = said.count > 1 && ["e", "and"].contains(said[0])
@@ -128,21 +129,57 @@ public enum StandaloneQuestion {
         if asksForAnother { words.removeFirst(2) }
         guard words.count <= 9 else { return false }
 
-        let when = whenWords(in: words), isOfTheSky = !weather.union(sky).isDisjoint(with: words)
+        let when = whenWords(in: words), isOfTheSky = !weather.union(sky).isDisjoint(with: words), isAsked = text.contains("?")
+        let isSure = isAsked || isOfTheSky && namesAPlace(asked)
         // "E o fim de semana?" asks how it was.
-        if when.count == words.count { return asksForAnother || isJoined && !["o", "a", "os", "as", "the"].contains(said[1]) }
+        if when.count == words.count { return (isAsked || hasADay(asked)) && (asksForAnother || isJoined && !["o", "a", "os", "as", "the"].contains(said[1])) }
         guard let place = placePointedAt(in: words) else {
             // "E vai chover no sábado": the sky of what was asked about.
             let rest = words.indices.filter { !when.contains($0) }.map { words[$0] }
-            return isJoined && isOfTheSky && saysHowItIs(rest) && rest.allSatisfy { weather.contains($0) || sky.contains($0) || emptyWords.contains($0) || ofAPlace.contains($0) }
+            return isJoined && isOfTheSky && isSure && saysHowItIs(rest) && rest.allSatisfy { weather.contains($0) || sky.contains($0) || emptyWords.contains($0) || ofAPlace.contains($0) }
         }
         guard place.lowerBound == 0 || words.indices.suffix(from: place.upperBound).allSatisfy(when.contains) else { return false }
         let rest = words.indices.filter { !place.contains($0) && !when.contains($0) }.map { words[$0] }
-        guard !rest.isEmpty, !leansOnTheRoom(rest), rest.count == 1 || !asksWhoIsHere(rest), !["quem", "who", "who's"].contains(rest[0]) else { return false }
+        guard isSure, !rest.isEmpty, !leansOnTheRoom(rest), rest.count == 1 || !asksWhoIsHere(rest), !["quem", "who", "who's"].contains(rest[0]) else { return false }
         if let opening = questionOpening(rest) { return rest.dropFirst(opening).contains { !emptyWords.contains($0) } }
-        guard saysHowItIs(rest), rest.dropFirst().contains(where: { !emptyWords.contains($0) }) || weather.contains(rest[0]) else { return false }
-        return text.contains("?") || isOfTheSky || !when.isEmpty || turnedAround.contains(rest[0])
+        return saysHowItIs(rest) && (rest.dropFirst().contains { !emptyWords.contains($0) } || weather.contains(rest[0]))
     }
+
+    /// "No domingo", "in July": a day, and not a place.
+    public static func saysOnlyADay(_ text: String) -> Bool {
+        let words = words(text)
+        return !words.isEmpty && whenWords(in: words).count == words.count
+    }
+
+    /// Whether `text` names a place, by its capital letter: "vai chover em Gramado?", "a capital da Austrália", "the weather in Sydney".
+    static func namesAPlace(_ text: String) -> Bool {
+        let isOfPlaces = !weather.union(sky).union(ofPlaces).isDisjoint(with: words(text))
+        return names(in: text).contains { isOfPlaces || $0.isThere }
+    }
+
+    /// Whether what `text` asks has another day to be asked about: the weather, the hours of something, what there is in some place.
+    static func hasADay(_ text: String) -> Bool {
+        !weather.union(sky).union(days).union(hours).isDisjoint(with: words(text)) || names(in: text).contains(where: \.isThere)
+    }
+
+    /// The names in `text`, but for the first word of it, and whether each is said as where something is: "em Gramado", "in Sydney". Recognizers
+    /// write months and days of English with a capital letter too.
+    private static func names(in text: String) -> [(word: String, isThere: Bool)] {
+        var names: [(word: String, isThere: Bool)] = []
+        for line in text.split(whereSeparator: \.isNewline) {
+            let said = line.split(whereSeparator: \.isWhitespace), plain = said.map { words(String($0)).first ?? "" }
+            for index in said.indices.dropFirst() where said[index].first?.isUppercase == true && plain[index].count > 1 && !days.contains(plain[index]) {
+                names.append((plain[index], ["em", "no", "na", "nos", "nas", "in", "at"].contains(plain[index - 1])))
+            }
+        }
+        return names
+    }
+    private static let ofPlaces = places.union([
+        "capital", "populacao", "habitantes", "praia", "praias", "hotel", "hoteis", "previsao", "population", "beach", "beaches", "hotels", "forecast",
+    ])
+    private static let hours: Set<String> = [
+        "hora", "horas", "horario", "abre", "abrem", "fecha", "fecham", "aberto", "aberta", "funciona", "comeca", "termina", "time", "hours", "open", "opens", "close", "closes", "starts",
+    ]
 
     /// Where `words` say a day or a time of the year, with the little words before it: "no fim de semana", "next Friday".
     private static func whenWords(in words: [String]) -> Set<Int> {

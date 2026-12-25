@@ -552,6 +552,9 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
         countReading { $0 = AnswerReadingTime(lasting: AnswerReadingTime.courtesy) }
     }
 
+    /// An answer is still there to be read, also with the pointer on it.
+    var hasAnAnswer: Bool { lock.withLock { answerExpiry != nil && reading.remaining() != .zero } }
+
     /// The answer leaves when its reading time is over; asked again whenever the pointer stops or restarts it.
     private func countReading(_ change: (inout AnswerReadingTime) -> Void) {
         lock.withLock {

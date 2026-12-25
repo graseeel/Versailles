@@ -75,6 +75,8 @@ extension WindowsSessionAssembly {
         var spokenTestCapture: SpokenTestCapture?
         /// Reads `CalledVoiceIO` for the session. The Mac panel does this, so the coordinator starts with `monitorVoice: false`.
         var hearing: Task<Void, Never>?
+        /// The recognizer is on this computer, and knows the person's language: it may hear what nobody asked to be heard.
+        var hearsHere = false
 
         /// The person may call before the first session is ready, which tells it for sure.
         init(models: WindowsVoiceModels, configurationStore: ConfigurationStore) {
@@ -95,7 +97,12 @@ extension WindowsSessionAssembly {
         let test = stateLock.withLock { self.test }
         dependencies.mediaPlayback = test.playback ?? CoreAudioPlaybackProbe()
         dependencies.voiceFailureMessage = { [weak self] error in
-            guard let self, let trouble = self.voiceTrouble(for: error) else { return nil }
+            guard let self else { return nil }
+            guard let trouble = self.voiceTrouble(for: error) else {
+                // The recognizer of this computer failed while it waited, and no other one takes its place then.
+                let called = self.stateLock.withLock { self.voiceState.called }
+                return called?.hearsAnybody == true ? Self.howToSpeakAgain() : nil
+            }
             self.lastVoiceTrouble.keep(trouble)
             return trouble.why
         }
@@ -164,18 +171,26 @@ extension WindowsSessionAssembly {
 
     func connectVoice(to configuration: inout SessionCoordinatorConfiguration) {
         configuration.defaultLocale = Self.speechLocale()
-        configuration.silentMode = stateLock.withLock { voiceState.silentMode || test.silent }
+        stateLock.withLock {
+            configuration.silentMode = voiceState.silentMode || test.silent
+            // The microphone of a question opens by itself. With nobody on this computer to hear it, the question stays written.
+            configuration.reopenListeningOnAsk = voiceState.hearsHere
+        }
     }
 
     func makeVoice(registry: ProviderRegistry) async -> CalledVoiceIO {
         let test = stateLock.withLock { self.test }
         let elsewhere = await registry.speechToTextProvider()
-        let speechToText = test.recognizer ?? onThisComputer(elsewhere) ?? UnavailableSpeechToTextProvider()
+        let local = localSpeechToText(reserve: elsewhere)
+        let speechToText = test.recognizer ?? local?.request ?? (test.hearsOnThisComputer ? nil : elsewhere) ?? UnavailableSpeechToTextProvider()
         VoiceInTheRoom.compareWords(with: speechToText)
+        // For the test as for the app: whoever may ask the internet hears only the request.
+        let onlyHere: (any OnDeviceSpeechRecognizing)? = test.recognizer == nil ? local?.waiting : (test.recognizer as? WindowsParakeetProvider)?.onlyHere
+        let here = WindowsParakeetProvider.knows(Self.speechLocale()) ? onlyHere : nil
         let textToSpeech = await registry.textToSpeechProvider() ?? WindowsTextToSpeechProvider()
         let called = CalledVoiceIO(VoicePipeline(dependencies: .init(
             audioInput: listening.requests,
-            speechToText: speechToText,
+            speechToText: OnlyTheRequestLeaves(asked: speechToText, waiting: here),
             textToSpeech: textToSpeech,
             audioOutput: voice.assistantSpeakers,
             hostTime: { WindowsAudioInput.hostTimeNanos() },
@@ -201,6 +216,7 @@ extension WindowsSessionAssembly {
         stateLock.withLock {
             voiceState.called = called
             voiceState.canListen = !(speechToText is UnavailableSpeechToTextProvider)
+            voiceState.hearsHere = here != nil
             voiceState.speechToText = speechToText is UnavailableSpeechToTextProvider ? nil : speechToText
         }
         return called
@@ -212,7 +228,7 @@ extension WindowsSessionAssembly {
         if speech == nil {
             let test = stateLock.withLock { self.test }
             let elsewhere = await buildRegistry().speechToTextProvider()
-            speech = test.recognizer ?? onThisComputer(elsewhere)
+            speech = test.recognizer ?? localSpeechToText(reserve: elsewhere)?.request ?? (test.hearsOnThisComputer ? nil : elsewhere)
             if let speech { stateLock.withLock { voiceState.speechToText = speech } }
         }
         await (speech as? any SpeechPrewarming)?.prepareForListening(locale: Self.speechLocale())
@@ -220,14 +236,18 @@ extension WindowsSessionAssembly {
 
     /// The model chosen for this computer, in front of the recognizer from Settings if there is one. With none in use,
     /// it leaves the memory.
-    private func onThisComputer(_ reserve: (any SpeechToTextProvider)?) -> (any SpeechToTextProvider)? {
+    /// `waiting` is the same with nobody outside this computer, for what the person did not ask to be heard.
+    private func localSpeechToText(reserve: (any SpeechToTextProvider)?) -> (request: any SpeechToTextProvider, waiting: any OnDeviceSpeechRecognizing)? {
         let onlyHere = stateLock.withLock { test.hearsOnThisComputer }
-        guard let model = voiceModels.inUse, let engine = localEngine() else { return onlyHere ? nil : reserve }
-        let first = WindowsParakeetProvider(inference: engine, reserve: onlyHere ? nil : reserve)
-        return WindowsSecondHearing.provider(first: first, firstModel: model, installed: voiceModels.models.filter(voiceModels.isInstalled),
-            fastPath: { [weak self] in self?.stateLock.withLock { self?.fastPath } },
-            recentLine: { [weak self] in self?.recentRequest.line() },
-            makeEngine: { [weak self] in self?.localEngine(for: $0) })
+        guard let model = voiceModels.inUse, let engine = localEngine() else { return nil }
+        let first = WindowsParakeetProvider(inference: engine, reserve: onlyHere ? nil : reserve), installed = voiceModels.models.filter(voiceModels.isInstalled)
+        func pair(_ first: any SpeechToTextProvider) -> any SpeechToTextProvider {
+            WindowsSecondHearing.provider(first: first, firstModel: model, installed: installed,
+                fastPath: { [weak self] in self?.stateLock.withLock { self?.fastPath } },
+                recentLine: { [weak self] in self?.recentRequest.line() },
+                makeEngine: { [weak self] in self?.localEngine(for: $0) })
+        }
+        return (pair(first), WindowsSecondHearing.OnlyHere(first.onlyHere, pair: pair))
     }
 
     /// Local-only recognizer for wake listening, "pare" and open conversation (V22b): never sends audio to the internet.
@@ -314,7 +334,12 @@ extension WindowsSessionAssembly {
                 await Self.listenInOpenWindow(uiOverlay, seconds: WakeSettings.load().followUpSeconds) {
                     await coordinator.listenAgain()
                 }
-            }, close: { await coordinator.endListening() }),
+            }, close: { await coordinator.endListening() },
+            hearsHere: { [weak self] in self?.stateLock.withLock { self?.voiceState.hearsHere } == true },
+            tellHow: { [weak self] in
+                guard let self, await coordinator.state == .idle, uiOverlay?.hasAnAnswer != true else { return }
+                await overlay.show(state: .interrupted, detail: Self.howToSpeakAgain())
+            }),
             window: {
                 let settings = WakeSettings.load()
                 return settings.followUpEnabled ? settings.listeningDuration : nil
@@ -335,6 +360,12 @@ extension WindowsSessionAssembly {
     public func endOpenWindow() async {
         recentRequest.forget()
         await leaveConversation()
+    }
+
+    /// The microphone does not stay open, or could not: what the pill says then.
+    static func howToSpeakAgain(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        let shortcut = WindowsSoundHint.shortcutName(preferredLanguages: preferredLanguages)
+        return appText("Para falar de novo, use \(shortcut).", "To speak again, use \(shortcut).", preferredLanguages: preferredLanguages)
     }
 
     /// Whether words heard after the request, in the microphone still open, are for the assistant: the Mac's own rule,

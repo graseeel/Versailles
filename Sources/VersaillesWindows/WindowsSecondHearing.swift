@@ -41,6 +41,20 @@ enum WindowsSecondHearing {
                 + " read=\(outcome.second != nil) heard=\(outcome.secondSound.inMilliseconds) ms")
         })
     }
+
+    /// A pair whose first recognizer never leaves this computer either: what may hear with nobody having asked. The second one never does.
+    struct OnlyHere: OnDeviceSpeechRecognizing {
+        private let pair: any SpeechToTextProvider
+        var id: ProviderID { pair.id }
+        var kind: ProviderKind { pair.kind }
+        var displayName: String { pair.displayName }
+        var capabilities: Set<Capability> { pair.capabilities }
+
+        init(_ first: WindowsOnDeviceParakeetProvider, pair: (any SpeechToTextProvider) -> any SpeechToTextProvider) { self.pair = pair(first) }
+
+        func supportedLocales() async -> [String] { await pair.supportedLocales() }
+        func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession { try await pair.makeSession(locale: locale, format: format) }
+    }
 }
 
 private extension Duration {

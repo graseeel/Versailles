@@ -61,7 +61,6 @@ SessionCoordinator.runClauseTurn(): V45
 SessionCoordinator.runTurn(createdItemApplication:): V45
 SessionCoordinator.speculate(): V45
 SessionCoordinatorConfiguration.answerShortcut: V5
-SessionCoordinatorConfiguration.reopenListeningOnAsk: V18b
 
 [8b the name]
 Addressing: V26

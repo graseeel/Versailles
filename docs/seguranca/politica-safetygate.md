@@ -584,6 +584,8 @@ O caminho padrão é: STT local → redigir a transcrição → enviar texto. Á
 2. a interface informou que áudio bruto será enviado;
 3. não há alternativa configurada de STT local para a função em questão.
 
+No Windows isso também depende de quem abriu o microfone: só a primeira frase dita depois do atalho pode ir ao provedor, sozinha ou como reserva. O que o microfone ouve enquanto espera outra fala, ou a resposta de uma pergunta, fica no reconhecedor deste computador, mesmo quando ele falha. Sem ele, o microfone não reabre e a pílula diz qual é o atalho (`OnlyTheRequestLeaves`).
+
 Redação perfeita de áudio bruto não é garantida na Fase 1. Portanto áudio bruto é opt-in, nunca fallback silencioso. Se o usuário não aceita essa exposição, o sistema usa transcrição local redigida ou não usa a capacidade.
 
 ## 10. Kill switch e interrupção

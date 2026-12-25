@@ -9,7 +9,7 @@ import VersaillesTestSupport
 import WinSDK
 
 /// Time that jumps to whatever is waited for, up to `end`, and there stands still until it is let go.
-private final class JumpingClock: AgentTestAudioClock, @unchecked Sendable {
+final class JumpingClock: AgentTestAudioClock, @unchecked Sendable {
     private let lock = NSLock()
     private var end: Duration
     private var time = Duration.zero

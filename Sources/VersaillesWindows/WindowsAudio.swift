@@ -3,6 +3,7 @@ import CWinNative
 import VersaillesCore
 import VersaillesPlatform
 import VersaillesProviders
+import VersaillesRuntime
 
 /// Persistent broadcast of capture RMS levels. Lives on
 /// `WindowsAudioInput` (not per-capture) so subscribers attached before
@@ -44,9 +45,37 @@ final class LevelBroadcast: @unchecked Sendable {
     }
 }
 
+/// Why the Windows microphone could not open or stopped delivering sound, in plain words.
+public enum WindowsMicrophoneError: Error, Equatable, Sendable {
+    case unavailable(MicrophoneCircumstances)
+    /// Opening the capture endpoint did not return within the limit.
+    case didNotRespond
+    /// The capture opened, but no audio buffer arrived within the limit.
+    case noSound
+
+    public func userMessage(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        switch self {
+        case let .unavailable(circumstances):
+            return circumstances.message(preferredLanguages: preferredLanguages, on: .windows)
+        case .didNotRespond:
+            return appText("O microfone não respondeu. Tente de novo.", "The microphone didn't respond. Try again.",
+                           preferredLanguages: preferredLanguages)
+        case .noSound:
+            return appText("O microfone não está mandando som. Confira a entrada de áudio.",
+                           "No sound is coming from the microphone. Check the audio input.",
+                           preferredLanguages: preferredLanguages)
+        }
+    }
+}
+
 /// The calls that open the microphone and the speakers. A test puts its own in their place.
 struct NativeMicrophone: Sendable {
     typealias Handle = UnsafeMutableRawPointer
+    enum OpenResult: Equatable, Sendable {
+        case opened
+        case failed(code: Int32, hresult: Int32)
+        case timedOut
+    }
     /// There is one to open.
     var isThere: @Sendable () -> Bool = { versailles_win_has_microphone() != 0 }
     /// `piece`: ``WindowsAudioInput/init(piece:)``, in milliseconds.
@@ -54,6 +83,16 @@ struct NativeMicrophone: Sendable {
                           _ onError: versailles_win_audio_error_callback, _ context: UnsafeMutableRawPointer) -> Handle? = {
         versailles_win_audio_input_start($0, $1, $2, nil, nil, $3, $4, $5)
     }
+    /// Waits for the capture thread to finish opening the device. Nil skips waiting (for simple test stubs).
+    var waitOpen: (@Sendable (Handle, Int32) -> OpenResult)? = { handle, timeoutMs in
+        var code: Int32 = 0, hr: Int32 = 0
+        let status = versailles_win_audio_input_wait_open(handle, timeoutMs, &code, &hr)
+        if status > 0 { return .opened }
+        if status < 0 { return .timedOut }
+        return .failed(code: code, hresult: hr)
+    }
+    /// Signals a default-device change on an open handle (for tests with injected devices).
+    var deviceChanged: @Sendable (Handle) -> Void = { versailles_win_audio_input_device_changed($0) }
     /// In nanoseconds; 0 until it opened.
     var latency: @Sendable (Handle) -> Int64 = { versailles_win_audio_input_latency($0) }
     /// Waits for the thread that listens, which hands on first what was heard until then.
@@ -74,19 +113,57 @@ struct NativeSpeakers: Sendable {
 ///
 /// Each piece is stamped with the moment its last sample was heard, as the device tells it, on the clock of ``hostTimeNanos()``.
 public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
+    /// Synthetic `VersaillesError.system(operation: "audio.input", code:)` code when no audio arrives after open.
+    public static let noSoundErrorCode: Int32 = 10
+
     /// What the thread that listens hands on to.
-    private final class Capture: Sendable {
+    private final class Capture: @unchecked Sendable {
         let chunks: AsyncThrowingStream<AudioChunk, Error>.Continuation
         let levels: LevelBroadcast
+        private let lock = NSLock()
+        private var heardSound = false
+        private var soundWatchdog: Task<Void, Never>?
 
         init(chunks: AsyncThrowingStream<AudioChunk, Error>.Continuation, levels: LevelBroadcast) {
             self.chunks = chunks
             self.levels = levels
         }
+
+        func markHeardSound() {
+            let watchdog = lock.withLock { () -> Task<Void, Never>? in
+                guard !heardSound else { return nil }
+                heardSound = true
+                defer { soundWatchdog = nil }
+                return soundWatchdog
+            }
+            watchdog?.cancel()
+        }
+
+        func installSoundWatchdog(_ task: Task<Void, Never>) {
+            let alreadyHeard = lock.withLock { () -> Bool in
+                if heardSound { return true }
+                soundWatchdog?.cancel()
+                soundWatchdog = task
+                return false
+            }
+            if alreadyHeard { task.cancel() }
+        }
+
+        func cancelWatchdog() {
+            lock.withLock { () -> Task<Void, Never>? in
+                defer { soundWatchdog = nil }
+                return soundWatchdog
+            }?.cancel()
+        }
+
+        var hasHeardSound: Bool { lock.withLock { heardSound } }
     }
 
     private let device: NativeMicrophone
     private let piece: Duration
+    private let openLimit: Duration
+    private let firstSoundLimit: Duration?
+    private let diagnose: @Sendable (_ code: Int32, _ hresult: Int32) -> MicrophoneCircumstances
     private let lock = NSLock()
     private var current: (handle: NativeMicrophone.Handle, capture: Capture)?
     private var lastLatency: Int64 = 0
@@ -94,15 +171,38 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
 
     /// `piece`: how much sound comes together, up to 100 ms. Zero is for a request: each piece as soon as the device has it. More is
     /// for a microphone that stays open, so the recognizer receives fewer callbacks.
-    public convenience init(piece: Duration = .zero) { self.init(device: NativeMicrophone(), piece: piece) }
+    public convenience init(piece: Duration = .zero) {
+        self.init(device: NativeMicrophone(), piece: piece, firstSoundLimit: piece == .zero ? .seconds(3) : nil)
+    }
 
-    init(device: NativeMicrophone, piece: Duration = .zero) { (self.device, self.piece) = (device, piece) }
+    init(
+        device: NativeMicrophone,
+        piece: Duration = .zero,
+        openLimit: Duration = .seconds(6),
+        firstSoundLimit: Duration? = nil,
+        diagnose: @escaping @Sendable (_ code: Int32, _ hresult: Int32) -> MicrophoneCircumstances = { code, _ in
+            MicrophoneCircumstances.current(errorCode: code, permissionsDenied: WindowsPermissionsProvider.isMicrophoneConsentDenied())
+        }
+    ) {
+        self.device = device
+        self.piece = piece
+        self.openLimit = openLimit
+        self.firstSoundLimit = firstSoundLimit
+        self.diagnose = diagnose
+    }
 
     // The capture thread borrows the callback context until stop returns.
     deinit { stopCapture() }
 
     /// This computer has one.
     var isThere: Bool { device.isThere() }
+
+    /// Simulates a default-device change on the currently open capture (for tests).
+    func simulateDeviceChange() {
+        if let handle = lock.withLock({ current?.handle }) {
+            device.deviceChanged(handle)
+        }
+    }
 
     /// Now, on the clock of the `AudioChunk.hostTimeNanos` that come from here. The one of the keys and of ``MicrophoneTail`` too: it
     /// never jumps, as the time of day does when Windows sets it right.
@@ -129,7 +229,7 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
             if let capture { self?.stopCapture(capture) }
         }
         // Under the lock: a microphone that fails at once is told to a stop that finds what it has to end.
-        let started = lock.withLock { () -> Bool in
+        let startedHandle = lock.withLock { () -> NativeMicrophone.Handle? in
             // A concurrent start may have claimed it while the old driver was closing. Never overwrite a live context.
             guard current == nil, let handle = device.start(
                 Int32(config.format?.sampleRate ?? 16_000),
@@ -138,11 +238,41 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
                 Self.chunkCallback,
                 Self.errorCallback,
                 Unmanaged.passUnretained(capture).toOpaque()
-            ) else { return false }
+            ) else { return nil }
             current = (handle, capture)
-            return true
+            return handle
         }
-        guard started else { throw VersaillesError.system(operation: "audio.input.start", code: 0) }
+        guard let startedHandle else {
+            throw WindowsMicrophoneError.unavailable(diagnose(Int32(VERSAILLES_WIN_AUDIO_ERR_INIT), 0))
+        }
+        if let waitOpen = device.waitOpen {
+            let timeoutMs = Int32(max(1, openLimit / .milliseconds(1)))
+            nonisolated(unsafe) let handle = startedHandle
+            let outcome = await Task.detached(priority: .userInitiated) {
+                waitOpen(handle, timeoutMs)
+            }.value
+            switch outcome {
+            case .opened:
+                break
+            case .timedOut:
+                stopCapture(capture)
+                throw WindowsMicrophoneError.didNotRespond
+            case let .failed(code, hr):
+                stopCapture(capture)
+                throw WindowsMicrophoneError.unavailable(diagnose(code, hr))
+            }
+        }
+        if let firstSoundLimit {
+            let watchdog = Task { [weak self, weak capture] in
+                do { try await Task.sleep(for: firstSoundLimit) } catch { return }
+                guard let self, let capture, !Task.isCancelled, !capture.hasHeardSound else { return }
+                let stillActive = self.lock.withLock { self.current?.capture === capture }
+                guard stillActive else { return }
+                capture.chunks.finish(throwing: VersaillesError.system(operation: "audio.input", code: Self.noSoundErrorCode))
+                self.stopCapture(capture)
+            }
+            capture.installSoundWatchdog(watchdog)
+        }
         return stream
     }
 
@@ -159,6 +289,7 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
             return current
         }
         guard let ended else { return }
+        ended.capture.cancelWatchdog()
         // Its thread is gone when this returns: nothing reaches the capture any more.
         device.stop(ended.handle)
         ended.capture.chunks.finish()
@@ -167,6 +298,7 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
     private static let chunkCallback: versailles_win_audio_chunk_callback = { samples, sampleCount, rms, sampleRate, channels, endedAt, context in
         guard let samples, let context else { return }
         let capture = Unmanaged<Capture>.fromOpaque(context).takeUnretainedValue()
+        capture.markHeardSound()
         let format = AudioFormat(
             sampleRate: Double(sampleRate),
             channelCount: Int(channels),
@@ -180,6 +312,7 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
     private static let errorCallback: versailles_win_audio_error_callback = { code, _, context in
         guard let context else { return }
         let capture = Unmanaged<Capture>.fromOpaque(context).takeUnretainedValue()
+        capture.cancelWatchdog()
         // Whoever listens stops the microphone as the stream ends, and the stop waits for this very thread.
         DispatchQueue.global().async {
             capture.chunks.finish(throwing: VersaillesError.system(operation: "audio.input", code: code))

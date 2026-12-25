@@ -1,7 +1,12 @@
+import CWinNative
 import Foundation
 import Testing
 import VersaillesCore
 import VersaillesPlatform
+import VersaillesProviders
+import VersaillesRuntime
+import VersaillesTestSupport
+import WinSDK
 @testable import VersaillesWindows
 
 /// The real code of the microphone over a device of the test: nothing here opens the one of the computer.
@@ -84,7 +89,8 @@ struct WindowsMicrophoneTests {
         device.hear([Self.packet(3)], tells: false)
         device.goAway()
         var values: [Int16?] = []
-        await #expect(throws: VersaillesError.system(operation: "audio.input", code: 8)) {
+        // After the only device disappears, capture tries to switch to a fallback and finds no microphone left.
+        await #expect(throws: VersaillesError.system(operation: "audio.input", code: Int32(VERSAILLES_WIN_AUDIO_ERR_NO_DEVICE))) {
             for try await chunk in heard { values.append(Self.samples(chunk).first) }
         }
         #expect(values == [3])
@@ -163,5 +169,250 @@ struct WindowsMicrophoneTests {
         let before = WindowsAudioInput.hostTimeNanos()
         assembly.tail.endAtTheRelease()
         #expect(try (before...WindowsAudioInput.hostTimeNanos()).contains(#require(assembly.tail.releasedAt)))
+    }
+
+    // MARK: - V15, V16, V17/A76, D21: plain-language failure causes & watchdogs
+
+    @Test func missingMicrophoneReportsPlainCauseInsteadOfGenericInterruption() async throws {
+        let input = WindowsAudioInput(
+            device: FakeWindowsMicrophone.sequence([]),
+            diagnose: { code, _ in
+                MicrophoneCircumstances(lidClosed: nil, defaultInputIsBuiltIn: nil,
+                                        noMicrophone: code == Int32(VERSAILLES_WIN_AUDIO_ERR_NO_DEVICE))
+            }
+        )
+        let caught: WindowsMicrophoneError?
+        do {
+            _ = try await input.start(Self.configuration)
+            caught = nil
+        } catch let error as WindowsMicrophoneError {
+            caught = error
+        }
+        let failure = try #require(caught)
+        guard case let .unavailable(circumstances) = failure else {
+            Issue.record("expected unavailable, got \(failure)")
+            return
+        }
+        #expect(circumstances.noMicrophone == true)
+        let pt = failure.userMessage(preferredLanguages: ["pt-BR"])
+        let en = failure.userMessage(preferredLanguages: ["en-US"])
+        #expect(pt.contains("Nenhum microfone encontrado"))
+        #expect(en.contains("No microphone found"))
+        #expect(!en.contains("Listening was interrupted"))
+    }
+
+    @Test func accessDeniedAndExclusiveUseReportExactWindowsCauses() async throws {
+        let deniedDevice = FakeWindowsMicrophone(initFailure: HRESULT(bitPattern: 0x8007_0005)) // E_ACCESSDENIED
+        let deniedInput = WindowsAudioInput(
+            device: deniedDevice.opened,
+            diagnose: { code, _ in
+                MicrophoneCircumstances(lidClosed: nil, defaultInputIsBuiltIn: nil,
+                                        accessDenied: code == Int32(VERSAILLES_WIN_AUDIO_ERR_ACCESS_DENIED))
+            }
+        )
+        do {
+            _ = try await deniedInput.start(Self.configuration)
+            Issue.record("expected E_ACCESSDENIED failure")
+        } catch let error as WindowsMicrophoneError {
+            let pt = error.userMessage(preferredLanguages: ["pt-BR"])
+            #expect(pt.contains("Configurações") && pt.contains("Privacidade"))
+        }
+
+        let inUseDevice = FakeWindowsMicrophone(initFailure: HRESULT(bitPattern: 0x8889_000A)) // AUDCLNT_E_DEVICE_IN_USE
+        let inUseInput = WindowsAudioInput(
+            device: inUseDevice.opened,
+            diagnose: { code, _ in
+                MicrophoneCircumstances(lidClosed: nil, defaultInputIsBuiltIn: nil,
+                                        deviceInUse: code == Int32(VERSAILLES_WIN_AUDIO_ERR_IN_USE))
+            }
+        )
+        do {
+            _ = try await inUseInput.start(Self.configuration)
+            Issue.record("expected AUDCLNT_E_DEVICE_IN_USE failure")
+        } catch let error as WindowsMicrophoneError {
+            #expect(error.userMessage(preferredLanguages: ["pt-BR"]).contains("modo exclusivo"))
+            #expect(error.userMessage(preferredLanguages: ["en-US"]).contains("exclusive mode"))
+        }
+
+        let driverDevice = FakeWindowsMicrophone(initFailure: HRESULT(bitPattern: 0x8000_4005)) // E_FAIL
+        let driverInput = WindowsAudioInput(
+            device: driverDevice.opened,
+            diagnose: { _, _ in .unread }
+        )
+        do {
+            _ = try await driverInput.start(Self.configuration)
+            Issue.record("expected generic driver failure")
+        } catch let error as WindowsMicrophoneError {
+            #expect(error.userMessage(preferredLanguages: ["pt-BR"]) == "Não foi possível abrir o microfone.")
+            #expect(error.userMessage(preferredLanguages: ["en-US"]) == "Couldn't open the microphone.")
+        }
+    }
+
+    @Test func hungOpenAndSilentMicrophoneTriggerWatchdogs() async throws {
+        // V16a: driver hangs in Start() past openLimit.
+        let gate = DispatchSemaphore(value: 0)
+        let hungDevice = FakeWindowsMicrophone(startGate: gate)
+        let hungInput = WindowsAudioInput(device: hungDevice.opened, openLimit: .milliseconds(80))
+        defer { gate.signal() }
+        do {
+            _ = try await hungInput.start(Self.configuration)
+            Issue.record("expected open timeout")
+        } catch let error as WindowsMicrophoneError {
+            #expect(error == .didNotRespond)
+            #expect(error.userMessage(preferredLanguages: ["pt-BR"]).contains("não respondeu"))
+        }
+        gate.signal()
+
+        // V16b: microphone opens, but sends zero audio packets past firstSoundLimit.
+        let silentDevice = FakeWindowsMicrophone()
+        let silentInput = WindowsAudioInput(device: silentDevice.opened, firstSoundLimit: .milliseconds(80))
+        let stream = try await silentInput.start(Self.configuration)
+        await silentDevice.isListenedTo()
+        await #expect(throws: VersaillesError.system(operation: "audio.input", code: WindowsAudioInput.noSoundErrorCode)) {
+            for try await _ in stream {}
+        }
+        let assembly = WindowsSessionAssembly()
+        let msg = assembly.describeVoiceFailure(
+            VersaillesError.system(operation: "audio.input", code: WindowsAudioInput.noSoundErrorCode),
+            preferredLanguages: ["pt-BR"]
+        )
+        #expect(msg?.contains("não está mandando som") == true)
+    }
+
+    private struct IgnoreRouter: TurnRouter {
+        func warmUp() async {}
+        func speculate(transcript: Transcript, context: RoutingContext) async -> PreparedRoute? { nil }
+        func cancelSpeculation() async {}
+        func route(transcript: Transcript, context: RoutingContext) async throws -> TurnRoute { .ignore }
+        func route(transcript: Transcript, context: RoutingContext, preparedRoute: PreparedRoute?) async throws -> TurnRoute { .ignore }
+    }
+
+    @Test func sessionCoordinatorShowsPlainMicrophoneMessageInsteadOfListeningInterrupted() async throws {
+        let overlay = FakeOverlay()
+        let input = WindowsAudioInput(
+            device: FakeWindowsMicrophone.sequence([]),
+            diagnose: { code, _ in
+                MicrophoneCircumstances(lidClosed: nil, defaultInputIsBuiltIn: nil,
+                                        noMicrophone: code == Int32(VERSAILLES_WIN_AUDIO_ERR_NO_DEVICE))
+            }
+        )
+        let assembly = WindowsSessionAssembly(secrets: InMemorySecretStore(), microphone: input)
+        let recognizer = FakeSpeechToText(script: [])
+        let pipeline = VoicePipeline(dependencies: .init(audioInput: input, speechToText: recognizer))
+        let eventBus = EventBus()
+        let coordinator = SessionCoordinator(
+            dependencies: .init(
+                router: IgnoreRouter(),
+                gate: SafetyStepGate(),
+                executor: ActionExecutor(
+                    input: FakeInputDriver(),
+                    applications: FakeApplicationController(),
+                    accessibility: FakeAccessibilityReader(snapshots: []),
+                    eventBus: eventBus,
+                    textInserter: FakeTextInserter(),
+                    pointerGuide: FakePointerGuide(),
+                    logSink: FakeLogSink()
+                ),
+                observer: ScreenObserver(accessibilityReader: FakeAccessibilityReader(snapshots: []), screenSource: FakeScreenSource()),
+                voice: pipeline,
+                overlay: overlay,
+                journal: ActionJournal(),
+                eventBus: eventBus,
+                voiceFailureMessage: { assembly.describeVoiceFailure($0, preferredLanguages: ["en-US"]) }
+            )
+        )
+        await coordinator.start(monitorVoice: true)
+        defer { Task { await coordinator.stop() } }
+        await coordinator.beginListening(locale: "en-US")
+        let errorDetail = overlay.recordedStates().last(where: { $0.state == .error })?.detail
+        #expect(errorDetail?.contains("No microphone found") == true, "got: \(String(describing: errorDetail))")
+        #expect(errorDetail != "Listening was interrupted.")
+    }
+
+    @Test func permissionsProviderReadsBothGlobalAndNonPackagedConsentAndOpensSettingsURI() async {
+        final class OpenedURIs: @unchecked Sendable {
+            private let lock = NSLock()
+            private var list: [String] = []
+            func append(_ uri: String) { lock.withLock { list.append(uri) } }
+            func all() -> [String] { lock.withLock { list } }
+        }
+        let opened = OpenedURIs()
+        let nonPackagedDenied = WindowsPermissionsProvider(
+            urlOpener: { uri in opened.append(uri) },
+            consentReader: { subkey in subkey == "microphone\\NonPackaged" ? "Deny" : "Allow" },
+            hasMicrophone: { true }
+        )
+        #expect(await nonPackagedDenied.status(.microphone) == .denied)
+
+        let globalDenied = WindowsPermissionsProvider(
+            urlOpener: { _ in },
+            consentReader: { subkey in subkey == "microphone" ? "Deny" : "Allow" },
+            hasMicrophone: { true }
+        )
+        #expect(await globalDenied.status(.microphone) == .denied)
+
+        let allowedWithMic = WindowsPermissionsProvider(
+            urlOpener: { _ in },
+            consentReader: { _ in "Allow" },
+            hasMicrophone: { true }
+        )
+        #expect(await allowedWithMic.status(.microphone) == .granted)
+
+        let allowedWithoutMic = WindowsPermissionsProvider(
+            urlOpener: { _ in },
+            consentReader: { _ in nil },
+            hasMicrophone: { false }
+        )
+        #expect(await allowedWithoutMic.status(.microphone) == .unknown)
+
+        await nonPackagedDenied.openSystemSettings(for: .microphone)
+        #expect(opened.all() == ["ms-settings:privacy-microphone"])
+    }
+
+    // MARK: - V12: switching headsets mid-phrase without losing prior audio
+
+    @Test func unpluggingAHeadsetSwitchesToTheNextDeviceMidPhraseWithoutLoss() async throws {
+        let first = FakeWindowsMicrophone(latency: .milliseconds(30))
+        let second = FakeWindowsMicrophone(latency: .milliseconds(50))
+        let input = WindowsAudioInput(device: FakeWindowsMicrophone.sequence([first, second]))
+        let heard = try await input.start(Self.configuration)
+        await first.isListenedTo()
+
+        first.hear([Self.packet(1), Self.packet(2)], tells: false)
+        first.goAway()
+        await second.isListenedTo()
+        #expect(input.latency == .milliseconds(50))
+
+        second.hear([Self.packet(3), Self.packet(4)])
+        var all = heard.makeAsyncIterator()
+        var values: [Int16?] = []
+        for _ in 0..<4 {
+            values.append(try await all.next().map(Self.samples)?.first)
+        }
+        await input.stop()
+        #expect(values == [1, 2, 3, 4], "audio before and after the switch must arrive on the same stream")
+        #expect(first.references == 0 && second.references == 0)
+    }
+
+    @Test func pluggingANewDefaultHeadsetSwitchesMidPhraseWithoutLoss() async throws {
+        let first = FakeWindowsMicrophone()
+        let second = FakeWindowsMicrophone()
+        let input = WindowsAudioInput(device: FakeWindowsMicrophone.sequence([first, second]))
+        let heard = try await input.start(Self.configuration)
+        await first.isListenedTo()
+
+        first.hear([Self.packet(10), Self.packet(11)], tells: false)
+        input.simulateDeviceChange()
+        await second.isListenedTo()
+
+        second.hear([Self.packet(12), Self.packet(13)])
+        var all = heard.makeAsyncIterator()
+        var values: [Int16?] = []
+        for _ in 0..<4 {
+            values.append(try await all.next().map(Self.samples)?.first)
+        }
+        await input.stop()
+        #expect(values == [10, 11, 12, 13])
+        #expect(first.references == 0 && second.references == 0)
     }
 }

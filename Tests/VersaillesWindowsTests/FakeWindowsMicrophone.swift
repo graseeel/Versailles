@@ -40,14 +40,18 @@ final class FakeWindowsMicrophone: @unchecked Sendable {
     /// The buffer it insists on, in milliseconds, whatever it is asked for; nil takes what it is asked.
     private let ownBuffer: Int64?
     private let latency: Duration
+    /// Optional HRESULT returned by `IAudioClient::Initialize` (e.g. `E_ACCESSDENIED`, `AUDCLNT_E_DEVICE_IN_USE`).
+    private let initFailure: HRESULT
+    /// Optional semaphore blocking `IAudioClient::Start` (simulates a driver that hangs while opening).
+    private let startGate: DispatchSemaphore?
     private let lock = NSLock()
     private var state = State()
     private var objects: [UnsafeMutablePointer<Object>] = []
     private let (started, start) = AsyncStream<Void>.makeStream()
     private let (stopped, stop) = AsyncStream<Void>.makeStream()
 
-    init(ownBuffer: Int64? = nil, latency: Duration = .zero) {
-        (self.ownBuffer, self.latency) = (ownBuffer, latency)
+    init(ownBuffer: Int64? = nil, latency: Duration = .zero, initFailure: HRESULT = S_OK, startGate: DispatchSemaphore? = nil) {
+        (self.ownBuffer, self.latency, self.initFailure, self.startGate) = (ownBuffer, latency, initFailure, startGate)
         let owner = Unmanaged.passUnretained(self).toOpaque()
         objects = [Self.device, Self.client, Self.capture].map { functions in
             let table = UnsafeMutablePointer<UnsafeRawPointer?>.allocate(capacity: functions.count)
@@ -68,12 +72,36 @@ final class FakeWindowsMicrophone: @unchecked Sendable {
 
     /// For ``WindowsAudioInput``: everything is the real thing but the device.
     var opened: NativeMicrophone {
+        Self.sequence([self])
+    }
+
+    /// Hands over each microphone in `devices` on successive open attempts (for testing mid-phrase device switches).
+    /// Once exhausted, returns NULL (no microphone).
+    static func sequence(_ devices: [FakeWindowsMicrophone?]) -> NativeMicrophone {
+        final class Queue: @unchecked Sendable {
+            private let lock = NSLock()
+            private var remaining: [FakeWindowsMicrophone?]
+            init(_ devices: [FakeWindowsMicrophone?]) { remaining = devices }
+            func next() -> UnsafeMutableRawPointer? {
+                let device = lock.withLock { () -> FakeWindowsMicrophone? in
+                    guard !remaining.isEmpty else { return nil }
+                    return remaining.removeFirst()
+                }
+                return device?.handOver(.device)
+            }
+        }
+        let queue = Queue(devices)
         var native = NativeMicrophone()
-        native.isThere = { true }
-        native.start = { [self] in
-            versailles_win_audio_input_start($0, $1, $2, { context in
-                context.map { Unmanaged<FakeWindowsMicrophone>.fromOpaque($0).takeUnretainedValue().handOver(.device) }
-            }, Unmanaged.passUnretained(self).toOpaque(), $3, $4, $5)
+        native.isThere = { devices.contains { $0 != nil } }
+        native.start = { rate, channels, piece, onChunk, onError, context in
+            versailles_win_audio_input_start(rate, channels, piece, { ctx in
+                ctx.flatMap { Unmanaged<Queue>.fromOpaque($0).takeUnretainedValue().next() }
+            }, Unmanaged.passUnretained(queue).toOpaque(), onChunk, onError, context)
+        }
+        native.stop = { handle in
+            withExtendedLifetime(queue) {
+                versailles_win_audio_input_stop(handle)
+            }
         }
         return native
     }
@@ -150,6 +178,8 @@ final class FakeWindowsMicrophone: @unchecked Sendable {
             return me.lock.withLock {
                 me.state.asked.flags = flags
                 me.state.asked.buffers.append(buffer / 10_000)
+                if me.state.isGone { return FakeWindowsMicrophone.isGone }
+                if me.initFailure != S_OK { return me.initFailure }
                 // AUDCLNT_E_BUFDURATION_PERIOD_NOT_EQUAL
                 return me.ownBuffer == nil || buffer == 0 ? S_OK : HRESULT(bitPattern: 0x8889_0013)
             }
@@ -165,6 +195,7 @@ final class FakeWindowsMicrophone: @unchecked Sendable {
         }
         let start: @convention(c) (This) -> HRESULT = { this in
             let me = FakeWindowsMicrophone.owner(this)
+            me.startGate?.wait()
             me.lock.withLock { me.state.asked.hadAnEventAtTheStart = me.state.event != nil }
             me.start.yield()
             return S_OK

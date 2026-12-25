@@ -41,7 +41,12 @@ struct ScreenOutOfReachTests {
                 if let then { screen.cover(then) }
                 return ActionExecutionResult(step: step, outcome: .success, duration: .zero, effectApplied: true)
             }
-            let page = AccessibilitySnapshot(app: editor, windowTitle: "Contrato", elements: [], capturedAt: Date())
+            let field = ScreenElement(
+                id: ElementID(rawValue: "e2"), role: .textField, rawRole: "AXTextField", title: "Assunto",
+                frame: Rect(origin: Point(x: 100, y: 120), size: Size(width: 240, height: 28)),
+                isEnabled: true, isFocused: true, isSelected: false, actions: ["AXConfirm"], depth: 1, app: editor)
+            let page = AccessibilitySnapshot(app: editor, windowTitle: "Contrato", elements: [field], capturedAt: Date(),
+                                             focusedElement: field.id)
             var configuration = ScreenObserverConfiguration(settleTimeout: .milliseconds(1), ownProcessID: -1)
             configuration.pageScanQuery = nil
             let observer = ScreenObserver(accessibilityReader: FakeAccessibilityReader(snapshots: [page], frontmost: editor),

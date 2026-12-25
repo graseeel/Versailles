@@ -63,6 +63,14 @@ let package = Package(
     targets: targets
 )
 
+// CI only. The tests spend most of their time inside VersaillesCore, and without optimization it is several times slower.
+// The asserts stay on. The app and a local `swift test` never set this variable.
+if Context.environment["VERSAILLES_FAST_TESTS"] == "1" {
+    for target in package.targets where target.name == "VersaillesCore" {
+        target.swiftSettings = (target.swiftSettings ?? []) + [.unsafeFlags(["-O", "-assert-config", "Debug"])]
+    }
+}
+
 #if os(macOS)
 package.products += [
     .library(name: "VersaillesMac", targets: ["VersaillesMac"]),

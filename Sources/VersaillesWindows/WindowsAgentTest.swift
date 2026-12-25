@@ -209,6 +209,8 @@ extension WindowsSessionAssembly {
         /// What the room measurement says, when the test must not depend on what this computer plays while the
         /// whole suite runs beside it. Nil: measured from the machine, as in the app.
         var measured: MeasuredVoice?
+        /// Takes the lines of what happens to a request, in the place of the record of this computer.
+        var log: (@Sendable (String) -> Void)?
     }
 
     /// For the sessions built from now on.

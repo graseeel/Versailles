@@ -88,11 +88,11 @@ public struct HeardVoice: InvocationVoiceControlling {
     }
 
     /// Whether what an order is about is on this Mac now (`TargetHere`), for one the microphone could prove neither way: it then
-    /// needs no name. One line in the log, without the words.
-    public static func hasItsTarget(_ request: String, measured: MeasuredVoice, on target: TargetHere, fastPath: FastPathEngine, locale: String) async -> Bool {
+    /// needs no name. One nobody measured is only kept from coming in front of whoever is writing. One line in the log, without the words.
+    public static func hasItsTarget(_ request: String, measured: MeasuredVoice?, on target: TargetHere, fastPath: FastPathEngine, locale: String) async -> Bool {
         let began = ContinuousClock.now
         let isHere = await target.isHere(for: request, measured: measured, fastPath: fastPath, locale: locale)
-        ShortcutTrace.log("target of the order: \(isHere ? "here" : "not here") measured=\(measured.rawValue) "
+        ShortcutTrace.log("target of the order: \(isHere ? "here" : "not here") measured=\(measured?.rawValue ?? "none") "
             + "after=\(Int((ContinuousClock.now - began) / .milliseconds(1))) ms", category: "wake")
         return isHere
     }

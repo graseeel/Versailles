@@ -230,6 +230,20 @@ struct WindowsBargeInRecordingTests {
         }
     }
 
+    /// As loud as somebody near, out of the loudspeakers, and late: a voice takes its time to begin.
+    @Test func itsOwnVoiceNeitherStopsTheReplyNorAsksForAnything() async throws {
+        let bench = try await Bench(echo: 1.8)
+        await bench.hears(until: 9_500)
+        #expect(await bench.session.isReadingAloud, "it heard itself, and stopped")
+        bench.reads.ends()
+        await pollWhile { await bench.session.state != .listening }
+        // A pause that ends any sentence.
+        await bench.hears(until: 12_000)
+        #expect(bench.router.asked.value == [Self.request])
+        #expect(await bench.session.state == .listening)
+        await bench.end()
+    }
+
     /// `conversation`: "Ativar escuta". Without it the microphone was opened for one request, and what is said over its reply is another.
     @Test(arguments: [true, false]) func whatIsSaidOverTheReplyStopsItAndIsHeardWhole(conversation: Bool) async throws {
         let bench = try await Bench(echo: 0.2, said: [("faber-versai", "abre"), ("faber-versalhes", "a pintura")], conversation: conversation)

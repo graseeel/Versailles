@@ -465,6 +465,8 @@ struct SessionCoordinatorTests {
         let executor = FakeStepExecutor()
         let voice = FakeVoiceIO()
         let overlay = LoopFakeOverlay()
+        // The refusal stays up until the test moves the time.
+        let time = ManualTimeSource()
         let coordinator = SessionCoordinator(
             dependencies: SessionCoordinator.Dependencies(
                 router: router,
@@ -476,7 +478,8 @@ struct SessionCoordinatorTests {
                 journal: journal,
                 eventBus: eventBus
             ),
-            configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(80))
+            configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(80)),
+            timeSource: time.source
         )
         let collector = await EventCollector(bus: eventBus)
 
@@ -491,7 +494,7 @@ struct SessionCoordinatorTests {
         }
         #expect(sawSafetyInterrupt)
 
-        let becameIdle = await waitUntil { await coordinator.state == .idle }
+        let becameIdle = await time.advanceUntil { await coordinator.state == .idle }
         #expect(becameIdle)
         // The .idle reset happens on a timer; the collector may lag a tick behind the state.
         let collected = await waitUntil(timeout: .seconds(2).ceilingOnCI) {

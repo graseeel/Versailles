@@ -75,7 +75,9 @@ struct FieldTypingLoopTests {
             dependencies: SessionCoordinator.Dependencies(
                 router: router, gate: gate, executor: executor, observer: observer, voice: FakeVoiceIO(), overlay: overlay,
                 journal: ActionJournal(), eventBus: EventBus()),
-            configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(20)))
+            // A refusal stays on the pill for 3 s by default, and the end of the turn is waited for below.
+            configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(20),
+                                                           explanationDisplayDuration: .milliseconds(20)))
         var transcript = LoopTestFixtures.transcript(text)
         transcript.origin = origin
         await coordinator.runTurn(transcript: transcript)

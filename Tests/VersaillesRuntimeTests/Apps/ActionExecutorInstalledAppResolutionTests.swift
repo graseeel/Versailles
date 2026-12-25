@@ -153,7 +153,8 @@ struct ActionExecutorInstalledAppResolutionTests {
         let executor = ActionExecutor(
             input: input,
             applications: applications,
-            accessibility: accessibility
+            accessibility: accessibility,
+            clock: RecordingClock()
         )
         let step = ActionStep(
             id: UUID(),

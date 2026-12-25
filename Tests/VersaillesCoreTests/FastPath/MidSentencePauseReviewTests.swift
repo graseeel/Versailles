@@ -7,11 +7,11 @@ private struct MidSentenceCatalog: FastPathApplicationResolving {
     static let names = ["Notas", "Notes", "Spotify", "Mail", "Safari", "Calendário", "Calendar", "Mensagens", "Messages",
                         "WhatsApp", "Lembretes", "Fotos", "Música", "Music", "Google Chrome", "X", "Finder", "Ajustes", "Slack"]
     func resolveApplication(named name: String) -> FastPathApplication? { resolveExactApplication(named: name) }
-    func resolveExactApplication(named name: String) -> FastPathApplication? {
-        let wanted = TextNormalizer.normalize(name)
-        return Self.names.first { TextNormalizer.normalize($0) == wanted }
-            .map { FastPathApplication(displayName: $0, bundleID: "test.\($0)") }
-    }
+    /// The grammar asks for a name many times per sentence, and there are thousands of sentences: the names are normalized once.
+    private static let applications = Dictionary(
+        names.map { (TextNormalizer.normalize($0), FastPathApplication(displayName: $0, bundleID: "test.\($0)")) },
+        uniquingKeysWith: { first, _ in first })
+    func resolveExactApplication(named name: String) -> FastPathApplication? { Self.applications[TextNormalizer.normalize(name)] }
 }
 
 private final class MidSentenceClock: @unchecked Sendable { var instant = ContinuousClock.now }

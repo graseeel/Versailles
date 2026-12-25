@@ -47,13 +47,21 @@ struct EchoCancellerTests {
                 let size = 0.25 * exp(-Float(step) / 15)
                 tail.append((at: step * 23, left: size * noise.next(), right: size * noise.next()))
             }
-            echo = [Float](repeating: 0, count: count)
-            for path in tail {
-                for i in (delay + path.at)..<max(count, delay + path.at) {
-                    let from = i - delay - path.at
-                    echo[i] += path.left * left[from] + path.right * right[from]
+            // Sixty paths over every sample: through pointers, or making the room takes longer than the canceller does.
+            let (one, other) = (left, right)
+            var heard = [Float](repeating: 0, count: count)
+            heard.withUnsafeMutableBufferPointer { heard in
+                one.withUnsafeBufferPointer { one in
+                    other.withUnsafeBufferPointer { other in
+                        guard let heard = heard.baseAddress, let one = one.baseAddress, let other = other.baseAddress else { return }
+                        for path in tail {
+                            let late = delay + path.at
+                            for from in 0..<max(count - late, 0) { heard[from + late] += path.left * one[from] + path.right * other[from] }
+                        }
+                    }
                 }
             }
+            echo = heard
             voice = [Float](repeating: 0, count: count)
             if let spoken {
                 for i in 0..<count where spoken.contains(Double(i) / Double(rate)) {

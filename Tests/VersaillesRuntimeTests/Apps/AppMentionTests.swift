@@ -191,7 +191,8 @@ struct AppMentionTests {
                     input: FakeInputDriver(),
                     applications: apps,
                     accessibility: FakeAccessibilityReader(),
-                    applicationResolver: catalog
+                    applicationResolver: catalog,
+                    clock: RecordingClock()
                 ),
                 observer: MentionObserverFake(),
                 voice: MentionVoiceFake(),

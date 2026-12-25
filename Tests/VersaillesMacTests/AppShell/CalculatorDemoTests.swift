@@ -21,17 +21,18 @@ struct CalculatorDemoTests {
         apps: FakeApplicationController,
         catalog: InstalledAppsCatalog
     ) -> SessionAssembly {
-        SessionAssembly(
+        let screen = FakeAccessibilityReader(snapshots: [
+            AccessibilitySnapshot(
+                app: AppRef(bundleID: "com.apple.finder", name: "Finder", pid: 10),
+                elements: [],
+                capturedAt: Date()
+            ),
+        ])
+        return SessionAssembly(
             screen: FakeScreenSource(),
-            accessibility: FakeAccessibilityReader(snapshots: [
-                AccessibilitySnapshot(
-                    app: AppRef(bundleID: "com.apple.finder", name: "Finder", pid: 10),
-                    elements: [],
-                    capturedAt: Date()
-                ),
-            ]),
+            accessibility: screen,
             input: FakeInputDriver(),
-            applications: apps,
+            applications: LaunchingApplications(base: apps, screen: screen),
             microphone: FakeAudioInput(),
             speakers: FakeAudioOutput(),
             overlay: FakeOverlay(),

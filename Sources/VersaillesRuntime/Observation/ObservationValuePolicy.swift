@@ -203,6 +203,42 @@ enum ObservationValuePolicy {
         "ओटीपी", "पिन", "कोड", "टोकन", "कुंजी", "सीक्रेट", "क्रेडेंशियल",
     ]
 
+    /// The signs of a list by their first byte, to tell in one pass over a text that it holds none of them.
+    ///
+    /// `String.contains` compares letter by letter and walks the text again for every sign, and a single accent made a
+    /// text pay for every sign of every alphabet. Texts equal letter by letter have the same canonical decomposition, so
+    /// a text without the bytes of a decomposed sign does not hold it. This only ever answers "none here": a text that
+    /// may hold a sign is compared as before.
+    struct SignIndex: Sendable {
+        private let signsByFirstByte: [[[UInt8]]]
+
+        init(_ signs: [String]) {
+            var table = [[[UInt8]]](repeating: [], count: 256)
+            for sign in signs {
+                let bytes = Array(sign.decomposedStringWithCanonicalMapping.utf8)
+                guard let first = bytes.first else { continue }
+                table[Int(first)].append(bytes)
+            }
+            signsByFirstByte = table
+        }
+
+        func mayBeIn(_ text: String) -> Bool {
+            var decomposed = text.utf8.allSatisfy { $0 < 0x80 } ? text : text.decomposedStringWithCanonicalMapping
+            return decomposed.withUTF8 { bytes in
+                for start in bytes.indices {
+                    for sign in signsByFirstByte[Int(bytes[start])]
+                        where sign.count <= bytes.count - start && sign.indices.allSatisfy({ bytes[start + $0] == sign[$0] }) {
+                        return true
+                    }
+                }
+                return false
+            }
+        }
+    }
+
+    static let emojiAndNonLatinIndex = SignIndex(secretEmojiMarkers + nonLatinSecretSubstrings)
+    static let latinStrongIndex = SignIndex(latinStrongSubstrings)
+
     // Precompiled phrase lookup tables built once to avoid per-element splitting (OBS6b).
     private static let phrasesByFirstToken: [String: [[String]]] = {
         var table: [String: [[String]]] = [:]
@@ -580,7 +616,7 @@ enum ObservationValuePolicy {
     }
 
     private static func containsSecretSignal(_ normalized: NormalizedLabel) -> Bool {
-        if let nonLatin = normalized.nonLatinLowercased {
+        if let nonLatin = normalized.nonLatinLowercased, emojiAndNonLatinIndex.mayBeIn(nonLatin) {
             if secretEmojiMarkers.contains(where: { nonLatin.contains($0) }) {
                 return true
             }
@@ -589,12 +625,12 @@ enum ObservationValuePolicy {
             }
         }
 
-        if latinStrongSubstrings.contains(where: { normalized.latinFolded.contains($0) }) {
+        if holdsLatinStrongSign(normalized.latinFolded) {
             return true
         }
 
         let compacted = compactIsolatedLetters(normalized.latinFolded)
-        if let compacted, latinStrongSubstrings.contains(where: { compacted.contains($0) }) {
+        if let compacted, holdsLatinStrongSign(compacted) {
             return true
         }
 
@@ -606,6 +642,10 @@ enum ObservationValuePolicy {
         }
 
         return false
+    }
+
+    private static func holdsLatinStrongSign(_ text: String) -> Bool {
+        latinStrongIndex.mayBeIn(text) && latinStrongSubstrings.contains { text.contains($0) }
     }
 
     private static func matchesLatinTokens(in text: String) -> Bool {

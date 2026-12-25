@@ -5702,7 +5702,7 @@ public actor SessionCoordinator {
                 await emitTiming(stage: .turnFinished, detail: "ask")
                 // L-R7-2: recheck after the timing await before reopening listening.
                 guard canContinueGeneration(generation) else { return }
-                if configuration.reopenListeningOnAsk {
+                if reopensListening {
                     // The question stays in the listening pill until the person answers or closes it.
                     await transition(to: .listening, detail: askedQuestion, expectedGeneration: generation)
                     guard canContinueGeneration(generation) else { return }
@@ -9807,6 +9807,12 @@ public actor SessionCoordinator {
         await transition(to: .idle, detail: nil, expectedGeneration: generation)
     }
 
+    /// Whether the microphone opens for the answer to a question that ended the turn. One made to a typed request is read on the pill:
+    /// nobody was talking, and a session that lives longer than one request cannot tell it in its configuration.
+    private var reopensListening: Bool {
+        configuration.reopenListeningOnAsk && turnRequest?.transcript.origin != .typed
+    }
+
     /// Ends the turn with a question of the assistant's own: as after one of the model's, the next request is its answer.
     /// With an `offer`, its titles are for the person alone: what is kept for the model is that it was asked which one.
     private func endAsking(_ question: String, asked request: String, hint: String?, offer: ShownByName.Offer? = nil, generation: UInt64) async {
@@ -9818,7 +9824,7 @@ public actor SessionCoordinator {
         guard canContinueGeneration(generation) else { return }
         await emitTiming(stage: .turnFinished, detail: "ask")
         guard canContinueGeneration(generation) else { return }
-        guard configuration.reopenListeningOnAsk else {
+        guard reopensListening else {
             launchDetachedTeardownIfActive(generation: generation)
             await presentNotice(question, generation: generation, speak: false)
             guard canContinueGeneration(generation) else { return }

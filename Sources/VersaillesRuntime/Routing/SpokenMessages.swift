@@ -656,11 +656,11 @@ public enum SpokenMessages: Sendable {
 
     /// A close by name that tabs with different titles answer to: none is closed.
     public static func tabAmbiguous(
-        name: String, said: String, preferredLanguages: [String] = Locale.preferredLanguages
+        name: String, said: String, closing: Bool = true, preferredLanguages: [String] = Locale.preferredLanguages
     ) -> String {
         isPortuguese(preferredLanguages)
-            ? "Há mais de uma aba \(asSaid(name, in: said)); não fechei nenhuma."
-            : "More than one tab matches \(shortened(name, maxCharacters: 60)); I closed none."
+            ? "Há mais de uma aba \(asSaid(name, in: said)); \(closing ? "não fechei nenhuma" : "diga o título dela")."
+            : "More than one tab matches \(shortened(name, maxCharacters: 60)); \(closing ? "I closed none" : "say its title")."
     }
 
     /// Asked to close something by a name that neither the page in front, nor another tab of its window, nor an open app has.

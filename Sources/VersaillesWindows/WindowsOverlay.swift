@@ -337,6 +337,11 @@ public final class WindowsUIHost: @unchecked Sendable {
         withHandle { versailles_win_ui_update_settings($0, description) }
     }
 
+    /// Closes Settings / setup if open.
+    func closeSettings() {
+        withHandle { versailles_win_ui_close_settings($0) }
+    }
+
     /// The keys that open the bar. False when another program has them: the ones before stay. `name`: what the bar shows.
     func setShortcut(_ shortcut: WindowsShortcut, name: String) -> Bool {
         guard let handle = lock.withLock({ handle }), let listener = self.shortcut else { return false }

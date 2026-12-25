@@ -7,6 +7,7 @@
 #include "win_settings.h"
 
 #include "dobra.h"
+#include "win_setup.h"
 #include "include/versailles_win_settings.h"
 #include "utf8.h"
 
@@ -50,7 +51,15 @@ constexpr UINT kLevel = WM_APP + 1; // posted from any thread
 
 // From Switch to Status, but for Option, they are beside the words of their row; from Paragraph to Found, below them.
 enum class Kind {
-    Subtitle, Group, Title, Detail, Progress, Level, Switch, Option, List, Text, Secret, Button, Recorder, Status, Paragraph, Preview, Search, Found, Keys, Note
+    Subtitle, Group, Title, Detail, Progress, Level, Switch, Option, List, Text, Secret, Button, Recorder, Status, Paragraph, Preview, Search, Found, Keys, Note,
+    StoryTitle, StoryBody, StoryDetail, Scene, FooterHint
+};
+
+struct SetupInfo {
+    bool active = false;
+    int step = 0, total = 0;
+    int storyWidth = 316;
+    std::wstring progressLabel;
 };
 
 struct Item {
@@ -59,16 +68,17 @@ struct Item {
     std::wstring text;   // what it says, or its name for who cannot see it
     std::wstring value;  // the last one both sides know
     std::wstring detail; // the line below, or the hint of an empty field
-    std::wstring look;   // button: plain, main, link, icon; status: plain, ok, bad; option: its sample
+    std::wstring look;   // button: plain, main, link, icon; status: plain, ok, bad; option: its sample; scene: calendar/calculator/completion
     std::wstring badge, word; // an icon is the badge of its button; of the list that is searched, the "of" in "3 of 40" and what says that there is none
     std::wstring help;   // what a screen reader says after the name
     std::vector<std::pair<std::wstring, std::wstring>> choices;
     std::vector<size_t> found; // the choices that are in sight, when there is a search
     int width = 0;             // of a field; how much, of a progress; how many lines, of what is tall
     bool on = false, enabled = true;
+    bool story = false, footer = false, leftSide = false;
 
     HWND window = nullptr;
-    RECT at{}; // on the page, before it scrolls
+    RECT at{}; // on the page, before it scrolls (or on main when footer)
     ULONGLONG since = 0; // when it came to where it is, with the page already in front of the person
     std::wstring opener; // the button that brought it to the page
     bool empty = true;
@@ -76,6 +86,7 @@ struct Item {
 
 struct Page {
     std::wstring id, title;
+    SetupInfo setup;
     std::vector<Item> items;
 };
 
@@ -106,8 +117,30 @@ std::vector<Page> pagesOf(const std::vector<Fields>& lines) {
     for (const Fields& line : lines) {
         const auto field = [&](size_t i) { return i < line.size() ? line[i] : std::wstring(); };
         const std::wstring& kind = line[0];
+        if (kind == L"setup") {
+            Page page{L"setup", field(5), {true, _wtoi(field(1).c_str()), _wtoi(field(2).c_str()), (std::max)(180, _wtoi(field(4).c_str())), field(3)}, {}};
+            rowTitle.clear();
+            rowDetail.clear();
+            if (!field(5).empty()) {
+                Item title{Kind::StoryTitle, L"", field(5)};
+                title.story = true;
+                page.items.push_back(std::move(title));
+            }
+            if (!field(6).empty()) {
+                Item body{Kind::StoryBody, L"", field(6)};
+                body.story = true;
+                page.items.push_back(std::move(body));
+            }
+            if (!field(7).empty()) {
+                Item detail{Kind::StoryDetail, L"", field(7)};
+                detail.story = true;
+                page.items.push_back(std::move(detail));
+            }
+            pages.push_back(std::move(page));
+            continue;
+        }
         if (kind == L"page") {
-            pages.push_back({field(1), field(2), {}});
+            pages.push_back({field(1), field(2), {}, {}});
             rowTitle.clear();
             rowDetail.clear();
             if (!field(3).empty()) pages.back().items.push_back({Kind::Subtitle, L"", field(3)});
@@ -203,6 +236,24 @@ std::vector<Page> pagesOf(const std::vector<Fields>& lines) {
                 item.choices.emplace_back(L"", line[i]);
                 item.text += (i > 1 ? L" + " : L"") + line[i];
             }
+        } else if (kind == L"scene") {
+            item = {Kind::Scene, L"", field(2), field(3)};
+            item.look = field(1);
+        } else if (kind == L"footer_button") {
+            item = {Kind::Button, field(1), field(2)};
+            item.look = field(3);
+            item.enabled = field(4).empty();
+            item.footer = true;
+            item.leftSide = field(5) == L"left";
+        } else if (kind == L"footer_status") {
+            item = {Kind::Status, L"", field(2)};
+            item.look = field(1);
+            item.footer = true;
+        } else if (kind == L"footer_hint") {
+            item = {Kind::FooterHint, L"", field(1)};
+            item.footer = true;
+            item.leftSide = true;
+            for (size_t i = 2; i < line.size(); ++i) item.choices.emplace_back(L"", line[i]);
         } else continue;
         items.push_back(std::move(item));
     }
@@ -210,7 +261,10 @@ std::vector<Page> pagesOf(const std::vector<Fields>& lines) {
 }
 
 // One control, in a description and in the next.
-bool isSame(const Item& x, const Item& y) { return x.kind == y.kind && x.id == y.id && (x.kind != Kind::Option || x.value == y.value); }
+bool isSame(const Item& x, const Item& y) {
+    return x.kind == y.kind && x.id == y.id && x.footer == y.footer && x.story == y.story
+        && (x.kind != Kind::Option || x.value == y.value) && (x.kind != Kind::Scene || x.look == y.look);
+}
 
 // The same controls in the same order: only what they show can be different.
 bool sameControls(const std::vector<Item>& a, const std::vector<Item>& b) { return std::equal(a.begin(), a.end(), b.begin(), b.end(), isSame); }
@@ -243,7 +297,7 @@ Theme themeNow(bool light) {
             c(0xebf2fc), c(0xaab8d2), c(0xa9edff), c(0x0a1026), c(0xa9edff, 0.13), c(0x1b2547), c(0x86e4b6), c(0xff9caf), c(0x59668a)};
 }
 
-enum Face { Body, Strong, Small, Badge, Big, Icon, SmallIcon, Faces };
+enum Face { Body, Strong, Small, Badge, Big, Icon, SmallIcon, Hero, StepTitle, StoryBody, Faces };
 constexpr struct { int size, weight; const wchar_t *name, *older; } kFaces[Faces] = {
     {14, FW_NORMAL, L"Segoe UI Variable Text", L"Segoe UI"},
     {14, FW_SEMIBOLD, L"Segoe UI Variable Text Semibold", L"Segoe UI Semibold"},
@@ -252,6 +306,9 @@ constexpr struct { int size, weight; const wchar_t *name, *older; } kFaces[Faces
     {17, FW_SEMIBOLD, L"Segoe UI Variable Display Semibold", L"Segoe UI Semibold"},
     {14, FW_NORMAL, L"Segoe Fluent Icons", L"Segoe MDL2 Assets"},
     {10, FW_NORMAL, L"Segoe Fluent Icons", L"Segoe MDL2 Assets"},
+    {36, FW_BOLD, L"Segoe UI Variable Display Bold", L"Segoe UI Bold"},
+    {28, FW_BOLD, L"Segoe UI Variable Display Bold", L"Segoe UI Bold"},
+    {15, FW_NORMAL, L"Segoe UI Variable Text", L"Segoe UI"},
 };
 
 // ---------------------------------------------------------------------------
@@ -259,7 +316,9 @@ constexpr struct { int size, weight; const wchar_t *name, *older; } kFaces[Faces
 // ---------------------------------------------------------------------------
 
 struct Window {
-    HWND main = nullptr, page = nullptr;
+    HWND main = nullptr, page = nullptr, setupProgress = nullptr;
+    bool setupMode = false;
+    int footerHeight = 0;
     std::vector<HWND> tabs;
     std::vector<Page> pages; // as described; the one shown has the controls
     size_t shown = 0;
@@ -281,6 +340,11 @@ struct Window {
     std::vector<Item>& items() {
         static std::vector<Item> none; // before the first description
         return pages.empty() ? none : pages[shown].items;
+    }
+
+    const SetupInfo& setup() const {
+        static const SetupInfo none{};
+        return pages.empty() ? none : pages[shown].setup;
     }
 };
 Window* g = nullptr;
@@ -397,14 +461,26 @@ void drawPage(HDC dc, int left, int top) {
     if (!left && thumb.bottom > thumb.top) box(canvas, thumb, 2, t.border);
 }
 
-// The window behind the tabs: its color and the bar they are in.
+// The window behind the tabs, or the setup header and footer.
 void drawBar(HDC dc, int left, int top) {
     Graphics canvas(dc);
     smooth(canvas);
-    canvas.Clear(g->theme.window);
-    canvas.TranslateTransform(static_cast<REAL>(-left), static_cast<REAL>(-top));
     RECT c;
     GetClientRect(g->main, &c);
+    if (g->setupMode) {
+        canvas.TranslateTransform(static_cast<REAL>(-left), static_cast<REAL>(-top));
+        settings_setup::drawHeader(canvas, c, g->theme.window, g->theme.text, g->dpi);
+        if (g->footerHeight > 0) {
+            const int margin = s((c.right * 96 / static_cast<int>(g->dpi)) >= settings_setup::kSetupWideCutoff
+                ? settings_setup::kSetupFooterMarginWide : settings_setup::kSetupFooterMarginNarrow);
+            Gdiplus::SolidBrush line(g->theme.line);
+            canvas.FillRectangle(&line, RectF(static_cast<REAL>(margin), static_cast<REAL>(c.bottom - g->footerHeight),
+                                              static_cast<REAL>(c.right - 2 * margin), 1.0f));
+        }
+        return;
+    }
+    canvas.Clear(g->theme.window);
+    canvas.TranslateTransform(static_cast<REAL>(-left), static_cast<REAL>(-top));
     box(canvas, {s(kSide), s(kTabsTop), c.right - s(kSide), s(kTabsTop + kTabsHeight)}, kTabsHeight / 2.0, g->theme.bar);
 }
 
@@ -460,12 +536,54 @@ void drawSample(HDC dc, const Item& item, const RECT& r) {
     write(dc, item.word, word, Small, light ? c(0x101b30) : c(0xffffff));
 }
 
+Face storyTitleFace() {
+    if (!g->setupMode) return StepTitle;
+    RECT c;
+    GetClientRect(g->main, &c);
+    const bool wide = (c.right * 96 / static_cast<int>(g->dpi)) >= settings_setup::kSetupWideCutoff;
+    return g->setup().step == 1 && wide ? Hero : StepTitle;
+}
+
 void drawItem(const Item& item, HDC dc, const RECT& r) {
     const Theme& t = g->theme;
-    drawPage(dc, item.at.left, item.at.top);
+    if (item.footer) {
+        Graphics canvas(dc);
+        canvas.Clear(t.window);
+    } else {
+        drawPage(dc, item.at.left, item.at.top);
+    }
     const bool hover = g->hovered == item.window;
     switch (item.kind) {
     case Kind::Subtitle: write(dc, item.text, r, Body, t.text2, kWrapped); return;
+    case Kind::StoryTitle: write(dc, item.text, r, storyTitleFace(), t.text, kWrapped); return;
+    case Kind::StoryBody: write(dc, item.text, r, StoryBody, t.text2, kWrapped); return;
+    case Kind::StoryDetail: write(dc, item.text, r, Small, t.text2, kWrapped); return;
+    case Kind::Scene: {
+        Graphics canvas(dc);
+        smooth(canvas);
+        if (item.look == L"calendar") settings_setup::drawCalendarScene(canvas, r, item.value, t.light, g->dpi);
+        else if (item.look == L"calculator") settings_setup::drawCalculatorScene(canvas, r, item.value == L"1", t.light, g->dpi);
+        else if (item.look == L"completion") settings_setup::drawCompletionScene(canvas, r, t.accent, t.light, g->dpi);
+        return;
+    }
+    case Kind::FooterHint: {
+        int x = r.left;
+        const int mid = (r.top + r.bottom) / 2;
+        for (const auto& key : item.choices) {
+            const SIZE ks = measure(key.second, Small);
+            const int w = ks.cx + s(12), h = ks.cy + s(6);
+            const RECT cap{x, mid - h / 2, x + w, mid - h / 2 + h};
+            {
+                Graphics canvas(dc);
+                smooth(canvas);
+                box(canvas, cap, 5, t.key, t.line);
+            }
+            write(dc, key.second, cap, Small, t.text2, kCentered);
+            x += w + s(5);
+        }
+        write(dc, item.text, {x + s(4), r.top, r.right, r.bottom}, Small, t.text2);
+        return;
+    }
     case Kind::Group: write(dc, item.text, r, Strong, t.text); return;
     case Kind::Title: write(dc, item.text, r, Body, t.text, kWrapped); return;
     case Kind::Detail: case Kind::Note: write(dc, item.text, r, Small, t.text2, kWrapped); return;
@@ -639,18 +757,14 @@ int widthOf(const Item& item, int room) {
         return (std::max)(wider, static_cast<int>(measure(item.text, item.look == L"main" ? Strong : Body).cx)) + s(30);
     }
     case Kind::Status: return measure(item.text, Body).cx + (item.look == L"plain" ? 0 : s(22)) + 1;
-    default: return (std::min)(s(item.width), room - s(176)); // the words beside a field keep some room
+    default: return (std::max)(s(120), (std::min)(s(item.width), room - s(176))); // the words beside a field keep some room
     }
 }
 
-void place() {
-    std::vector<Item>& items = g->items();
-    RECT c;
-    GetClientRect(g->page, &c);
-    const int left = s(kSide), right = c.right - s(kSide), wide = right - left;
-    int y = 0, panel = -1;
-    g->panels.clear();
-    g->rules.clear();
+// Lays out the regular page items (neither story nor footer) between `left` and `right`, starting at `startY`.
+int placeFlow(std::vector<Item>& items, int left, int right, int startY) {
+    const int wide = (std::max)(s(180), right - left);
+    int y = startY, panel = -1;
     const auto endPanel = [&] {
         if (panel >= 0) { y += 1; g->panels.push_back({left, panel, right, y}); }
         panel = -1;
@@ -664,29 +778,38 @@ void place() {
         item.at = {x, y, x + width, y + size.cy};
         y += size.cy;
     };
+    bool hasAny = false;
     for (size_t i = 0; i < items.size(); ++i) {
         Item& item = items[i];
+        if (item.story || item.footer) continue;
         switch (item.kind) {
         case Kind::Subtitle: y += s(12); words(item, Body, left + s(2), wide - s(4)); break;
         case Kind::Note: {
             endPanel();
             const bool underGroup = i > 0 && (items[i - 1].kind == Kind::Group || (i > 1 && items[i - 1].kind == Kind::Button && items[i - 2].kind == Kind::Group));
-            y += underGroup ? -s(6) : s(i ? 8 : 12);
+            y += underGroup ? -s(6) : s(hasAny ? 8 : 12);
             words(item, Small, left + s(2), wide - s(4));
             if (i + 1 < items.size() && (items[i + 1].kind == Kind::Title || items[i + 1].kind == Kind::Option || items[i + 1].kind == Kind::Keys)) y += s(10);
             break;
         }
+        case Kind::Scene: {
+            endPanel();
+            const int h = item.look == L"completion" ? s(220) : s(300);
+            item.at = {left, y, right, y + h};
+            y += h;
+            break;
+        }
         case Kind::Group: {
             endPanel();
-            y += s(i ? kSide : 18);
+            y += s(hasAny ? (g->setupMode ? 18 : kSide) : (g->setupMode ? 4 : 18));
             item.at = {left + s(2), y, right, y + s(20)};
-            if (i + 1 < items.size() && items[i + 1].kind == Kind::Button) {
+            if (i + 1 < items.size() && !items[i + 1].footer && items[i + 1].kind == Kind::Button) {
                 Item& link = items[++i];
                 const int width = measure(link.text, Body).cx;
                 item.at.right = right - width - s(kPad);
                 link.at = {right - s(2) - width - s(8), y - s(kRing), right - s(2) + s(8), y + s(20 + kRing)};
             }
-            y += s(30);
+            y += s(28);
             break;
         }
         case Kind::Option: {
@@ -705,7 +828,8 @@ void place() {
             const auto isBar = [](const Item& item) { return item.kind == Kind::Progress || item.kind == Kind::Level; };
             Item* progress = first < items.size() && isBar(items[first]) ? &items[first] : nullptr;
             if (progress) end = ++first;
-            while (end < items.size() && items[end].kind >= Kind::Switch && items[end].kind <= Kind::Status && items[end].kind != Kind::Option) ++end;
+            while (end < items.size() && !items[end].footer && !items[end].story
+                   && items[end].kind >= Kind::Switch && items[end].kind <= Kind::Status && items[end].kind != Kind::Option) ++end;
             const int x = left + s(kPad);
             int edge = right - s(kPad), tallest = 0;
             for (size_t k = end; k-- > first;) {
@@ -732,25 +856,159 @@ void place() {
                 if (control.kind == Kind::Switch || isButton(control)) InflateRect(&control.at, s(kRing), s(kRing));
             }
             y += height;
-            for (; end < items.size() && isBelow(items[end].kind); ++end) {
-                Item& wide = items[end];
-                const int high = wide.kind == Kind::Search ? s(32) : wide.kind == Kind::Found ? s(32) * (std::max)(1, wide.width) + s(8)
-                    : (std::max)(1, wide.width) * static_cast<int>(measure(L"Ág", Body).cy) + s(16);
-                wide.at = {x, y, right - s(kPad), y + high};
-                y += high + s(wide.kind == Kind::Search ? 8 : kPad);
+            for (; end < items.size() && !items[end].footer && !items[end].story && isBelow(items[end].kind); ++end) {
+                Item& wideItem = items[end];
+                const int high = wideItem.kind == Kind::Search ? s(32) : wideItem.kind == Kind::Found ? s(32) * (std::max)(1, wideItem.width) + s(8)
+                    : (std::max)(1, wideItem.width) * static_cast<int>(measure(L"Ág", Body).cy) + s(16);
+                wideItem.at = {x, y, right - s(kPad), y + high};
+                y += high + s(wideItem.kind == Kind::Search ? 8 : kPad);
             }
             i = end - 1;
             break;
         }
         default: break;
         }
+        hasAny = true;
     }
     endPanel();
-    g->height = y + s(kSide);
+    return y;
+}
 
+void place() {
+    std::vector<Item>& items = g->items();
+    g->panels.clear();
+    g->rules.clear();
+    if (g->setupMode) {
+        RECT mainRect;
+        GetClientRect(g->main, &mainRect);
+        const bool wide = (mainRect.right * 96 / static_cast<int>(g->dpi)) >= settings_setup::kSetupWideCutoff;
+        const int footMargin = s(wide ? settings_setup::kSetupFooterMarginWide : settings_setup::kSetupFooterMarginNarrow);
+        const int footWide = (std::max)(s(200), static_cast<int>(mainRect.right) - 2 * footMargin);
+
+        // Compute footer height and lay out footer items on g->main.
+        int noticeH = 0;
+        for (const Item& item : items) {
+            if (item.footer && item.kind == Kind::Status && !item.text.empty()) {
+                const int textW = footWide - (item.look == L"plain" ? 0 : s(22));
+                noticeH = measure(item.text, Body, textW).cy + s(10);
+            }
+        }
+        const int btnRowH = s(40);
+        g->footerHeight = s(14) + noticeH + btnRowH + s(18);
+        int fy = mainRect.bottom - g->footerHeight + s(12);
+        for (Item& item : items) {
+            if (!item.footer || item.kind != Kind::Status) continue;
+            if (item.text.empty()) { item.at = {footMargin, fy, footMargin, fy}; continue; }
+            const int h = measure(item.text, Body, footWide - (item.look == L"plain" ? 0 : s(22))).cy;
+            item.at = {footMargin, fy, mainRect.right - footMargin, fy + h};
+            fy += h + s(10);
+        }
+        const int rowTop = mainRect.bottom - s(18) - btnRowH;
+        const int rowMid = rowTop + btnRowH / 2;
+        int leftX = footMargin;
+        std::vector<Item*> rightButtons;
+        for (Item& item : items) {
+            if (!item.footer || item.kind == Kind::Status) continue;
+            if (item.leftSide) {
+                if (item.kind == Kind::FooterHint) {
+                    int w = 0;
+                    for (const auto& k : item.choices) w += measure(k.second, Small).cx + s(17);
+                    w += s(6) + measure(item.text, Small).cx + s(4);
+                    const int h = s(28);
+                    item.at = {leftX, rowMid - h / 2, leftX + w, rowMid - h / 2 + h};
+                    leftX += w + s(12);
+                } else {
+                    const int w = widthOf(item, footWide), h = s(36);
+                    item.at = {leftX, rowMid - h / 2, leftX + w, rowMid - h / 2 + h};
+                    InflateRect(&item.at, s(kRing), s(kRing));
+                    leftX = item.at.right + s(12);
+                }
+            } else {
+                rightButtons.push_back(&item);
+            }
+        }
+        int rightTotal = 0;
+        std::vector<int> rightWidths;
+        for (const Item* btn : rightButtons) {
+            const int w = widthOf(*btn, footWide);
+            rightWidths.push_back(w);
+            rightTotal += w + s(2 * kRing);
+        }
+        if (rightButtons.size() > 1) rightTotal += s(10) * static_cast<int>(rightButtons.size() - 1);
+        int rx = mainRect.right - footMargin - rightTotal;
+        for (size_t idx = 0; idx < rightButtons.size(); ++idx) {
+            Item& btn = *rightButtons[idx];
+            const int w = rightWidths[idx], h = s(36);
+            btn.at = {rx + s(kRing), rowMid - h / 2, rx + s(kRing) + w, rowMid - h / 2 + h};
+            InflateRect(&btn.at, s(kRing), s(kRing));
+            rx = btn.at.right + s(10);
+        }
+
+        // Position header progress control and page container.
+        const int headerH = s(settings_setup::kSetupHeader);
+        if (g->setupProgress) {
+            const int count = (std::max)(1, g->setup().total);
+            const int progW = s(29 + (count - 1) * 13 + 8);
+            SetWindowPos(g->setupProgress, nullptr, mainRect.right - s(34) - progW, (headerH - s(20)) / 2, progW, s(20),
+                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+        const int pageH = (std::max)(0, static_cast<int>(mainRect.bottom) - headerH - g->footerHeight);
+        SetWindowPos(g->page, nullptr, 0, headerH, mainRect.right + GetSystemMetricsForDpi(SM_CXVSCROLL, GetDpiForWindow(g->page)),
+                     pageH, SWP_NOZORDER | SWP_NOACTIVATE);
+
+        // Lay out story + controls inside g->page.
+        const int side = s(wide ? settings_setup::kSetupSideWide : settings_setup::kSetupSideNarrow);
+        const int pageW = static_cast<int>(mainRect.right);
+        const auto layoutStory = [&](int sx, int sw, int sy) -> int {
+            int y = sy;
+            const Face titleFace = storyTitleFace();
+            for (Item& item : items) {
+                if (!item.story) continue;
+                const Face face = item.kind == Kind::StoryTitle ? titleFace : item.kind == Kind::StoryBody ? StoryBody : Small;
+                const SIZE sz = measure(item.text, face, sw);
+                item.at = {sx, y, sx + sw, y + sz.cy};
+                y += sz.cy + s(item.kind == Kind::StoryTitle ? 14 : 10);
+            }
+            return y > sy ? y - s(10) : sy;
+        };
+
+        if (wide) {
+            const int storyW = s(g->setup().storyWidth);
+            const int storyEnd = layoutStory(side, storyW, s(8));
+            const int ctrlLeft = side + storyW + s(settings_setup::kSetupColumnGap);
+            const int ctrlRight = pageW - side;
+            const int ctrlEnd = placeFlow(items, ctrlLeft, ctrlRight, s(8));
+            const int storyH = storyEnd - s(8), ctrlH = ctrlEnd - s(8);
+            const int blockH = (std::max)((std::max)(storyH, ctrlH), (std::max)(s(settings_setup::kSetupMinStageHeight), pageH - s(24)));
+            const int storyShift = (std::max)(0, (blockH - storyH) / 2);
+            const int ctrlShift = (std::max)(0, (blockH - ctrlH) / 2);
+            if (storyShift > 0) {
+                for (Item& item : items) if (item.story) OffsetRect(&item.at, 0, storyShift);
+            }
+            if (ctrlShift > 0) {
+                for (Item& item : items) if (!item.story && !item.footer) OffsetRect(&item.at, 0, ctrlShift);
+                for (RECT& panel : g->panels) OffsetRect(&panel, 0, ctrlShift);
+                for (RECT& rule : g->rules) OffsetRect(&rule, 0, ctrlShift);
+            }
+            g->height = s(8) + blockH + s(16);
+        } else {
+            const int storyEnd = layoutStory(side, pageW - 2 * side, s(8));
+            const int ctrlEnd = placeFlow(items, side, pageW - side, storyEnd + s(18));
+            g->height = ctrlEnd + s(20);
+        }
+    } else {
+        g->footerHeight = 0;
+        RECT c;
+        GetClientRect(g->page, &c);
+        g->height = placeFlow(items, s(kSide), c.right - s(kSide), 0) + s(kSide);
+    }
+
+    RECT c;
+    GetClientRect(g->page, &c);
     // Before the controls move, so that they move once.
     g->scroll = (std::max)(0, (std::min)(g->scroll, g->height - static_cast<int>(c.bottom)));
-    HDWP moves = BeginDeferWindowPos(static_cast<int>(items.size()));
+    HDWP pageMoves = BeginDeferWindowPos(static_cast<int>(items.size()));
+    HDWP mainMoves = BeginDeferWindowPos(static_cast<int>(items.size()));
     for (const Item& item : items) {
         if (!item.window) continue;
         RECT r = item.at;
@@ -760,17 +1018,26 @@ void place() {
             const int line = measure(L"Ág", Body).cy;
             r = {r.left + s(11), (r.top + r.bottom - line) / 2, r.right - s(11), (r.top + r.bottom - line) / 2 + line};
         }
-        const bool says = !(item.text.empty() && (item.kind == Kind::Title || item.kind == Kind::Detail || item.kind == Kind::Status));
+        const bool says = item.kind == Kind::Scene
+            || !(item.text.empty() && (item.kind == Kind::Title || item.kind == Kind::Detail || item.kind == Kind::Status));
         const int height = item.kind == Kind::List ? s(34) * (static_cast<int>(item.choices.size()) + 1) : r.bottom - r.top;
-        moves = DeferWindowPos(moves, item.window, nullptr, r.left, r.top - g->scroll, r.right - r.left, height,
+        const int top = item.footer ? r.top : r.top - g->scroll;
+        HDWP& batch = item.footer ? mainMoves : pageMoves;
+        batch = DeferWindowPos(batch, item.window, nullptr, r.left, top, r.right - r.left, height,
                                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | (says ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
     }
-    EndDeferWindowPos(moves);
+    EndDeferWindowPos(pageMoves);
+    EndDeferWindowPos(mainMoves);
     scrollTo(g->scroll);
     InvalidateRect(g->page, nullptr, FALSE);
+    if (g->setupMode) InvalidateRect(g->main, nullptr, FALSE);
 }
 
 void placeTabs() {
+    if (g->setupMode) {
+        if (!g->pages.empty()) place();
+        return;
+    }
     RECT c;
     GetClientRect(g->main, &c);
     std::vector<int> widths;
@@ -790,7 +1057,7 @@ void placeTabs() {
 
 void bringIntoView(HWND window) {
     const Item* item = itemOf(window);
-    if (!item) return;
+    if (!item || item->footer) return;
     RECT c;
     GetClientRect(g->page, &c);
     const int margin = s(kPad);
@@ -975,6 +1242,12 @@ LRESULT CALLBACK controlProc(HWND window, UINT message, WPARAM w, LPARAM l, UINT
     case WM_PAINT: case WM_PRINTCLIENT:
         paint(window, message == WM_PAINT ? nullptr : reinterpret_cast<HDC>(w), [&](HDC dc, const RECT& r) {
             if (isTab) drawTab(window, dc, r);
+            else if (window == g->setupProgress) {
+                Graphics canvas(dc);
+                smooth(canvas);
+                canvas.Clear(g->theme.window);
+                settings_setup::drawProgressPills(canvas, r, g->setup().step, g->setup().total, g->theme.accent, g->theme.line, g->dpi);
+            }
             else if (const Item* item = itemOf(window)) drawItem(*item, dc, r);
         });
         return 0;
@@ -1143,35 +1416,43 @@ void tip(const Item& item) {
 
 void create(Item& item, bool startsOptions) {
     constexpr DWORD stop = WS_TABSTOP | WS_GROUP;
+    HWND parent = item.footer ? g->main : g->page;
     switch (item.kind) {
     case Kind::Progress: case Kind::Level: return; // the words beside it say how much
-    case Kind::Switch: item.window = make(L"BUTTON", item.text, BS_AUTOCHECKBOX | stop, g->page, controlProc); setCheck(item.window, item.on); break;
+    case Kind::Switch: item.window = make(L"BUTTON", item.text, BS_AUTOCHECKBOX | stop, parent, controlProc); setCheck(item.window, item.on); break;
     case Kind::Option:
-        item.window = make(L"BUTTON", item.text, BS_AUTORADIOBUTTON | (startsOptions ? stop : 0), g->page, controlProc);
+        item.window = make(L"BUTTON", item.text, BS_AUTORADIOBUTTON | (startsOptions ? stop : 0), parent, controlProc);
         setCheck(item.window, item.on);
         break;
     case Kind::Button: case Kind::Recorder:
-        item.window = make(L"BUTTON", item.text, BS_PUSHBUTTON | stop, g->page, controlProc);
+        item.window = make(L"BUTTON", item.text, BS_PUSHBUTTON | stop, parent, controlProc);
         if (isIcon(item)) tip(item);
         break;
     case Kind::List:
-        item.window = make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | stop, g->page, controlProc);
+        item.window = make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | stop, parent, controlProc);
         fill(item);
         break;
     case Kind::Text: case Kind::Secret:
-        item.window = make(L"EDIT", item.value, ES_AUTOHSCROLL | (item.kind == Kind::Secret ? ES_PASSWORD : 0) | stop, g->page, fieldProc);
+        item.window = make(L"EDIT", item.value, ES_AUTOHSCROLL | (item.kind == Kind::Secret ? ES_PASSWORD : 0) | stop, parent, fieldProc);
         item.empty = item.value.empty();
         break;
-    case Kind::Search: item.window = make(L"EDIT", L"", ES_AUTOHSCROLL | stop, g->page, fieldProc); break;
+    case Kind::Search: item.window = make(L"EDIT", L"", ES_AUTOHSCROLL | stop, parent, fieldProc); break;
     case Kind::Found:
-        item.window = make(L"LISTBOX", L"", LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | stop, g->page, foundProc);
+        item.window = make(L"LISTBOX", L"", LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | stop, parent, foundProc);
         break;
     case Kind::Paragraph: case Kind::Preview:
-        item.window = make(L"EDIT", item.value, ES_MULTILINE | ES_AUTOVSCROLL | (item.kind == Kind::Preview ? ES_READONLY : 0) | stop, g->page, fieldProc);
+        item.window = make(L"EDIT", item.value, ES_MULTILINE | ES_AUTOVSCROLL | (item.kind == Kind::Preview ? ES_READONLY : 0) | stop, parent, fieldProc);
         SendMessageW(item.window, EM_SETLIMITTEXT, 0, 0); // what is shown may be longer than what somebody types
         item.empty = item.value.empty();
         break;
-    default: item.window = make(L"STATIC", item.text, SS_LEFT | SS_NOPREFIX | WS_GROUP, g->page, controlProc); break;
+    case Kind::FooterHint: {
+        std::wstring spoken;
+        for (const auto& k : item.choices) spoken += k.second + L" ";
+        spoken += item.text;
+        item.window = make(L"STATIC", spoken, SS_LEFT | SS_NOPREFIX | WS_GROUP, parent, controlProc);
+        break;
+    }
+    default: item.window = make(L"STATIC", item.text, SS_LEFT | SS_NOPREFIX | WS_GROUP, parent, controlProc); break;
     }
     if (!item.enabled) EnableWindow(item.window, FALSE);
     dress(item.window, item.kind);
@@ -1214,6 +1495,11 @@ void announce(const std::vector<Item>& before) {
     }
 }
 
+HWND fallbackFocus() {
+    if (g->setupMode) return GetNextDlgTabItem(g->main, nullptr, FALSE);
+    return g->tabs.empty() ? nullptr : g->tabs[g->shown];
+}
+
 // A control that was turned off has no keys to give: the keyboard goes on from a button of its row, or from what comes next.
 void keepFocus(const Item* item) {
     if (!item || !item->window || IsWindowEnabled(item->window)) return;
@@ -1221,7 +1507,7 @@ void keepFocus(const Item* item) {
         if (isButton(other) && isButton(*item) && other.enabled && !other.help.empty() && other.help == item->help) { SetFocus(other.window); return; }
     }
     const HWND next = GetNextDlgTabItem(g->main, item->window, FALSE);
-    SetFocus(next ? next : g->tabs[g->shown]);
+    SetFocus(next ? next : fallbackFocus());
 }
 
 // After the page changed in front of the person: what is where it was, and what came to its place only now (`isLate`), by which button.
@@ -1260,7 +1546,7 @@ HWND successor(const Item& gone, const std::vector<Item>& before) {
         if (isSame(old, gone)) break;
         if (const HWND window = usable(old); window && GetWindowLongPtrW(window, GWL_STYLE) & WS_TABSTOP) next = window;
     }
-    return next ? next : g->tabs[g->shown];
+    return next ? next : fallbackFocus();
 }
 
 // The new description of the page that is shown, over the controls that already are there.
@@ -1296,7 +1582,14 @@ void refresh(std::vector<Item>& items, std::vector<Item>& next) {
             if (now.choices != item.choices || now.value != item.value) fill(now);
             break;
         case Kind::Recorder: if (g->recorder == item.window) break; [[fallthrough]];
-        default: if (!sameText) setText(item.window, now.text); break;
+        case Kind::Scene:
+            if (!sameText) setText(item.window, now.text);
+            if (now.value != item.value) InvalidateRect(item.window, nullptr, FALSE);
+            break;
+        default:
+            if (!sameText) setText(item.window, now.text);
+            if (item.kind == Kind::Status && now.look != item.look) InvalidateRect(item.window, nullptr, FALSE);
+            break;
         }
         now.empty = item.empty; // of the text it has by now
         if (now.enabled != item.enabled) EnableWindow(item.window, now.enabled);
@@ -1390,6 +1683,80 @@ void goTo(const std::wstring& id) {
     }
 }
 
+void updateSetupProgress(bool announceChange) {
+    if (!g->setupMode) return;
+    if (!g->setupProgress) {
+        g->setupProgress = make(L"STATIC", g->setup().progressLabel, SS_LEFT | SS_NOPREFIX | WS_VISIBLE, g->main, controlProc);
+        if (g->names) {
+            VARIANT polite;
+            polite.vt = VT_I4;
+            polite.lVal = Polite;
+            g->names->SetHwndProp(g->setupProgress, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF, LiveSetting_Property_GUID, polite);
+        }
+    }
+    const std::wstring before = textOf(g->setupProgress);
+    setText(g->setupProgress, g->setup().progressLabel);
+    InvalidateRect(g->setupProgress, nullptr, FALSE);
+    if (announceChange && before != g->setup().progressLabel) {
+        NotifyWinEvent(EVENT_OBJECT_LIVEREGIONCHANGED, g->setupProgress, OBJID_CLIENT, CHILDID_SELF);
+    }
+}
+
+void syncMode(bool nextSetup, std::vector<Page>& pages) {
+    const bool modeChanged = nextSetup != g->setupMode;
+    const bool firstLoad = g->pages.empty();
+    if (!modeChanged && !firstLoad) return;
+
+    g->ours = true;
+    removeControls();
+    g->setupMode = nextSetup;
+    g->shown = 0;
+    g->scroll = 0;
+
+    if (nextSetup) {
+        for (HWND tab : g->tabs) {
+            ShowWindow(tab, SW_HIDE);
+            SetWindowLongPtrW(tab, GWL_STYLE, GetWindowLongPtrW(tab, GWL_STYLE) & ~WS_TABSTOP);
+        }
+        g->pages.swap(pages);
+        updateSetupProgress(false);
+        SetWindowTextW(g->page, g->pages[0].title.c_str());
+        createControls();
+        if (firstLoad) {
+            // Size new setup window to the Mac's 864x554 proportions, keeping its center on the monitor.
+            RECT current{};
+            GetWindowRect(g->main, &current);
+            const DWORD style = static_cast<DWORD>(GetWindowLongPtrW(g->main, GWL_STYLE));
+            const DWORD extra = static_cast<DWORD>(GetWindowLongPtrW(g->main, GWL_EXSTYLE));
+            RECT wanted{0, 0, s(settings_setup::kSetupWidth), s(settings_setup::kSetupHeight)};
+            AdjustWindowRectExForDpi(&wanted, style, FALSE, extra, g->dpi);
+            const int w = wanted.right - wanted.left, h = wanted.bottom - wanted.top;
+            const int cx = (current.left + current.right) / 2, cy = (current.top + current.bottom) / 2;
+            const bool hidden = current.left <= -8000;
+            SetWindowPos(g->main, nullptr, hidden ? -9000 : cx - w / 2, hidden ? -9000 : cy - h / 2, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+            place();
+        }
+    } else {
+        if (g->setupProgress) {
+            static const GUID said[] = {LiveSetting_Property_GUID};
+            if (g->names) g->names->ClearHwndProps(g->setupProgress, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF, said, 1);
+            DestroyWindow(std::exchange(g->setupProgress, nullptr));
+        }
+        for (HWND tab : g->tabs) DestroyWindow(tab);
+        g->tabs.clear();
+        g->pages.swap(pages);
+        for (const Page& page : g->pages) {
+            g->tabs.push_back(make(L"BUTTON", page.title, WS_VISIBLE | BS_AUTORADIOBUTTON | (g->tabs.empty() ? WS_TABSTOP | WS_GROUP : 0), g->main, controlProc, true));
+            dress(g->tabs.back());
+        }
+        SetWindowPos(g->page, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        placeTabs();
+        show(0);
+    }
+    g->ours = false;
+    RedrawWindow(g->main, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+}
+
 void receive(const std::string& description, const std::wstring& section) {
     g->waiting.clear(); // this one is newer
     const std::vector<Fields> lines = linesOf(description);
@@ -1397,15 +1764,28 @@ void receive(const std::string& description, const std::wstring& section) {
     if (pages.empty()) return;
     const Fields window = lines[0][0] == L"window" ? lines[0] : Fields(); // its title, and where to go
     if (window.size() > 1) setText(g->main, window[1]);
-    if (g->tabs.empty()) {
-        g->pages.swap(pages);
-        for (const Page& page : g->pages) {
-            g->tabs.push_back(make(L"BUTTON", page.title, WS_VISIBLE | BS_AUTORADIOBUTTON | (g->tabs.empty() ? WS_TABSTOP | WS_GROUP : 0), g->main, controlProc, true));
-            dress(g->tabs.back());
+    const bool nextSetup = pages[0].setup.active;
+    if (g->pages.empty() || nextSetup != g->setupMode) {
+        syncMode(nextSetup, pages);
+    } else if (nextSetup) {
+        const bool sameStep = g->pages[0].setup.step == pages[0].setup.step && g->pages[0].setup.storyWidth == pages[0].setup.storyWidth;
+        if (sameStep && sameControls(g->items(), pages[0].items)) {
+            g->ours = true;
+            g->pages[0].setup = pages[0].setup;
+            refresh(g->items(), pages[0].items);
+            pages[0].items = std::move(g->items());
+            g->pages.swap(pages);
+            updateSetupProgress(true);
+            g->ours = false;
+        } else {
+            if (!sameStep) g->scroll = 0;
+            rebuild(pages);
+            SetWindowTextW(g->page, g->pages[0].title.c_str());
+            updateSetupProgress(true);
+            if (!sameStep) {
+                if (HWND first = fallbackFocus()) SetFocus(first);
+            }
         }
-        SetWindowPos(g->page, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); // Tab gets to it after them
-        placeTabs();
-        show(0);
     } else if (sameControls(g->items(), pages[g->shown].items)) {
         g->ours = true;
         refresh(g->items(), pages[g->shown].items);
@@ -1415,7 +1795,9 @@ void receive(const std::string& description, const std::wstring& section) {
     } else {
         rebuild(pages);
     }
-    for (size_t i = 0; i < g->pages.size(); ++i) if (g->pages[i].id == section && i != g->shown) { show(i); break; }
+    if (!g->setupMode) {
+        for (size_t i = 0; i < g->pages.size(); ++i) if (g->pages[i].id == section && i != g->shown) { show(i); break; }
+    }
     if (window.size() > 2 && !window[2].empty()) goTo(window[2]);
 }
 
@@ -1653,7 +2035,7 @@ LRESULT CALLBACK mainProc(HWND window, UINT message, WPARAM w, LPARAM l) {
         paint(window, message == WM_PAINT ? nullptr : reinterpret_cast<HDC>(w), [](HDC dc, const RECT&) { drawBar(dc, 0, 0); });
         return 0;
     case WM_ERASEBKGND: return 1;
-    case WM_SIZE: if (w != SIZE_MINIMIZED && !g->tabs.empty()) placeTabs(); return 0;
+    case WM_SIZE: if (w != SIZE_MINIMIZED && (!g->tabs.empty() || g->setupMode)) placeTabs(); return 0;
     case WM_GETMINMAXINFO: {
         RECT least{0, 0, s(kMinWidth), s(kMinHeight)};
         AdjustWindowRectExForDpi(&least, WS_OVERLAPPEDWINDOW, FALSE, 0, g->dpi);
@@ -1663,6 +2045,12 @@ LRESULT CALLBACK mainProc(HWND window, UINT message, WPARAM w, LPARAM l) {
     case WM_COMMAND: {
         if (LOWORD(w) == IDOK && !l) { enter(); return 0; }
         if (LOWORD(w) == IDCANCEL && !l) { escape(); return 0; }
+        if (l) {
+            if (Item* item = itemOf(reinterpret_cast<HWND>(l)); item && item->footer) {
+                heard(reinterpret_cast<HWND>(l), HIWORD(w));
+                return 0;
+            }
+        }
         const auto tab = std::find(g->tabs.begin(), g->tabs.end(), reinterpret_cast<HWND>(l));
         const auto at = static_cast<size_t>(tab - g->tabs.begin());
         if (l && tab != g->tabs.end() && HIWORD(w) == BN_CLICKED && at != g->shown && !g->ours) {
@@ -1677,7 +2065,7 @@ LRESULT CALLBACK mainProc(HWND window, UINT message, WPARAM w, LPARAM l) {
         else tell(L"window.activated");
         break;
     case WM_SETFOCUS:
-        SetFocus(IsChild(window, g->focused) && IsWindowEnabled(g->focused) ? g->focused : g->tabs.empty() ? nullptr : g->tabs[g->shown]);
+        SetFocus(IsChild(window, g->focused) && IsWindowEnabled(g->focused) ? g->focused : fallbackFocus());
         return 0;
     case WM_SETTINGCHANGE: case WM_SYSCOLORCHANGE: case WM_THEMECHANGED:
         look();
@@ -1700,7 +2088,17 @@ LRESULT CALLBACK mainProc(HWND window, UINT message, WPARAM w, LPARAM l) {
         }
         return 0;
     case WM_CLOSE: close(); return 0;
-    case WM_DESTROY: levels = nullptr; g->ours = true; removeControls(); tell(L"window.closed"); return 0;
+    case WM_DESTROY:
+        levels = nullptr;
+        g->ours = true;
+        if (g->setupProgress) {
+            static const GUID said[] = {LiveSetting_Property_GUID};
+            if (g->names) g->names->ClearHwndProps(g->setupProgress, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF, said, 1);
+            g->setupProgress = nullptr;
+        }
+        removeControls();
+        tell(L"window.closed");
+        return 0;
     case WM_NCDESTROY:
         freeLook();
         if (g->names) g->names->Release();
@@ -1775,7 +2173,7 @@ void update(const std::string& description) {
     // Until a click ends, or a list closes, the control has to be the same one, or what is being done with it is lost.
     const HWND held = GetCapture();
     const auto isOpen = [](const Item& item) { return item.kind == Kind::List && SendMessageW(item.window, CB_GETDROPPEDSTATE, 0, 0); };
-    if ((held && IsChild(g->page, held)) || std::any_of(g->items().begin(), g->items().end(), isOpen)) g->waiting = description;
+    if ((held && (IsChild(g->page, held) || itemOf(held))) || std::any_of(g->items().begin(), g->items().end(), isOpen)) g->waiting = description;
     else receive(description, L"");
 }
 
@@ -1799,4 +2197,9 @@ bool tookHotkey(UINT modifiers, UINT key) {
 
 extern "C" void versailles_win_settings_level(int32_t percent) {
     if (const HWND window = settings::levels) PostMessageW(window, settings::kLevel, static_cast<WPARAM>((std::min)(100, (std::max)(0, static_cast<int>(percent)))), 0);
+}
+
+extern "C" int32_t versailles_win_screen_reader_active(void) {
+    BOOL active = FALSE;
+    return SystemParametersInfoW(SPI_GETSCREENREADER, 0, &active, 0) && active ? 1 : 0;
 }

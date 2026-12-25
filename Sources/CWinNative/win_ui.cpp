@@ -2832,4 +2832,10 @@ void versailles_win_ui_update_settings(void* handle, const char* description_utf
     postCommand(e, [description = std::string(description_utf8 ? description_utf8 : "")] { settings::update(description); });
 }
 
+void versailles_win_ui_close_settings(void* handle) {
+    UiEngine* e = static_cast<UiEngine*>(handle);
+    if (!e) return;
+    postCommand(e, [] { settings::close(); });
+}
+
 } // extern "C"

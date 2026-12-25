@@ -281,6 +281,8 @@ void versailles_win_ui_set_theme(void* handle, int theme);
 void versailles_win_ui_open_settings(void* handle, const char* description_utf8, const char* section_utf8, int hidden);
 // Does nothing while the window is closed. What is being typed stays.
 void versailles_win_ui_update_settings(void* handle, const char* description_utf8);
+// Closes the Settings / setup window if open.
+void versailles_win_ui_close_settings(void* handle);
 
 #ifdef __cplusplus
 }

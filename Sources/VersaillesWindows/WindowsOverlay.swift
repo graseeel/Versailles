@@ -706,6 +706,13 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
         lock.withLock { confirmations.count }
     }
 
+    /// V59: say no to the question on the screen, never yes. Nil when there is none.
+    public func declinePresentedConfirmation() {
+        let id = lock.withLock { presentedQuestion?.uuidString }
+        guard let id else { return }
+        resolveConfirmation(id: id, approved: false)
+    }
+
     // MARK: - Mapping helpers
 
     /// Words as they may be on the screen: with no key, password, card or identity number.

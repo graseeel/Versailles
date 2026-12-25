@@ -174,6 +174,26 @@ struct FailureReportTests {
         }
     }
 
+    @Test func voiceIsReadWhenTheReportIsAssembledAndNilChangesNothing() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = FailureLogStore(directoryURL: directory, appVersion: "2", isEnabled: true)
+        let voice = FailureReportVoice(recognizerFailures: 2, noise: 0.002, minimum: 0.01,
+                                       microphone: .usb, sampleRate: 16_000, channels: 1)
+        let builder = FailureReportBuilder(store: store, environment: environment(), voice: { voice })
+        let package = try await builder.makePackage(includeLogAttachment: false)
+        #expect(package.voice == voice)
+        let preview = try package.preview()
+        #expect(preview.contains("\"recognizerFailures\" : 2"))
+        #expect(preview.contains("\"microphone\" : \"usb\""))
+        #expect(!preview.contains("appleModel"))
+
+        let plain = try await FailureReportBuilder(store: store, environment: environment())
+            .makePackage(includeLogAttachment: false)
+        #expect(plain.voice == nil)
+        #expect(try !plain.preview().contains("\"voice\""))
+    }
+
     @Test func stringsFollowSystemLanguage() {
         let portuguese = ["pt-BR", "en"]
         let english = ["en-US", "pt-BR"]

@@ -37,13 +37,9 @@ TabSearchSurface: T48
 VoicePipeline.Dependencies.voiceHeard: V14
 
 [8a conversation by the shortcut]
-AgentTestCallTimeline: V59
-AgentTestHost.declineConfirmation(): V59
-AgentTestRoom.positionMs(): V59
 InvocationFastPathProviding: V45
 ItemRequest: V45
 LiveSpeechCoordinator: V45
-PaidCallLimitedTransport.onLimitExceeded: V59
 SessionCoordinator.beginPanelSpeech(): V45
 SessionCoordinator.cancelPanelSpeech(): V45
 SessionCoordinator.interrupt(keepsMicrophone:): V45
@@ -93,11 +89,11 @@ WakeController.wordsInDoubtTaken(): V31
 WakeListener.settle(): V22c
 
 [8c the rest of the voice, for whoever comes first]
-FailureReportVoice.appleModel: V61
-FailureReportVoice.channels: V61
-FailureReportVoice.microphone: V61
-FailureReportVoice.sampleRate: V61
-WakeController.report(): V61
+FailureReportVoice.appleModel: V61 — ready in voiceForFailureReport(); the report screen (patte-5) has not called it yet
+FailureReportVoice.channels: V61 — ready in voiceForFailureReport(); the report screen (patte-5) has not called it yet
+FailureReportVoice.microphone: V61 — ready in voiceForFailureReport(); the report screen (patte-5) has not called it yet
+FailureReportVoice.sampleRate: V61 — ready in voiceForFailureReport(); the report screen (patte-5) has not called it yet
+WakeController.report(): V61 — called by voiceForFailureReport(); the report screen (patte-5) has not called that yet
 WakeStatusModel.isTesting: V34
 WakeStatusModel.tryAgain(): V34
 UnwrittenName: V27

@@ -726,13 +726,14 @@ private final class PageSweeps: @unchecked Sendable {
 }
 
 /// An element of the last reading, asked again and again whether an action changed it.
-private final class HeldElement: @unchecked Sendable {
-    private struct Answer: Decodable {
+final class HeldElement: @unchecked Sendable {
+    struct Answer: Decodable {
         var gone: Bool
         var name: String?
         var selected: Bool?
         var state: Double?
         var address: String?
+        var loaded: Bool?
     }
 
     private let handle: UnsafeMutableRawPointer
@@ -746,11 +747,15 @@ private final class HeldElement: @unchecked Sendable {
 
     /// Nil when the program does not answer, which says nothing.
     func signs() -> ElementSigns? {
-        guard let text = WindowsAccessibilityReader.string(from: versailles_uia_signs(handle)),
-              let answer = try? JSONDecoder().decode(Answer.self, from: Data(text.utf8)) else { return nil }
+        WindowsAccessibilityReader.string(from: versailles_uia_signs(handle)).flatMap(Self.signs(from:))
+    }
+
+    /// What `versailles_uia_signs` said, read. Nil when it is not an answer.
+    static func signs(from text: String) -> ElementSigns? {
+        guard let answer = try? JSONDecoder().decode(Answer.self, from: Data(text.utf8)) else { return nil }
         return ElementSigns(
             isGone: answer.gone, address: answer.address.flatMap(URL.init(string:)).map(PageAddress.fingerprint(of:)),
-            isSelected: answer.selected, state: answer.state, name: answer.name?.hashValue)
+            isLoaded: answer.loaded, isSelected: answer.selected, state: answer.state, name: answer.name?.hashValue)
     }
 }
 

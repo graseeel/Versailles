@@ -104,6 +104,19 @@ struct WindowsReadingOnScreenTests {
     }
 }
 
+/// What a page says of itself, read from what the system answers.
+@Suite("What a page says of itself")
+struct WindowsPageSignsTests {
+    /// It says whether it has loaded, and a page still loading is told apart from one that has loaded.
+    @Test func aPageSaysWhetherItIsLoaded() throws {
+        let loaded = try #require(HeldElement.signs(from: #"{"gone":false,"loaded":true}"#))
+        let loading = try #require(HeldElement.signs(from: #"{"gone":false,"loaded":false}"#))
+        #expect(loaded.isLoaded == true && loading.isLoaded == false)
+        #expect(loaded.changed(to: loading))
+        #expect(HeldElement.signs(from: #"{"gone":false}"#)?.isLoaded == nil)
+    }
+}
+
 /// What the callback was told, in the order it came.
 private final class Heard: @unchecked Sendable {
     let kinds: AsyncStream<Int32>

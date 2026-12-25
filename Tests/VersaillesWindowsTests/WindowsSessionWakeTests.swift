@@ -65,6 +65,8 @@ struct WindowsSessionWakeTests {
         hooks.recognizer = WindowsParakeetProvider(hear: { _ in "Versailles, abre a Calculadora" }, reserve: nil)
         // The room is quiet in this recording; what this computer plays during the whole suite is not the test's to hear.
         hooks.measured = .silence
+        // The limits of the listening count by the recording too: on a busy machine it plays slower than the wall clock.
+        hooks.wakeClock = RoomWakeClock(clock)
         assembly.use(hooks)
         assembly.applyWakeNow(WakeSettings(isEnabled: true, phrases: ["Versailles"], preferredLanguages: ["pt-BR"]))
         await assembly.start()

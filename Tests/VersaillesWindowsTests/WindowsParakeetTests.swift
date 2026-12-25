@@ -64,6 +64,26 @@ import VersaillesRuntime
         await #expect(throws: VersaillesError.self) { try await session.finishInput() }
     }
 
+    @Test("a sound shorter than a second is read with silence after it, as on the Mac", arguments: [16_000, 48_000])
+    func aShortSoundIsFilledToOneSecond(rate: Int) async throws {
+        let given = Locked<[[Float]]>([])
+        var hooks = FakeNativeState().hooks
+        hooks.read = { _, samples, _ in
+            given.update { $0.append(samples) }
+            return .init(text: "para", confidence: nil, wordMarks: [0, samples.count], wordMinLogProbs: nil)
+        }
+        let engine = WindowsParakeet(folder: URL(fileURLWithPath: "fake"), keepLoaded: { true }, personalWords: { PersonalWords() }, hooks: hooks)
+        let format = AudioFormat(sampleRate: Double(rate), channelCount: 1, encoding: .pcmInt16)
+        for frames in [rate / 2, rate * 2] {
+            let said = [Int16](repeating: 8_192, count: frames)
+            #expect(try await engine.words(in: [Self.chunk(said, format: format)]) == "para")
+        }
+        let half = try #require(given.value.first), long = try #require(given.value.last)
+        #expect(half == [Float](repeating: 0.25, count: rate / 2) + [Float](repeating: 0, count: rate / 2))
+        #expect(long == [Float](repeating: 0.25, count: rate * 2))
+        #expect(try await engine.read([Float](repeating: 0.25, count: 8_000)).wordMarks == [0, 8_000])
+    }
+
     @Test func threadCountIsClampedBetweenTwoAndFour() {
         #expect(WindowsParakeet.threadCount(cores: 1) == 2)
         #expect(WindowsParakeet.threadCount(cores: 2) == 2)

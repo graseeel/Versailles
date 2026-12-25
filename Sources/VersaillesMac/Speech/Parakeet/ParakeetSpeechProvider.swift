@@ -11,6 +11,11 @@ struct ParakeetReading: Sendable {
     var text: String
     var confidence: Double?
     var wordMarks: [Int] = []
+
+    /// A shorter sound goes in with silence after it: alone, a quiet half second comes back as "Yeah.".
+    static func filledToOneSecond(_ samples: [Float], sampleRate: Int = 16_000) -> [Float] {
+        samples + Array(repeating: 0, count: max(0, sampleRate - samples.count))
+    }
 }
 
 /// What a press that did not become speech left of the voice model (logged as `voice model not needed … action=`).

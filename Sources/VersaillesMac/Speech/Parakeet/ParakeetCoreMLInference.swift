@@ -329,7 +329,7 @@ private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
 
     func read(_ input: [Float], words: PersonalWords) async throws -> ParakeetReading {
         guard !input.isEmpty else { return ParakeetReading(text: "") }
-        let samples = input.count < 16_000 ? input + Array(repeating: 0, count: 16_000 - input.count) : input
+        let samples = ParakeetReading.filledToOneSecond(input)
         var state = try DecoderState()
         let list = list(words)
         let merged = try await ParakeetWindowing.decodeUtterance(totalSamples: samples.count) { range, isLast, startFrame in

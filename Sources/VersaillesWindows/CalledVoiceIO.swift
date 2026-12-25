@@ -335,6 +335,11 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     func startListening(locale: String, format: AudioFormat) async throws {
         // The sentence goes on, and with it whose it is and what ends it. Nobody pressed anything.
         if lock.withLock({ open && opening == .answer }), await live?.isMidRequest == true { return }
+        // Re-entering an open conversation whose microphone stayed live must not discard an utterance already in progress.
+        if lock.withLock({ open && opening == .anybody && next == .anybody }), await live?.isMidSentence == true {
+            lock.withLock { opening = .answer }
+            return
+        }
         let (manual, isAsked, runsEarly) = lock.withLock {
             defer { held = false }
             next = opening

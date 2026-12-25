@@ -160,6 +160,8 @@ public actor SessionCoordinator {
         public var voiceFailureMessage: (@Sendable (any Error) -> String?)?
         /// Optional live check that the person is present at an unlocked session before listening or executing screen actions.
         public var confirmPresent: (@Sendable () async -> Bool)?
+        /// Optional check for whether a voice stop keeps the request microphone open (an open conversation whose own microphone stays live).
+        public var keepsMicrophoneOnVoiceStop: (@Sendable () -> Bool)?
 
         public init(
             router: any TurnRouter,
@@ -183,7 +185,8 @@ public actor SessionCoordinator {
             openApplications: (any OpenApplicationsListing)? = nil,
             clipboardChanges: (@Sendable () -> Int)? = nil,
             voiceFailureMessage: (@Sendable (any Error) -> String?)? = nil,
-            confirmPresent: (@Sendable () async -> Bool)? = nil
+            confirmPresent: (@Sendable () async -> Bool)? = nil,
+            keepsMicrophoneOnVoiceStop: (@Sendable () -> Bool)? = nil
         ) {
             self.router = router
             self.openApplications = openApplications
@@ -193,6 +196,7 @@ public actor SessionCoordinator {
             self.clipboardChanges = clipboardChanges
             self.voiceFailureMessage = voiceFailureMessage
             self.confirmPresent = confirmPresent
+            self.keepsMicrophoneOnVoiceStop = keepsMicrophoneOnVoiceStop
             self.mediaPlayback = mediaPlayback
             self.gate = gate
             self.executor = executor
@@ -1596,7 +1600,7 @@ public actor SessionCoordinator {
             openQuestion = nil
             await dependencies.eventBus.publish(.transcript(transcript))
             if isInterruptibleState || activeTurnTask != nil {
-                await interrupt(source: .voice, keepsMicrophone: transcript.providerID == LiveSpeechCoordinator.clauseProviderID)
+                await interrupt(source: .voice, keepsMicrophone: transcript.providerID == LiveSpeechCoordinator.clauseProviderID || dependencies.keepsMicrophoneOnVoiceStop?() == true)
             } else if state == .idle {
                 await endRequestWithNothingToDo()
             }
@@ -1704,7 +1708,7 @@ public actor SessionCoordinator {
             openQuestion = nil
             await dependencies.eventBus.publish(.transcript(transcript))
             if isInterruptibleState || activeTurnTask != nil {
-                await interrupt(source: .voice, keepsMicrophone: transcript.providerID == LiveSpeechCoordinator.clauseProviderID)
+                await interrupt(source: .voice, keepsMicrophone: transcript.providerID == LiveSpeechCoordinator.clauseProviderID || dependencies.keepsMicrophoneOnVoiceStop?() == true)
             } else if state == .idle {
                 await endRequestWithNothingToDo()
             }

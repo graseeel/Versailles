@@ -102,6 +102,8 @@ final class WindowsGlobalShortcut: @unchecked Sendable {
     private var held: HeldShortcut?
     private var chord: WindowsModifierChord?
     private var chordShortcut: WindowsShortcut?
+    /// Asked of Windows and not answered yet: written before the question, read once it said yes.
+    private var offered: WindowsShortcut?
 
     init(agentTag: UInt = WindowsInputDriver.defaultAgentTag, isDown: @escaping IsDown = { GetAsyncKeyState(Int32($0)) < 0 },
          told: @escaping Told) {
@@ -113,6 +115,16 @@ final class WindowsGlobalShortcut: @unchecked Sendable {
         held = nil
         chordShortcut = shortcut
         chord = shortcut?.physicalModifiers.flatMap { WindowsModifierChord(flags: $0) }
+    }
+
+    /// What to follow if Windows takes the shortcut being asked for; nil for an ordinary hot key.
+    func offer(chord shortcut: WindowsShortcut?) { offered = shortcut }
+
+    /// On the thread of the keys, once Windows took it: a refused shortcut leaves the one before alone.
+    static let accepted: versailles_win_shortcut_accepted_callback = { context in
+        guard let context else { return }
+        let listener = Unmanaged<WindowsGlobalShortcut>.fromOpaque(context).takeUnretainedValue()
+        listener.use(chord: listener.offered)
     }
 
     /// The chord currently followed, for the test that a refused replacement changes nothing.

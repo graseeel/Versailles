@@ -1332,6 +1332,10 @@ public enum LocalScreenTargets {
     /// What an ordinal asks for. "O terceiro da lista", with nothing named, is of the videos where that is what the page lists.
     /// With videos on the page that are not its list, what may be of anything else is the model's, with all of the screen.
     private static func reference(in utterance: String, on snapshot: AccessibilitySnapshot) -> OrdinalReference? {
+        // "Quero ver o segundo vídeo", "dá play no segundo".
+        if OrdinalReference.parse(utterance) == nil, OrdinalReference.position(inTheList: utterance) == nil, let plain = AskedToWatch.plain(utterance) {
+            return reference(in: plain, on: snapshot)
+        }
         if let reference = OrdinalReference.parse(utterance) {
             guard [.result, .item].contains(reference.noun), OrdinalTargeting.isOfAnotherList(on: snapshot) else { return reference }
             // "A segunda música" says of what.

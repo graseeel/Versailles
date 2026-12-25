@@ -9,7 +9,7 @@ struct PlayByName: Equatable {
     /// What is searched, in the person's own words.
     let query: String
     /// The search results of the table's video site. Nil when none is to be opened: the words only point at what is there.
-    let page: URL?
+    private(set) var page: URL?
     /// The site's name, as its own result pages write it in their title.
     let site: String
     /// The words say it is something played ("a música …") or where ("no <site>"). Without either, "toca X" may also
@@ -46,6 +46,17 @@ struct PlayByName: Equatable {
     static let resultsNote = "The search results for what was asked are already open. Do not open the search again: press the result that is it and make sure it plays."
 
     static func read(_ transcript: Transcript, front: AppRef?, windowTitle: String? = nil) -> PlayByName? {
+        if let play = readAsSaid(transcript, front: front, windowTitle: windowTitle) { return play }
+        // "Quero ver o do KamiKit", "roda o vídeo da Ana": the one in view, and no search. "Abre o vídeo da Ana" may be a file.
+        guard let plain = AskedToWatch.plain(transcript.text) else { return nil }
+        var asked = transcript
+        asked.text = plain
+        var play = readAsSaid(asked, front: front, windowTitle: windowTitle)
+        play?.page = nil
+        return play
+    }
+
+    private static func readAsSaid(_ transcript: Transcript, front: AppRef?, windowTitle: String?) -> PlayByName? {
         // "Toca o terceiro da lista" is one of those in view: nothing is called so.
         guard OrdinalReference.parse(transcript.text) == nil, OrdinalReference.position(inTheList: transcript.text) == nil,
               JevOnlyClauses.split(transcript.text).count == 1,
@@ -60,7 +71,7 @@ struct PlayByName: Equatable {
             .filter { !$0.isEmpty }
         let folded = words.map(Self.folded)
         var index = 0
-        while index < folded.count, leadIns.contains(folded[index]) { index += 1 }
+        while index < folded.count, leadIns.contains(folded[index]) || ["voce", "vc", "ce", "tu"].contains(folded[index]) && folded.dropFirst(index + 1).first.map(asking.contains) == true { index += 1 }
         guard index < folded.count, verbs.contains(folded[index]) else { return nil }
         index += 1
         if folded[index - 1] == "put", index < folded.count, folded[index] == "on" { index += 1 }
@@ -532,7 +543,9 @@ struct PlayByName: Equatable {
     private static let verbs: Set<String> = [
         "coloca", "coloque", "colocar", "toca", "toque", "tocar", "bota", "bote", "botar", "poe", "ponha", "play", "put",
     ]
-    private static let leadIns: Set<String> = ["versailles", "por", "favor", "pode", "please", "e", "ai", "entao"]
+    private static let leadIns: Set<String> = asking.union(["versailles", "por", "favor", "please", "e", "ai", "entao"])
+    /// "Você pode tocar …", and not "você toca violão?".
+    private static let asking: Set<String> = ["pode", "podia", "poderia", "consegue"]
     private static let places: Set<String> = ["no", "na", "pelo", "pela", "on", "in"]
     private static let playerNames: Set<String> = [
         "spotify", "deezer", "soundcloud", "netflix", "musica", "music", "apple music", "podcasts", "tv", "vlc",

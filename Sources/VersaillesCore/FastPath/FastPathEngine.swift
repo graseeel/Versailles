@@ -135,7 +135,14 @@ public struct FastPathEngine: Sendable {
         snapshot: AccessibilitySnapshot?,
         lastActionLine: String?
     ) -> FastPathDecision {
-        let transcript = restored(transcript)
+        // "Próxima aba, se puder", "pausa, por gentileza".
+        let asked = withoutCourtesy(restored(transcript), isWhole: true)
+        return evaluateRestored(asked, sessionOpen: sessionOpen, snapshot: snapshot, lastActionLine: lastActionLine)
+    }
+
+    private func evaluateRestored(
+        _ transcript: Transcript, sessionOpen: Bool, snapshot: AccessibilitySnapshot?, lastActionLine: String?
+    ) -> FastPathDecision {
         let lastActionLine = FollowUpRequest.isOffered(body(of: transcript).words, by: transcript) ? nil : lastActionLine
         if let whole = wholeRequest(transcript, after: lastActionLine) {
             let isCalled = Addressing.stripWake(
@@ -186,6 +193,17 @@ public struct FastPathEngine: Sendable {
         var asked = asRequested(transcript, inABrowser: inABrowser)
         guard asked.origin != .typed, asked.origin.isDeliberate || !asked.mayBeTheLoudspeaker else { return asked }
         asked.text = SpokenName.written(in: asked.text)
+        return asked
+    }
+
+    /// The same request without what is said only to be polite (`Courtesy`): "toca o segundo vídeo, por gentileza". As with `restored`, words
+    /// nobody called for are touched only when they were said in silence, and what the loudspeaker may have said never is.
+    /// `isWhole`: also when one word is left ("pausa, por gentileza"), for the grammar, which knows an order when it reads one.
+    public func withoutCourtesy(_ transcript: Transcript, isWhole: Bool = false) -> Transcript {
+        let words = TextNormalizer.words(TextNormalizer.normalize(transcript.text)), name = Addressing.lengthOfTheName(words, config: config)
+        guard transcript.isDeliberate || name > 0 || transcript.wasSaidInSilence else { return transcript }
+        var asked = transcript
+        asked.text = Courtesy.without(transcript.text, name: name, isWhole: isWhole)
         return asked
     }
 

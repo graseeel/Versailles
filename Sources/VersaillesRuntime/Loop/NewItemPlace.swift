@@ -25,6 +25,8 @@ struct NewItemPlace: Sendable {
     var listing: (any OpenApplicationsListing)?
     var probe: (any NewItemMenuProbing)?
     var timeSource: TextModelWaitClock
+    /// Whose applications make the item: the identifiers of the Mac, or the executables of Windows.
+    var system: HostSystem = .current
 
     /// One already open that makes `kind`, the one used last first; else the first installed of the table. Nil when there is
     /// none. `front` is the one that does not. `titles`: how the menus read so far call their new item, by process; they come
@@ -44,7 +46,7 @@ struct NewItemPlace: Sendable {
         for app in await listing?.openApplications() ?? [] {
             guard let bundleID = app.bundleID, !SessionCoordinator.sameApplication(app, front), !AgentProcessIdentity().matches(app),
                   !ItemApplications.makesNone(bundleID) else { continue }
-            let known = ItemApplications.kinds(madeBy: bundleID)
+            let known = ItemApplications.kinds(madeBy: bundleID, on: system)
             if known.isEmpty {
                 if titles[app.pid] == nil, let probe {
                     let left = timeSource.now().duration(to: limit)
@@ -59,7 +61,7 @@ struct NewItemPlace: Sendable {
             // By its name in the catalog, as the step that opens it needs.
             if let installed = resolver?.resolveExactApplication(named: bundleID) { return (installed, titles) }
         }
-        return (ItemApplications.makers(of: kind).lazy.compactMap { resolver?.resolveExactApplication(named: $0) }.first, titles)
+        return (ItemApplications.makers(of: kind, on: system).lazy.compactMap { resolver?.resolveExactApplication(named: $0) }.first, titles)
     }
 
     // MARK: - The page in front

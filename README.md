@@ -111,8 +111,7 @@ Settings › General.
   terminal and system settings need the shortcut held down to confirm, or a
   click.
 - **Stops when told.** Say "stop" (or "pare"), press Escape twice (or once to
-  close the bar or an open conversation), click, or press a key. On Mac, moving
-  the mouse also stops it; on Windows, moving the mouse alone does not.
+  close the bar or an open conversation), move or click the mouse, or press a key.
 
 Simple commands run on your computer without calling a model. Everything else
 needs a decision model.

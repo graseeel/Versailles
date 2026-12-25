@@ -306,13 +306,14 @@ struct WindowsSessionAssemblySettingsTests {
         #expect(try !WindowsInputDriver.insert("x", into: nil))
     }
 
-    @Test("moving the mouse does not stop a request; a click and a key still do")
-    func onlyMovingTheMouseGoesOn() throws {
+    @Test("moving the mouse, clicking, or pressing a key stops an active request")
+    func movingTheMouseStopsARequest() throws {
         let (assembly, dir) = try makeAssembly()
         defer { try? FileManager.default.removeItem(at: dir) }
         let configuration = assembly.sessionConfiguration()
-        #expect(!configuration.interruptOnMouseMove)
+        #expect(configuration.interruptOnMouseMove)
         #expect(configuration.interruptOnMouseClick && configuration.interruptOnKeyPress)
+        #expect(assembly.makeExecutor().configuration.interruptOnMouseMove)
     }
 }
 

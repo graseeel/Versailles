@@ -94,8 +94,32 @@ struct UpdateFeedTests {
         let offer = try #require(try UpdateFeed.offer(from: data, source: .gitHub, on: .windows))
         #expect(offer.image?.name == name)
         #expect(offer.image?.digest == .signed(at: try #require(URL(string: list)), signature: try #require(URL(string: signature))))
-        #expect(try UpdateFeed.offer(from: feed(), source: .gitHub, on: .windows)?.image == nil, "a Mac image is not a Windows installer")
         #expect(UpdateFeed.fileName(of: try #require(AppVersionNumber("0.2.2")), on: .mac) == "Versailles-0.2.2.dmg")
+    }
+
+    /// The person was told of a new version and found nothing to install in it.
+    @Test func aReleaseOnlyForTheMacIsNoVersionForWindows() throws {
+        let noFiles = Data(#"{"tag_name": "v0.2.2"}"#.utf8), empty = Data(#"{"tag_name": "v0.2.2", "assets": []}"#.utf8)
+        let olderSetup = feed(name: "Versailles-Setup-0.2.1.exe")
+        for data in [feed(), noFiles, empty, olderSetup] {
+            #expect(try UpdateFeed.offer(from: data, source: .gitHub, on: .windows) == nil)
+        }
+        #expect(try UpdateFeed.offer(from: feed(), source: .gitHub, on: .mac)?.image != nil)
+        for data in [noFiles, empty, olderSetup] {
+            let offer = try #require(try UpdateFeed.offer(from: data, source: .gitHub, on: .mac), "the Mac still tells it")
+            #expect(offer.version.description == "0.2.2" && offer.image == nil)
+        }
+    }
+
+    /// The person can still get it from the page.
+    @Test func aWindowsInstallerThatCannotBeCheckedIsOnlyMentioned() throws {
+        let name = "Versailles-Setup-0.2.2.exe", list = "\(Self.files)/v0.2.2/\(name).sha256"
+        let listed = #", {"name": "\#(name).sha256", "size": 90, "browser_download_url": "\#(list)"}"#
+        for data in [feed(name: name), feed(name: name, assets: listed), feed(name: name, size: 0),
+                     feed(name: name, url: "https://example.com/\(name)")] {
+            let offer = try #require(try UpdateFeed.offer(from: data, source: .gitHub, on: .windows))
+            #expect(offer.version.description == "0.2.2" && offer.image == nil)
+        }
     }
 
     @Test func aTestFeedIsOnlyOfThisMac() throws {

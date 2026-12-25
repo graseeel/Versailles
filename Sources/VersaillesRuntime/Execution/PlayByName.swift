@@ -90,7 +90,7 @@ struct PlayByName: Equatable {
             }
         }
         // The person listens where the player in front is, an application or a page of a music service.
-        if !placed, playerBundles.contains(front?.bundleID?.lowercased() ?? "") || showsMusicService(windowTitle) {
+        if !placed, KnownApplications.isPlayer(front?.bundleID) || showsMusicService(windowTitle) {
             return nil
         }
         guard let site else { return nil }
@@ -549,10 +549,7 @@ struct PlayByName: Equatable {
     private static let places: Set<String> = ["no", "na", "pelo", "pela", "on", "in"]
     private static let playerNames: Set<String> = [
         "spotify", "deezer", "soundcloud", "netflix", "musica", "music", "apple music", "podcasts", "tv", "vlc",
-    ]
-    private static let playerBundles: Set<String> = [
-        "com.spotify.client", "com.apple.music", "com.apple.podcasts", "com.apple.tv", "org.videolan.vlc",
-        "com.apple.quicktimeplayerx", "com.deezer.deezer-desktop",
+        "tidal", "itunes", "media player", "microsoft media player", "windows media player",
     ]
     private static let musicServices = ["spotify", "deezer", "soundcloud", "apple music"]
     private static let determiners: Set<String> = ["o", "a", "os", "as", "the"]

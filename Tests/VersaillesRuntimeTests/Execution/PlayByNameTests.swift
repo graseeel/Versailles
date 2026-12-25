@@ -91,6 +91,44 @@ struct PlayByNameRequestTests {
         #expect(PlayByName.read(typed("coloca a música Hello no YouTube"), front: player)?.query == "Hello")
     }
 
+    /// The person's player on Windows, by its executable: the request stays there, as with Spotify on the Mac.
+    @Test("A player of Windows in front keeps the request, by its executable", arguments: [
+        #"C:\Users\Ana\AppData\Local\Microsoft\WindowsApps\Spotify.exe"#,
+        #"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe"#,
+        #"C:\Program Files\WindowsApps\Microsoft.ZuneMusic_1.0\Microsoft.Media.Player.exe"#,
+        #"C:\Program Files\Windows Media Player\wmplayer.exe"#,
+        #"C:\Program Files\WindowsApps\AppleInc.AppleMusic_1.0\AppleMusic.exe"#,
+        #"C:\Program Files\iTunes\iTunes.exe"#,
+        #"C:\Users\Ana\AppData\Local\Deezer\Deezer.exe"#,
+        #"C:\Users\Ana\AppData\Local\TIDAL\Tidal.exe"#,
+    ])
+    func aWindowsPlayerInFront(path: String) {
+        let front = AppRef(bundleID: path, name: "Player", pid: 9)
+        #expect(PlayByName.read(typed("coloca a música Hello da Adele"), front: front) == nil, "\(path)")
+        #expect(PlayByName.read(typed("coloca a música Hello no YouTube"), front: front)?.query == "Hello", "\(path)")
+        #expect(KnownApplications.isPlayer(path, on: .windows), "\(path)")
+        #expect(KnownApplications.isPlayer(path, on: .mac), "\(path): a path says Windows on any machine")
+    }
+
+    @Test("A player named on Windows is the model's, as on the Mac", arguments: [
+        "coloca Hello no Spotify", "toca Hello no Tidal", "coloca Hello no iTunes",
+        "toca Hello no media player", "coloca a música Hello no VLC",
+    ])
+    func aWindowsPlayerNamed(said: String) {
+        let edge = AppRef(bundleID: #"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"#, name: "Microsoft Edge", pid: 5)
+        #expect(PlayByName.read(typed(said), front: edge) == nil, "\(said)")
+        let spotify = AppRef(bundleID: #"C:\Users\Ana\AppData\Local\Microsoft\WindowsApps\Spotify.exe"#, name: "Spotify", pid: 6)
+        #expect(PlayByName.read(typed(said), front: spotify) == nil, "\(said)")
+    }
+
+    @Test("With no player in front, the browser search is opened, as on the Mac")
+    func noPlayerInFront() {
+        let edge = AppRef(bundleID: #"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"#, name: "Microsoft Edge", pid: 5)
+        let request = PlayByName.read(typed("coloca a música Hello da Adele"), front: edge)
+        #expect(request?.query == "Hello da Adele")
+        #expect(request?.page?.host() == "www.youtube.com")
+    }
+
     @Test func aMusicServiceInTheBrowserInFrontKeepsTheRequestToo() {
         let said = typed("coloca a música Hello da Adele")
         #expect(PlayByName.read(said, front: browser, windowTitle: "Spotify - Web Player") == nil)

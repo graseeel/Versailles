@@ -183,6 +183,26 @@ public enum KnownApplications {
         return isExecutable(id, in: ["excel", "scalc", "soffice", "et"])
     }
 
+    // MARK: Players
+
+    /// Applications whose whole purpose is to play what is asked: "toca X" stays in the player in front, and the
+    /// search in the browser is not opened over it.
+    public static let playerBundleIdentifiers: Set<String> = [
+        "com.spotify.client", "com.apple.music", "com.apple.podcasts", "com.apple.tv",
+        "org.videolan.vlc", "com.apple.quicktimeplayerx", "com.deezer.deezer-desktop",
+    ]
+
+    /// The same on Windows, by the name of the executable: the person's player, whichever they installed.
+    public static let playerExecutableNames: Set<String> = [
+        "spotify", "vlc", "microsoft.media.player", "wmplayer", "applemusic", "itunes", "deezer", "tidal",
+    ]
+
+    /// A player application, by its identifier here or its executable there. A path says it is Windows on any machine.
+    public static func isPlayer(_ bundleIdentifier: String?, on system: HostSystem = .current) -> Bool {
+        guard let id = bundleIdentifier?.lowercased(), !id.isEmpty else { return false }
+        return playerBundleIdentifiers.contains(id) || isExecutable(id, in: playerExecutableNames, on: system)
+    }
+
     /// A browser by bundle identifier: a known family, or the generic rule that a component of the identifier
     /// is or ends with "browser" (`com.ardia.browser`, `app.zen-browser.zen`, a new one tomorrow). An app
     /// wrongly taken as a browser only makes the gate stricter (its fields count as connected).

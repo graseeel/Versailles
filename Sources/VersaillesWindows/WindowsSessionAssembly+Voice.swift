@@ -116,7 +116,13 @@ extension WindowsSessionAssembly {
             return reserve
         }
         let engine = stateLock.withLock { () -> WindowsParakeet in
-            let engine = voiceState.parakeet.flatMap { $0.folder == folder ? $0 : nil } ?? WindowsParakeet(folder: folder)
+            let engine = voiceState.parakeet.flatMap { $0.folder == folder && !$0.didFailToLoad ? $0 : nil }
+                ?? WindowsParakeet(folder: folder,
+                                   verify: { WindowsVoiceModels.hasValidFiles(of: model, in: folder) },
+                                   onLoadFailed: { [weak self] in
+                                       guard let self else { return }
+                                       Task { await self.voiceModels.markDamaged(folder: folder) }
+                                   })
             voiceState.parakeet = engine
             return engine
         }

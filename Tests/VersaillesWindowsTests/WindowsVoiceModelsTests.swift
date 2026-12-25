@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import VersaillesCore
 @testable import VersaillesWindows
 
 extension WindowsVoiceModel {
@@ -119,6 +120,121 @@ extension WindowsVoiceModels {
         defer { try? FileManager.default.removeItem(at: file) }
         try Data("abc".utf8).write(to: file)
         #expect(WindowsVoiceModels.sha256(file) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    }
+
+    @Test func aDamagedModelIsTrackedInPlainWordsAndClearedOnRemoval() async throws {
+        let models = try models(installed: [.parakeet], choice: "parakeet-v3")
+        let folder = try #require(models.folder(of: .parakeet))
+        await models.markDamaged(folder: folder)
+        #expect(await models.damaged == ["parakeet-v3"])
+        #expect(await models.phase == .failed("parakeet-v3", .damaged))
+        let pt = WindowsVoiceModels.Failure.damaged.text(preferredLanguages: ["pt-BR"])
+        let en = WindowsVoiceModels.Failure.damaged.text(preferredLanguages: ["en-US"])
+        #expect(pt.contains("Não deu para carregar esta voz"))
+        #expect(en.contains("Could not load this voice"))
+        #expect(!pt.contains("Mac") && !en.contains("Mac") && !pt.contains("C++") && !en.contains("C++"))
+        await models.perform(.remove("parakeet-v3"))
+        await models.job?.value
+        #expect(await models.damaged.isEmpty)
+        #expect(await models.phase == .idle)
+    }
+
+    @Test func redownloadRemovesTruncatedSwappedAndBadEngineFiles() async throws {
+        let contentA = Data("good-model-content".utf8)
+        let contentB = Data("swap-model-content".utf8)
+        #expect(contentA.count == contentB.count)
+        let realSha = try #require(WindowsVoiceModels.sha256(writeTemp(contentA)))
+        let model = WindowsVoiceModel(id: "tiny", name: "Tiny", folderName: "tiny", files: [
+            .init(name: "good.onnx", url: "https://example.invalid/good", bytes: Int64(contentA.count), sha256: realSha),
+            .init(name: "truncated.onnx", url: "https://example.invalid/trunc", bytes: Int64(contentA.count), sha256: realSha),
+            .init(name: "swapped.onnx", url: "https://example.invalid/swap", bytes: Int64(contentA.count), sha256: realSha),
+        ])
+        let models = try models(of: [model])
+        let folder = try #require(models.folder(of: model))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try contentA.write(to: folder.appendingPathComponent("good.onnx"))
+        try Data("short".utf8).write(to: folder.appendingPathComponent("truncated.onnx"))
+        try contentB.write(to: folder.appendingPathComponent("swapped.onnx"))
+        try Data("not-a-dll".utf8).write(to: folder.appendingPathComponent("sherpa-onnx-c-api.dll"))
+
+        try await WindowsVoiceModels.removeMismatchedFiles(of: model, in: folder)
+        #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("good.onnx").path))
+        #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("truncated.onnx").path))
+        #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("swapped.onnx").path))
+        #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("sherpa-onnx-c-api.dll").path))
+    }
+
+    @Test func hasValidFilesRefusesTruncatedAndSwappedBeforeCallingTheEngine() async throws {
+        let good = Data("good-model-content".utf8)
+        let swapped = Data("swap-model-content".utf8)
+        let sha = try #require(WindowsVoiceModels.sha256(writeTemp(good)))
+        let model = WindowsVoiceModel(id: "tiny", name: "Tiny", folderName: "tiny", files: [
+            .init(name: "tokens.txt", url: "https://example.invalid/tokens", bytes: Int64(good.count), sha256: sha),
+        ])
+        let models = try models(of: [model])
+        let folder = try #require(models.folder(of: model))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // Missing engine DLLs must fail verification.
+        try good.write(to: folder.appendingPathComponent("tokens.txt"))
+        #expect(!WindowsVoiceModels.hasValidFiles(of: model, in: folder))
+        // When invoked via WindowsParakeet, verify failure marks failedToLoad and invokes onLoadFailed without touching sherpa-onnx.
+        let (failed, fail) = AsyncStream<Void>.makeStream()
+        let engine = WindowsParakeet(folder: folder,
+                                     verify: { WindowsVoiceModels.hasValidFiles(of: model, in: folder) },
+                                     onLoadFailed: { fail.yield() })
+        let loaded = await engine.waitUntilLoaded()
+        #expect(!loaded && engine.didFailToLoad)
+        for await _ in failed { break }
+        // Truncated and same-size swapped model files must both fail verification.
+        try Data("short".utf8).write(to: folder.appendingPathComponent("tokens.txt"))
+        #expect(!WindowsVoiceModels.hasValidFiles(of: model, in: folder))
+        try swapped.write(to: folder.appendingPathComponent("tokens.txt"))
+        #expect(!WindowsVoiceModels.hasValidFiles(of: model, in: folder))
+    }
+
+    private func writeTemp(_ data: Data) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("sha-\(UUID().uuidString)")
+        made.append(url)
+        try data.write(to: url)
+        return url
+    }
+
+    @Test func aMissingOrBrokenLibraryFailsCleanlyWithoutCrashing() async throws {
+        let models = try models(installed: [.parakeet], choice: "parakeet-v3")
+        let folder = try #require(models.folder(of: .parakeet))
+        // Empty placeholder DLL: LoadLibraryExW fails and must return nil without crashing.
+        let (failed, fail) = AsyncStream<Void>.makeStream()
+        let engine = WindowsParakeet(folder: folder, onLoadFailed: { fail.yield() })
+        let loaded = await engine.waitUntilLoaded()
+        #expect(!loaded)
+        #expect(engine.didFailToLoad)
+        for await _ in failed { break }
+        await #expect(throws: VersaillesError.self) {
+            try await engine.words(in: [WindowsParakeetTests.chunk([Int16](repeating: 0, count: 160))])
+        }
+    }
+
+    @Test func removalBlocksAndWaitsForAnActiveLoad() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("gate-\(UUID().uuidString)", isDirectory: true)
+        let key = WindowsParakeet.folderKey(folder)
+        #expect(WindowsParakeet.enterLoad(key: key))
+        let (waiting, wait) = AsyncStream<Void>.makeStream()
+        let (removed, done) = AsyncStream<Void>.makeStream()
+        let remover = Task {
+            wait.yield()
+            await WindowsParakeet.beginRemoval(of: folder)
+            done.yield()
+        }
+        for await _ in waiting { break }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!WindowsParakeet.enterLoad(key: key), "new loads must wait while removal is pending")
+        WindowsParakeet.leaveLoad(key: key)
+        for await _ in removed { break }
+        await remover.value
+        #expect(!WindowsParakeet.enterLoad(key: key))
+        WindowsParakeet.endRemoval(of: folder)
+        #expect(WindowsParakeet.enterLoad(key: key))
+        WindowsParakeet.leaveLoad(key: key)
     }
 
     /// Downloads for real, about 690 MB each: `VERSAILLES_VOICE_DOWNLOAD_TEST=<folder>`. Puts it under an accented name.

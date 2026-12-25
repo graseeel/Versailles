@@ -74,7 +74,7 @@ actor WindowsVoiceModels {
         case failed(String, Failure)
     }
 
-    enum Failure: Error { case download, space, engine, removal }
+    enum Failure: Error { case download, space, engine, removal, damaged }
 
     enum Command: Equatable {
         case use(String), download(String), remove(String), cancel, off
@@ -99,6 +99,8 @@ actor WindowsVoiceModels {
     private nonisolated(unsafe) let defaults: UserDefaults
     nonisolated let models: [WindowsVoiceModel]
     private(set) var phase = Phase.idle
+    /// Models whose files failed to load and need to be downloaded again.
+    private(set) var damaged: Set<String> = []
     /// The download or the removal, which goes on by itself.
     private(set) var job: Task<Void, Never>?
     private var changed: (@Sendable () -> Task<Void, Never>)?
@@ -167,14 +169,34 @@ actor WindowsVoiceModels {
         return changed?()
     }
 
+    /// Marks the model in `folder` as unable to load so Settings offers "Download again".
+    func markDamaged(folder: URL) {
+        let key = WindowsParakeet.folderKey(folder)
+        guard let model = models.first(where: { self.folder(of: $0).map(WindowsParakeet.folderKey) == key }) else { return }
+        markDamaged(model.id)
+    }
+
+    func markDamaged(_ id: String) {
+        guard models.contains(where: { $0.id == id }) else { return }
+        damaged.insert(id)
+        if phase == .idle { phase = .failed(id, .damaged) }
+        moved?()
+    }
+
     private func end(of model: WindowsVoiceModel, _ failure: Failure?) {
-        (phase, job) = (failure.map { .failed(model.id, $0) } ?? .idle, nil)
+        if let failure {
+            phase = .failed(model.id, failure)
+        } else {
+            phase = damaged.contains(model.id) ? .failed(model.id, .damaged) : .idle
+        }
+        job = nil
         moved?()
     }
 
     private func download(_ model: WindowsVoiceModel) async -> Failure? {
         do {
             try await fetch(model)
+            damaged.remove(model.id)
             choose(model.id)
         } catch is CancellationError {
         } catch {
@@ -184,11 +206,14 @@ actor WindowsVoiceModels {
         return nil
     }
 
-    /// Off first: the engine holds the files it reads. Its two libraries stay in memory until the app closes, so
-    /// they may stay in the folder; without the model they count for nothing and the next download uses them.
+    /// Off first: the engine holds the files it reads. Wait for any load of this folder to finish before deleting files.
+    /// Its two libraries stay in memory until the app closes, so they may stay in the folder; without the model they
+    /// count for nothing and the next download uses them.
     private func remove(_ model: WindowsVoiceModel) async -> Failure? {
         guard let folder = folder(of: model) else { return nil }
         if inUse == model { await choose(models.first { $0 != model && isInstalled($0) }?.id ?? Self.off)?.value }
+        await WindowsParakeet.beginRemoval(of: folder)
+        defer { WindowsParakeet.endRemoval(of: folder) }
         let files = FileManager.default
         for name in model.files.reversed().flatMap({ [$0.name, $0.name + ".part"] }) + WindowsVoiceModel.engineParts.keys + [WindowsVoiceModel.engine.name + ".part"] {
             let url = folder.appendingPathComponent(name)
@@ -198,14 +223,58 @@ actor WindowsVoiceModels {
             }
         }
         if (try? files.contentsOfDirectory(atPath: folder.path))?.isEmpty == true { try? files.removeItem(at: folder) }
-        return isInstalled(model) ? .removal : nil
+        guard !isInstalled(model) else { return .removal }
+        damaged.remove(model.id)
+        return nil
     }
 
     // MARK: - Download
 
+    /// True when every engine DLL and model file in `folder` exists with the pinned size and SHA-256.
+    /// Checked before calling sherpa-onnx because it calls `exit(-1)` on malformed tokens or swapped models.
+    static func hasValidFiles(of model: WindowsVoiceModel, in folder: URL) -> Bool {
+        let files = FileManager.default
+        for (name, sha) in WindowsVoiceModel.engineParts {
+            let url = folder.appendingPathComponent(name)
+            guard files.fileExists(atPath: url.path), Self.sha256(url) == sha else { return false }
+        }
+        for file in model.files {
+            let url = folder.appendingPathComponent(file.name)
+            guard files.fileExists(atPath: url.path),
+                  Self.bytes(at: url) == file.bytes,
+                  Self.sha256(url) == file.sha256 else { return false }
+        }
+        return true
+    }
+
+    /// Deletes any engine or model file in `folder` whose size or SHA-256 does not match the manifest, so a damaged
+    /// model is really downloaded again instead of skipped as "already exists".
+    static func removeMismatchedFiles(of model: WindowsVoiceModel, in folder: URL) async throws {
+        let files = FileManager.default
+        await WindowsParakeet.beginRemoval(of: folder)
+        defer { WindowsParakeet.endRemoval(of: folder) }
+        for (name, sha) in WindowsVoiceModel.engineParts {
+            let url = folder.appendingPathComponent(name)
+            if files.fileExists(atPath: url.path), Self.sha256(url) != sha {
+                try? files.removeItem(at: url)
+            }
+        }
+        for file in model.files {
+            let url = folder.appendingPathComponent(file.name)
+            guard files.fileExists(atPath: url.path),
+                  Self.bytes(at: url) != file.bytes || Self.sha256(url) != file.sha256 else { continue }
+            for _ in 0..<10 where files.fileExists(atPath: url.path) {
+                if (try? files.removeItem(at: url)) != nil { break }
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+            if files.fileExists(atPath: url.path) { throw Failure.removal }
+        }
+    }
+
     private func fetch(_ model: WindowsVoiceModel) async throws {
         guard let folder = folder(of: model) else { throw Failure.download }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try await Self.removeMismatchedFiles(of: model, in: folder)
         var done: Int64 = 0
         let needed = model.downloadBytes - Self.size(of: folder)
         if let free = try? FileManager.default.attributesOfFileSystem(forPath: folder.path)[.systemFreeSize] as? NSNumber,
@@ -307,6 +376,8 @@ extension WindowsVoiceModels.Failure {
                               preferredLanguages: preferredLanguages)
         case .removal: appText("Não deu para remover. Feche o Versailles, abra de novo e tente outra vez.",
                                "Could not remove it. Close Versailles, open it and try again.", preferredLanguages: preferredLanguages)
+        case .damaged: appText("Não deu para carregar esta voz. Os arquivos podem estar estragados.",
+                               "Could not load this voice. The files may be damaged.", preferredLanguages: preferredLanguages)
         }
     }
 }

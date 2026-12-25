@@ -8,6 +8,8 @@ import VersaillesRuntime
 struct VoicePageState {
     /// The download or removal of a voice, as last heard of.
     var phase = WindowsVoiceModels.Phase.idle
+    /// Models that failed to load and should be downloaded again.
+    var damaged: Set<String> = []
     /// The voice over the internet as it is saved, and what was refused about it.
     var online: ConfiguredProvider?, refused: (model: String?, why: String)?
     var leftWordsOut = false
@@ -36,6 +38,7 @@ extension WindowsSettings {
             await voice.connect(changed: outside.sessionPartsChanged, moved: { [turns] in turns.yield { await $0.lookAtVoice() } })
             await voice.perform(command)
             hearing.phase = await voice.phase
+            hearing.damaged = await voice.damaged
         default: return .elsewhere
         }
         return .shown
@@ -43,8 +46,15 @@ extension WindowsSettings {
 
     func closeVoice() { (hearing.refused, hearing.leftWordsOut) = (nil, false) }
 
+    func readVoice() async {
+        await voice.connect(changed: outside.sessionPartsChanged, moved: { [turns] in turns.yield { await $0.lookAtVoice() } })
+        hearing.phase = await voice.phase
+        hearing.damaged = await voice.damaged
+    }
+
     private func lookAtVoice() async {
         hearing.phase = await voice.phase
+        hearing.damaged = await voice.damaged
         showChanges()
     }
 
@@ -74,7 +84,7 @@ extension WindowsSettings {
     var voicePage: [SettingsLine] {
         let wake = WakeSettings.load(from: defaults)
         var lines: [SettingsLine] = [.page(.voice, title: text("Voz", "Voice")), .group(text("Voz neste computador", "Voice on this computer"))]
-        lines += modelLines(hearing.phase) + [.group(text("Voz pela internet", "Voice over the internet"))] + speechLines
+        lines += modelLines(hearing.phase, damaged: hearing.damaged) + [.group(text("Voz pela internet", "Voice over the internet"))] + speechLines
         lines += [
             .group(text("Enquanto você fala", "While you speak")),
             .row(SpeechLanguage.settingTitle(preferredLanguages: languages)),
@@ -113,7 +123,7 @@ extension WindowsSettings {
     }
 
     /// One download or removal at a time: until it ends, the other models only go in and out of use.
-    func modelLines(_ phase: WindowsVoiceModels.Phase) -> [SettingsLine] {
+    func modelLines(_ phase: WindowsVoiceModels.Phase, damaged: Set<String> = []) -> [SettingsLine] {
         voice.models.flatMap { model -> [SettingsLine] in
             let speed = model == .fluidPro ? text("Mais preciso, mais lento.", "More accurate, slower.") : text("Rápido.", "Fast.")
             let size = "\(model.downloadBytes / 1_000_000) MB"
@@ -123,10 +133,19 @@ extension WindowsSettings {
             }
             var lines: [SettingsLine] = [.row(model.name, "\(speed) \(size). \(text("O áudio não sai deste computador.", "The audio does not leave this computer."))")]
             if phase == .removing(model.id) { return lines + [.status(.plain, text("Removendo…", "Removing…"))] }
-            if case .failed(model.id, let failure) = phase { lines.append(.status(.bad, failure.text(preferredLanguages: languages))) }
+            let isDamaged = damaged.contains(model.id) || phase == .failed(model.id, .damaged)
+            if case .failed(model.id, let failure) = phase {
+                lines.append(.status(.bad, failure.text(preferredLanguages: languages)))
+            } else if isDamaged {
+                lines.append(.status(.bad, WindowsVoiceModels.Failure.damaged.text(preferredLanguages: languages)))
+            }
             let isFree = phase.model == nil
             guard voice.isInstalled(model) else {
                 return isFree ? lines + [.button("voice.get:\(model.id)", text("Baixar", "Download"))] : lines
+            }
+            if isDamaged {
+                return isFree ? lines + [.button("voice.get:\(model.id)", text("Baixar de novo", "Download again")),
+                                         .button("voice.remove:\(model.id)", text("Remover", "Remove"))] : lines
             }
             if voice.inUse == model {
                 lines += [.status(.ok, text("Em uso", "In use")), .button("voice.off", text("Não usar", "Do not use"))]

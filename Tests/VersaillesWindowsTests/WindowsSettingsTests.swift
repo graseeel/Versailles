@@ -275,6 +275,27 @@ private extension SettingsLine {
         #expect(lines.contains(.row("Parakeet v3", "Rápido. 692 MB. O áudio não sai deste computador.")))
     }
 
+    @Test func aDamagedModelSaysSoAndOffersDownloadAgain() async throws {
+        let ptBench = try Bench(languages: ["pt-BR"])
+        defer { ptBench.end() }
+        try ptBench.voice.pretendToHave(.parakeet)
+        await ptBench.voice.markDamaged("parakeet-v3")
+        await ptBench.settings.show()
+        let ptLines = await ptBench.settings.lines
+        let damagedText = WindowsVoiceModels.Failure.damaged.text(preferredLanguages: ["pt-BR"])
+        #expect(ptLines.filter { $0 == .status(.bad, damagedText) }.count == 1)
+        #expect(ptLines.contains(.button("voice.get:parakeet-v3", "Baixar de novo")))
+        #expect(ptLines.contains(.button("voice.remove:parakeet-v3", "Remover")))
+        #expect(!ptLines.contains(.status(.ok, "Em uso")))
+
+        let enBench = try Bench(languages: ["en-US"])
+        defer { enBench.end() }
+        try enBench.voice.pretendToHave(.parakeet)
+        let enLines = await enBench.settings.modelLines(.failed("parakeet-v3", .download), damaged: ["parakeet-v3"])
+        #expect(enLines.contains(.button("voice.get:parakeet-v3", "Download again")))
+        #expect(!enLines.contains(.status(.ok, "In use")))
+    }
+
     /// With a request under way, the model it uses takes long to leave. The window goes on.
     @Test func nothingInTheWindowWaitsForAVoiceThatIsLeaving() async throws {
         let (ends, end) = AsyncStream<Void>.makeStream(), (updates, update) = AsyncStream<String>.makeStream()

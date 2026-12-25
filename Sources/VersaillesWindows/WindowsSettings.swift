@@ -192,6 +192,7 @@ public actor WindowsSettings {
     private func look() async {
         await lookAtPermissions()
         await lookAtComputer()
+        await readVoice()
         await readProvider()
     }
 

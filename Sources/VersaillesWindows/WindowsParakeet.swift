@@ -2,6 +2,7 @@ import CWinNative
 import Foundation
 import VersaillesCore
 import VersaillesProviders
+import VersaillesRuntime
 
 /// A Parakeet model on this computer (`WindowsVoiceModel`): what is said never leaves it. It takes 800 MB to 1.2 GB of
 /// memory and 1–3 s to load, so one engine serves every session.
@@ -10,25 +11,127 @@ final class WindowsParakeet: @unchecked Sendable {
     private let queue = DispatchQueue(label: "versailles.parakeet", qos: .userInitiated)
     private let lock = NSLock()
     private var handle: UnsafeMutableRawPointer?
+    private var failedToLoad = false
+
+    private final class LoadGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var activeLoads: [String: Int] = [:]
+        private var removalBlocks: [String: Int] = [:]
+        private var removalWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+
+        func enterLoad(key: String) -> Bool {
+            lock.withLock {
+                guard removalBlocks[key, default: 0] == 0 else { return false }
+                activeLoads[key, default: 0] += 1
+                return true
+            }
+        }
+
+        func isRemovalBlocked(key: String) -> Bool {
+            lock.withLock { removalBlocks[key, default: 0] > 0 }
+        }
+
+        func leaveLoad(key: String) {
+            let waiters = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+                let remaining = activeLoads[key, default: 0] - 1
+                if remaining > 0 {
+                    activeLoads[key] = remaining
+                    return []
+                }
+                activeLoads.removeValue(forKey: key)
+                return removalWaiters.removeValue(forKey: key) ?? []
+            }
+            for waiter in waiters { waiter.resume() }
+        }
+
+        func beginRemoval(key: String) async {
+            await withCheckedContinuation { continuation in
+                let resumeNow = lock.withLock { () -> Bool in
+                    removalBlocks[key, default: 0] += 1
+                    guard activeLoads[key, default: 0] > 0 else { return true }
+                    removalWaiters[key, default: []].append(continuation)
+                    return false
+                }
+                if resumeNow { continuation.resume() }
+            }
+        }
+
+        func endRemoval(key: String) {
+            lock.withLock {
+                let remaining = removalBlocks[key, default: 0] - 1
+                if remaining > 0 { removalBlocks[key] = remaining } else { removalBlocks.removeValue(forKey: key) }
+            }
+        }
+    }
+
+    private static let loadGate = LoadGate()
+
+    static func folderKey(_ folder: URL) -> String {
+        folder.standardizedFileURL.path.replacingOccurrences(of: "/", with: "\\").lowercased()
+    }
+
+    static func enterLoad(key: String) -> Bool { loadGate.enterLoad(key: key) }
+
+    private static func isRemovalBlocked(key: String) -> Bool { loadGate.isRemovalBlocked(key: key) }
+
+    static func leaveLoad(key: String) { loadGate.leaveLoad(key: key) }
+
+    /// Blocks new loads of `folder` and waits for any load already running to finish, so removal never races it.
+    static func beginRemoval(of folder: URL) async {
+        await loadGate.beginRemoval(key: folderKey(folder))
+    }
+
+    /// Allows future loads of `folder` again after removal or replacement finishes.
+    static func endRemoval(of folder: URL) {
+        loadGate.endRemoval(key: folderKey(folder))
+    }
+
+    var didFailToLoad: Bool { lock.withLock { failedToLoad } }
 
     /// Starts loading at once, out of the way.
-    init(folder: URL) {
+    init(folder: URL, threads: Int32 = 4, verify: (@Sendable () -> Bool)? = nil, onLoadFailed: (@Sendable () -> Void)? = nil) {
         self.folder = folder
+        let key = Self.folderKey(folder)
         queue.async { [weak self] in
+            guard Self.enterLoad(key: key) else { return }
+            defer { Self.leaveLoad(key: key) }
             let started = Date()
-            let path = folder.path.replacingOccurrences(of: "/", with: "\\")
-            // Half of an eight-core machine: with more, short sentences took no less time.
-            guard let loaded = versailles_win_parakeet_load(path, 4) else {
-                WindowsTrace.log("parakeet: could not load the model")
+            if let verify, !verify() {
+                let notify = self.map { instance in
+                    instance.lock.withLock { instance.failedToLoad = true }
+                    return !Self.isRemovalBlocked(key: key)
+                } ?? false
+                WindowsTrace.log("parakeet: model files failed verification")
+                if notify { onLoadFailed?() }
                 return
             }
-            guard let self else { return versailles_win_parakeet_unload(loaded) }
+            let path = folder.path.replacingOccurrences(of: "/", with: "\\")
+            // Half of an eight-core machine: with more, short sentences took no less time.
+            guard let loaded = versailles_win_parakeet_load(path, threads) else {
+                let notify = self.map { instance in
+                    instance.lock.withLock { instance.failedToLoad = true }
+                    return !Self.isRemovalBlocked(key: key)
+                } ?? false
+                WindowsTrace.log("parakeet: could not load the model")
+                if notify { onLoadFailed?() }
+                return
+            }
+            guard let self, !Self.isRemovalBlocked(key: key) else { return versailles_win_parakeet_unload(loaded) }
             lock.withLock { self.handle = loaded }
             WindowsTrace.log("parakeet: ready in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
         }
     }
 
     deinit { versailles_win_parakeet_unload(handle) }
+
+    /// Waits for the initial load attempt to finish.
+    func waitUntilLoaded() async -> Bool {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                continuation.resume(returning: lock.withLock { handle != nil })
+            }
+        }
+    }
 
     /// The words in `chunks`; empty when there are none. While the model loads, it waits: the queue is the same.
     func words(in chunks: [AudioChunk]) async throws -> String {
@@ -37,10 +140,20 @@ final class WindowsParakeet: @unchecked Sendable {
             throw VersaillesError.invalidInput("Parakeet cannot read this audio format")
         }
         let samples = Self.mono(chunks, channels: format.channelCount)
+        guard !samples.isEmpty else { return "" }
         return try await withCheckedThrowingContinuation { continuation in
             queue.async { [self] in
-                guard let text = versailles_win_parakeet_transcribe(lock.withLock { handle }, samples, Int32(samples.count), Int32(format.sampleRate)) else {
-                    return continuation.resume(throwing: VersaillesError.providerUnavailable("Parakeet gave no answer"))
+                guard let current = lock.withLock({ handle }) else {
+                    return continuation.resume(throwing: VersaillesError.providerUnavailable(
+                        appText("Não deu para carregar esta voz. Abra Configurações › Voz e clique em Baixar de novo.",
+                                "Could not load this voice. Open Settings › Voice and click Download again.")
+                    ))
+                }
+                guard let text = versailles_win_parakeet_transcribe(current, samples, Int32(samples.count), Int32(format.sampleRate)) else {
+                    return continuation.resume(throwing: VersaillesError.providerUnavailable(
+                        appText("A voz não conseguiu ler o áudio. Tente baixar de novo em Configurações › Voz.",
+                                "The voice could not read the audio. Try downloading it again in Settings › Voice.")
+                    ))
                 }
                 defer { versailles_win_free(text) }
                 continuation.resume(returning: String(cString: text).trimmingCharacters(in: .whitespacesAndNewlines))

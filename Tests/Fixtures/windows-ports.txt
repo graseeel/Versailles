@@ -67,7 +67,6 @@ TabSearchSurface: T48
 SpeechPrewarming: V49
 
 [7 microphone, shortcut and speech]
-AudioInputConfiguration.voiceProcessing: V13
 MicrophoneVoiceMemory: V14
 VoicePipeline.Dependencies.voiceHeard: V14
 
@@ -106,6 +105,7 @@ StopOnlyListener: V36
 [8b the name]
 Addressing: V26
 HeardVoice: V22d
+Transcript.measured: V22d
 MicrophoneTail.closed(): V22a
 MicrophoneTail.opening(): V22a
 MicrophoneTail.take(): V22a
@@ -125,7 +125,6 @@ TargetHere: V30
 Transcript.goesOn: V29
 Transcript.isJudgedRequest: V30
 VoicePipeline.expectVoice(): V22d
-WakeActivation: V22c
 WakeActivationHandler: V22c
 WakeAudioSource: V22a
 WakeController: V22c

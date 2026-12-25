@@ -42,6 +42,11 @@ struct WindowsUpdateInstall: Sendable {
 
     static func isSamePlace(_ one: URL, _ other: URL) -> Bool { one.path.caseInsensitiveCompare(other.path) == .orderedSame }
 
+    /// Run from another folder, it is not the one that the installer would replace.
+    static func canReplace(_ app: URL, publicKey: [UInt8] = UpdateReleaseSignature.publicKey, installed: URL? = installedApp()) -> Bool {
+        publicKey.count == 64 && installed.map { isSamePlace($0, app) } ?? false
+    }
+
     /// The note chooses no folder: it only has to agree with the two that an update touches, or it goes.
     func pending() -> WindowsUpdateFolder.Exchange? {
         guard let exchange = folder.exchange else { return nil }

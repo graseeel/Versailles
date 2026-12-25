@@ -51,10 +51,8 @@ extension UpdateModel {
                 exit(0)
             }
         }
-        // Run from another folder, it is not the one that the installer would replace.
-        let isInstalled = WindowsUpdateInstall.installedApp().map { WindowsUpdateInstall.isSamePlace($0, app) } ?? false
         return UpdateModel(
-            current: current, canReplace: key.count == 64 && current != nil && isInstalled, settings: UpdateSettings(),
+            current: current, canReplace: current != nil && WindowsUpdateInstall.canReplace(app, publicKey: key), settings: UpdateSettings(),
             work: .live(app: app, current: current, source: source ?? .gitHub, folder: folder, publicKey: key))
     }
 }
@@ -79,7 +77,9 @@ extension UpdateModel.Work {
                 let file = temporary.appending(path: image.name)
                 let list = try await transfer.data(from: listURL)
                 let signature = try await transfer.data(from: signatureURL)
-                try await transfer.download(image, to: file)
+                do { try await transfer.download(image, to: file) } catch let error as UpdateTransferError {
+                    throw UpdateRefusal(error) ?? error
+                }
                 try installer.prepare(file, version: offer.version, size: image.size,
                                       digest: UpdateFeed.digest(of: image.name, in: list) ?? "",
                                       list: list, signature: signature)
@@ -96,6 +96,18 @@ extension UpdateModel.Work {
             hasPower: { UpdatePower.isEnough() })
     }
 }
+extension UpdateRefusal {
+    /// What came is not what was published. Taken for an ordinary failure, the person would be told to get it from the page.
+    init?(_ error: UpdateTransferError) {
+        switch error {
+        case .brokenSignature: self = .brokenSignature
+        case .wrongDigest: self = .wrongDigest
+        case .wrongSize: self = .wrongSize
+        case .foreignAddress, .refusedByServer, .networkNotForThis: return nil
+        }
+    }
+}
+
 extension WindowsLaunch {
     static func placeIsTaken() -> Bool {
         place.withCString(encodedAs: UTF16.self) { name in

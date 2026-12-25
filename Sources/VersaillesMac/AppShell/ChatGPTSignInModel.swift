@@ -44,11 +44,12 @@ final class ChatGPTSignInModel {
         gate: ChatGPTSessionGate = .shared,
         defaults: UserDefaults = .standard,
         openBrowser: @escaping @MainActor @Sendable (URL) -> Bool = { SignInSystem.openBrowser($0) },
+        clock: any Clock<Duration> = ContinuousClock(),
         onChange: @escaping @MainActor (ChatGPTAccountState) -> Void = { _ in }
     ) {
         self.defaults = defaults
         session = ChatGPTSession(secretStore: secretStore, transport: transport, gate: gate)
-        flow = ChatGPTSignInFlow(session: session, transport: transport, openBrowser: openBrowser)
+        flow = ChatGPTSignInFlow(session: session, transport: transport, clock: clock, openBrowser: openBrowser)
         self.onChange = onChange
     }
 

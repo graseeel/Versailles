@@ -103,6 +103,7 @@ struct PrivateQuestionTests {
         "how to recover deleted photos", "best app for my photos", "find a recipe for bread", "what's on TV tonight", "who won the game last night",
         "quando foi marcada a prova do Enem", "a visita do Papa está marcada pra quando", "quantos gols a gente marcou ontem", "o que diz a nota do Banco Central", "tem WhatsApp pra iPad",
         "tenho que fazer exame de sangue em jejum", "qual a previsão do tempo pra minha viagem", "how many goals did Messi get today", "who did the president call today",
+        "procura os documentos necessários pra tirar visto", "busca os documentos exigidos pra casar no civil", "como tá o meu voo LA 3040", "find the documents I need for a visa",
         "is there a free email service", "any good email apps", "do I have to pay taxes", "anota nas minhas notas quem leva o bolo", "write in my notes who brings the cake",
     ])
     func theModelSearchesForTheRest(_ request: String) async throws {

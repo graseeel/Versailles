@@ -70,6 +70,7 @@ struct RequestHintsTests {
 
     @Test("A reminder for a day that is counted to, or named, has it worked out", arguments: [
         ("me lembra daqui a três dias de pagar a conta", "In 3 days it is Sunday 2026-12-27."), ("me lembra dia 5 de pagar o condomínio", "That day is Tuesday 2027-01-05."),
+        ("me lembra na segunda, dia 28, de pagar o boleto", "That day is Monday 2026-12-28."), ("remind me on Monday the 28th to pay the rent", "That day is Monday 2026-12-28."),
         ("me avisa em duas semanas que o prazo acaba", "In 14 days it is Thursday 2027-01-07."), ("remind me on March 3 to pay the rent", "That day is Wednesday 2027-03-03."),
     ])
     func dayOfTheReminder(_ request: String, _ day: String) { #expect(note(request)?.hasSuffix(" " + day) == true, "\(note(request) ?? "")") }
@@ -185,6 +186,50 @@ struct RequestHintsTests {
     ])
     func theirThings(_ request: String) { #expect(note(request)?.hasPrefix("This is about the user's own things, which the web does not have: never search there.") == true) }
 
+    /// Told to answer, or to open the Calendar, the model leaves undone what was asked.
+    @Test("Something of theirs that is only named in an order is no question about it", arguments: [
+        "abre o link que a Ana me mandou", "clica no link que ela me enviou", "apaga o e-mail que a loja me mandou", "avisa a Ana que a nossa reunião já acabou", "fecha minhas notas quando terminar",
+        "open the link Sam sent me", "delete the email they sent me", "ask Tom when our meeting is", "tell Mark that my flight is delayed",
+        "Versailles, abre o link que a Ana me mandou", "você pode abrir o link que a Ana me mandou",
+        "diz pra Ana que a nossa reunião já acabou", "fala à minha mãe que a nossa reunião já acabou",
+    ])
+    func theirThingsInAnOrder(_ request: String) { #expect(note(request) == nil) }
+
+    @Test("The day and the hour to be written or sent come with the clock, and with no order to say them", arguments: [
+        "escreve a data de hoje aqui", "põe a data de hoje no título", "manda uma mensagem pro Beto dizendo que já é muito tarde", "put today's date in the title",
+    ])
+    func theHourInAnOrder(_ request: String) { #expect(note(request)?.contains(Self.clock) == true && note(request)?.contains("tell it with answer") == false) }
+
+    @Test("Asked of the app in an order, they are told", arguments: [
+        "fala pra mim que horas são", "fala aí a data de hoje", "diz a data de hoje pra mim", "conta quantos dias faltam pro Natal", "calcula quanto falta pro Natal",
+        "show me what time it is", "tell us what time it is", "give me today's date",
+    ])
+    func theHourAskedOfTheApp(_ request: String) { #expect(note(request)?.contains("tell it with answer") == true) }
+
+    @Test("What has a date to be looked up, or no date, is not counted from the clock", arguments: [
+        "que dia cai o carnaval ano que vem", "quanto tempo falta pro jogo começar", "quanto falta pra bater a meta", "quanto falta pra completar cem reais", "how long until the meeting",
+        "is today's meeting cancelled",
+    ])
+    func nothingToCount(_ request: String) { #expect(note(request)?.contains("tell it with answer") != true) }
+
+    @Test("Words to write that sound like a reminder are written", arguments: [
+        "escreve me avisa às cinco que eu desço", "Versailles, escreve me avisa às cinco que eu desço", "escreve me lembra amanhã de levar o livro", "digita não me deixa esquecer do bolo", "write call me at five", "write remind me tomorrow about the cake",
+    ])
+    func aReminderInTheText(_ request: String) {
+        #expect(RequestHints.later(RequestHints.words(request)) == nil && note(request)?.contains("To write is not to send") == true)
+    }
+
+    @Test func aReminderToBeWrittenIsMadeInItsApp() {
+        let hint = note("escreve um lembrete pra amanhã às nove: ligar pro banco")
+        #expect(hint?.contains("made in the Reminders app") == true && hint?.contains("the field with the focus") == false)
+    }
+
+    @Test("The day of what is to be remembered is not the day of the reminder", arguments: [
+        "me lembra amanhã de pagar o boleto do dia 15", "me lembra às oito de ligar pro pessoal da festa do dia 20", "me lembra na segunda de ver as fotos do 7 de setembro",
+        "remind me tomorrow to send the notes from the 15th",
+    ])
+    func theDayInTheTitle(_ request: String) { #expect(note(request)?.contains(Self.clock) == true && note(request)?.contains("That day is") == false) }
+
     @Test("The way to a place is shown by Maps", arguments: [
         "Como eu chego na rodoviária?", "traça a rota até o aeroporto", "como faço pra chegar no centro", "qual o melhor caminho pra casa", "quanto tempo daqui até a rodoviária",
         "how do I get to the station?", "directions to the museum", "what's the fastest way home", "how far is the airport from here",
@@ -196,6 +241,8 @@ struct RequestHintsTests {
         "traça a rota até o aeroporto no Waze", "como volto pra versão antiga", "como chegar a 10 mil inscritos", "quanto tempo daqui até o Natal", "copia o caminho pra área de transferência",
         "how do I get to the settings", "how do I get to the next level", "how to get to the top of the page", "how do I get to sleep faster", "how do I get to know people",
         "stop at the bakery on the way home",
+        "qual o caminho pra exportar em PDF", "me mostra o caminho pra trocar a senha", "como chego na parte dos comentários", "como eu vou pra segunda coluna aqui", "como chego na lixeira",
+        "how do I get to my account", "how do I get to the trash",
     ])
     func noPlace(_ request: String) { #expect(note(request)?.contains("maps") != true) }
 

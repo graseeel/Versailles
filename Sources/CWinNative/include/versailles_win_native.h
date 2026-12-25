@@ -23,6 +23,7 @@
 #include "versailles_win_hands.h"
 #include "versailles_win_keys.h"
 #include "versailles_win_settings.h"
+#include "versailles_win_tray.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -176,14 +177,13 @@ int versailles_win_set_output_volume(const char* device_id_utf8, float level);
 //   4 = hotkey pressed
 //   5 = invocation text submitted (payload = user text)
 //   6 = invocation voice toggle (payload = "toggle")
-//   7 = tray open settings
-//   8 = tray open onboarding
-//   9 = tray quit
+//   9 = asked from outside to close: the installer, or the end of the session of Windows
 //  12 = invocation cancelled
 //  13 = the listening invocation bar is typed into or closed: stop listening
 //  14 = the invocation bar opened, whatever for
 //  15 = nobody is at the computer any more: locked, asleep or another user
 //  16 = something done in the Settings window (payload = "id<TAB>value"; also "window.activated" and "window.closed")
+//  17 = chosen from the icon by the clock or its menu (payload = id; versailles_win_tray.h)
 typedef void (*versailles_win_ui_action_callback)(
     int action_id,
     const char* payload_utf8,

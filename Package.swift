@@ -83,6 +83,7 @@ let sharedShell: [String] = [
     "VersaillesMac/AppShell/DemoFailurePresentation.swift",
     "VersaillesMac/AppShell/HumanOverlay.swift",
     "VersaillesMac/AppShell/TurnCompletion.swift",
+    "VersaillesMac/Overlay/StateTitles.swift",
 ]
 let shared = sharedVoice + sharedScreen + sharedShell
 // The Mac's tests of those files, which run here too: one copy of each test.

@@ -72,6 +72,8 @@ struct VisibleTextTests {
         "WakeSettingsText.swift": 18,
         // Words it takes out of the shared sentences, which no longer have them there.
         "WindowsSettings+Confirmations.swift": 6,
+        // "Type a Command…", as the menu of the Mac says it: the word, not the key.
+        "WindowsTray.swift": 1,
     ]
 
     /// What marks a file as one with sentences in the person's language.

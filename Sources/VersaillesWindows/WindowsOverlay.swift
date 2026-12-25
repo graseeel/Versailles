@@ -7,21 +7,25 @@ import VersaillesRuntime
 /// One action delivered by the native Win32 shell (tray menu, global hotkey,
 /// invocation bar, settings window, pill buttons).
 public enum WindowsUIAction: Sendable, Equatable {
-    /// Pill "Parar" button or tray "Parar agente".
+    /// Pill "Parar" button or tray "Parar".
     case stopRequested
     /// Pill confirmation card button; `requestID` matches `ConfirmationRequest.id`.
     case confirmationResolved(requestID: String, approved: Bool)
-    /// The shortcut of the bar (`setShortcut`), or tray "Falar agora".
+    /// The shortcut of the bar (`setShortcut`).
     case hotkeyPressed
+    /// Tray "Ativar escuta".
+    case listenRequested
     /// Text submitted in the invocation bar.
     case invocationTextSubmitted(String)
     /// Invocation bar "Falar" button.
     case invocationVoiceToggle
+    /// The icon by the clock, or "Digitar comando…" in its menu.
+    case typeRequested
     /// Tray "Configurações…", or the app was opened again.
     case openSettings
     /// Tray "Assistente inicial…".
     case openOnboarding
-    /// Tray "Sair".
+    /// Tray "Sair", or the installer and the end of the session of Windows.
     case quitRequested
     /// Invocation bar cancelled with Esc.
     case invocationCancelled
@@ -98,14 +102,15 @@ public final class WindowsUIHost: @unchecked Sendable {
         case 4: action = .hotkeyPressed
         case 5: action = .invocationTextSubmitted(text)
         case 6: action = .invocationVoiceToggle
-        case 7: action = .openSettings
-        case 8: action = .openOnboarding
         case 9: action = .quitRequested
         case 12: action = .invocationCancelled
         case 13: action = .invocationListeningStopped
         case 14: action = .invocationOpened
         case 15: action = .personLeft
         case 16: action = .settingsChanged(text)
+        case 17:
+            guard let choice = Int32(text).flatMap(WindowsTray.Choice.init) else { return }
+            action = choice.action
         default: return
         }
         lock.lock()
@@ -201,6 +206,11 @@ public final class WindowsUIHost: @unchecked Sendable {
         return versailles_win_ui_is_own_point(handle, x, y) != 0
     }
 
+    /// The icon by the clock and its menu, as `versailles_win_ui_set_tray` reads them.
+    func setTray(look: Int, tip: String, menu: String) {
+        withHandle { versailles_win_ui_set_tray($0, Int32(look), tip, menu) }
+    }
+
     // MARK: - Invocation bar & settings
 
     public func showInvocation(focusVoice: Bool) {
@@ -256,7 +266,7 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
     private let lock = NSLock()
     private let host: WindowsUIHost?
     private let headless: Bool
-    /// Called when the pill's stop button (or tray "Parar agente") arrives
+    /// Called when the pill's stop button (or tray "Parar") arrives
     /// through `handleAction`.
     public let onStop: (@Sendable () -> Void)?
     private var confirmations: [String: CheckedContinuation<Bool, Never>] = [:]

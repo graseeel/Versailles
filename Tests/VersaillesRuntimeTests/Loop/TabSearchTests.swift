@@ -23,6 +23,8 @@ private final class SearchBrowser: TabSearchSurface, MenuCommandPressing, @unche
         var filtered: [String] = []
         var listed: [String] = []
         var narrowsAt = Duration.zero
+        /// The list narrows 90 ms after the name is typed, as measured.
+        var narrowsAfter = Duration.milliseconds(90)
         var selected = 0
         var now = Duration.zero
         var inFront = true
@@ -127,8 +129,7 @@ private final class SearchBrowser: TabSearchSurface, MenuCommandPressing, @unche
                     return wanted.allSatisfy { word in words.contains { $0.contains(word) } }
                 }
                 state.selected = 0
-                // The list narrows 90 ms later, as measured.
-                state.narrowsAt = state.now + .milliseconds(90)
+                state.narrowsAt = state.now + state.narrowsAfter
             case let .press(combo):
                 state.sent.append((try? Action.press(combo).line) ?? combo.key)
                 guard state.isOpen else { return }
@@ -554,6 +555,18 @@ struct TabSearchTests {
         #expect(!app.isOpen)
         #expect(app.with { $0.putBack } == [true], "put back before it closes")
         #expect(app.with { $0.left } == [false], "a request that is stopped waits for it too")
+    }
+
+    /// A browser that just opened takes longer to narrow its list: the rows that do not answer to the name say that it has not yet.
+    @Test func onWindowsAListThatIsStillWholeIsWaitedFor() async throws {
+        let app = SearchBrowser(wikipedia) { $0.narrowsAfter = .milliseconds(900) }
+        let report = try await search(app, system: .windows).run(name: ["brasil"], query: "brasil", closing: false, in: browser)
+        #expect(report.end == .switched && report.rows == 2)
+        #expect(!app.sent.contains("press down"), "the row is chosen in the list that was narrowed")
+
+        let never = SearchBrowser(wikipedia) { $0.narrowsAfter = .seconds(60) }
+        _ = try await search(never, system: .windows).run(name: ["brasil"], query: "brasil", closing: false, in: browser)
+        #expect(never.with { $0.now } < .milliseconds(1_700), "and not for ever")
     }
 
     @Test func whatTheSearchChangedIsPutBackHoweverItEnds() async throws {

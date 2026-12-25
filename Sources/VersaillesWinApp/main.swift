@@ -190,7 +190,10 @@ host.onAction = { action in
     switch action {
     case .listenRequested where !assembly.hearsSpeech:
         settings.open(section: .voice)
-    case .hotkeyPressed, .listenRequested, .retryRequested:
+    case .listenRequested:
+        // "Ativar escuta" opens a conversation: the microphone stays on between requests, as on the Mac.
+        Task { await assembly.startListening() }
+    case .hotkeyPressed, .retryRequested:
         let listens = assembly.hearsSpeech
         host.showInvocation(focusVoice: listens)
         if listens { Task { await assembly.listenForTheBar() } }

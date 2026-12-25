@@ -36,13 +36,10 @@ struct WindowsWhoDecidesTests {
         #expect(noKey.decisionProvider == nil && noKey.missingDecision == .notConfigured)
     }
 
-    @Test(arguments: ["pt-BR", "en-US"])
-    func nobodyToDecideUsesNoModelAndSaysWhatIsMissing(_ language: String) async throws {
-        let previous = Locale.windowsLanguages
-        Locale.windowsLanguages = [language]
-        defer { Locale.windowsLanguages = previous }
+    @Test func nobodyToDecideUsesNoModelAndSaysWhatIsMissing() async throws {
+        // In whatever language the program is in: that is one for every test running now, so none may change it.
         let bench = try await SessionBench([.openAI()]), now = Date()
-        let request = Transcript(id: UUID(), text: "organiza os arquivos", isFinal: true, locale: language,
+        let request = Transcript(id: UUID(), text: "organiza os arquivos", isFinal: true, locale: "pt-BR",
                                  startedAt: now, updatedAt: now, providerID: FastPathEngine.typedProviderID)
         let screen = AccessibilitySnapshot(app: AppRef(bundleID: "exemplo", name: "Exemplo", pid: 1),
                                            windowTitle: "Exemplo", elements: [], capturedAt: now)
@@ -52,7 +49,7 @@ struct WindowsWhoDecidesTests {
             return
         }
         #expect(steps.isEmpty)
-        #expect(reply == SpokenMessages.needsDecisionKey(preferredLanguages: [language], on: .windows))
+        #expect(reply == SpokenMessages.needsDecisionKey(on: .windows))
         #expect(bench.transport.recordedRequests().isEmpty)
     }
 

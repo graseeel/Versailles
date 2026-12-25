@@ -63,6 +63,14 @@ extension WindowsSessionAssembly {
     @MainActor
     func endTheWindow() { wakeOnMain.endWindow() }
 
+    /// The stop of the pill shown as soon as the name is heard: it goes, and that call opens nothing.
+    @MainActor
+    func closeEarlyCall() {
+        guard wakeOnMain.earlyCall.isShown else { return }
+        wakeOnMain.earlyCall.closed()
+        uiHost?.overlayHide()
+    }
+
     /// The voice test of the setup has the microphone for itself.
     @MainActor
     func voiceTestListens(_ listens: Bool) async {
@@ -212,14 +220,23 @@ extension WindowsSessionAssembly {
             knownVoiceLevel: { MicrophoneVoiceMemory().level }),
             presence: presenceForWake)
 
-        controller.open = { [weak self] (call: WakeActivation) in
+        controller.open = { [weak self, weak wake] (call: WakeActivation) in
+            // Closed while it was being said: the person said no.
+            if wake?.earlyCall.refuses(call) == true { return false }
             Task { @MainActor in await self?.openWakeCall(call) }
             return true
         }
-        controller.callHeard = { [weak self] request in self?.showEarlyCall(request) }
+        controller.callHeard = { [weak self, weak wake] request in
+            if wake?.earlyCall.shows() == true { self?.showEarlyCall(request) }
+        }
         controller.callLevel = { [weak self] level in self?.uiHost?.setAudioLevel(level) }
-        controller.callEnded = { [weak self] in self?.uiHost?.overlayHide() }
-        controller.callHeld = { [weak self] in self?.uiHost?.overlayShow(stateCode: 1) }
+        controller.callEnded = { [weak self, weak wake] in
+            wake?.earlyCall.ended()
+            self?.uiHost?.overlayHide()
+        }
+        controller.callHeld = { [weak self, weak wake] in
+            if wake?.earlyCall.shows() == true { self?.uiHost?.overlayShow(stateCode: 1) }
+        }
         wake.testChanged = { [weak self] on in self?.stateLock.withLock { self?.voiceState.testsTheName = on } }
         wake.hearsHere = { [weak self] in self?.hearsHere == true }
         wake.tellHow = { [weak self] in

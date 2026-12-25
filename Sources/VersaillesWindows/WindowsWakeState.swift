@@ -19,6 +19,8 @@ final class WindowsWakeState {
     var testChanged: (_ isTesting: Bool) -> Void = { _ in }
     /// The presses of the shortcut the test was told of already: words said after one take its line away.
     private var pressesTold = 0
+    /// The pill shown as soon as the name is heard.
+    var earlyCall = WindowsEarlyCall()
 
     private(set) var controller: WakeController?
     /// What the person chose.
@@ -67,6 +69,7 @@ final class WindowsWakeState {
     }
 
     func requestStarted(opensMicrophone: Bool) {
+        earlyCall.taken()
         guard let controller else { return }
         isSpoken = opensMicrophone
         controller.requestStarted(opensMicrophone: opensMicrophone)

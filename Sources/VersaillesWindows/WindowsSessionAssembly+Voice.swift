@@ -67,6 +67,8 @@ extension WindowsSessionAssembly {
         var silentMode = SilentReplies.isOn()
         /// Goes on listening after a request, while there is a session.
         var following: Task<Void, Never>?
+        /// Forwards events from an accepted judged session's bus onto `eventBus`.
+        var forwarding: Task<Void, Never>?
         /// What the session last said it was doing.
         var session = AgentState.idle
         /// What was said holding the shortcut is over and not yet text.
@@ -325,11 +327,15 @@ extension WindowsSessionAssembly {
     }
 
     /// Goes on listening after each request of `coordinator`, for what the person says next.
-    func follow(_ coordinator: SessionCoordinator, over stream: AsyncStream<AgentEvent>? = nil) async {
+    /// `afterForwardingFrom`: starts forwarding an accepted judged session's bus onto `eventBus` only after subscribing here,
+    /// so every subscriber (including `follow`) sees each event once and in order.
+    func follow(_ coordinator: SessionCoordinator, afterForwardingFrom source: AsyncStream<AgentEvent>? = nil) async {
         voice.volume.recover()
-        let events: AsyncStream<AgentEvent> = if let stream { stream } else { await eventBus.subscribe() }
-        let (before, called) = stateLock.withLock { (voiceState.following, voiceState.called) }
+        let events = await eventBus.subscribe()
+        guard currentSession() == nil || currentSession() === coordinator else { return }
+        let (before, beforeForwarding, called) = stateLock.withLock { (voiceState.following, voiceState.forwarding, voiceState.called) }
         before?.cancel()
+        beforeForwarding?.cancel()
         noteSession(.stateChanged(.idle))
         let requests = requests
         let conversation = called.map { openConversation(over: $0, coordinator, requests) }
@@ -346,7 +352,18 @@ extension WindowsSessionAssembly {
             await conversation?.end()
             called?.live = nil
         }
-        stateLock.withLock { voiceState.following = following }
+        let forwarding = source.map { source in
+            Task { [eventBus] in
+                for await event in source {
+                    guard !Task.isCancelled else { break }
+                    await eventBus.publish(event)
+                }
+            }
+        }
+        stateLock.withLock {
+            voiceState.following = following
+            voiceState.forwarding = forwarding
+        }
     }
 
     /// The coordinator does not read the request microphone (`monitorVoice: false`), so the answer microphone can open.
@@ -376,8 +393,9 @@ extension WindowsSessionAssembly {
 
     /// No session any more: nobody listens on, and the sound of the computer comes back.
     func stopFollowing() {
-        let (following, hearing) = stateLock.withLock { (voiceState.following, voiceState.hearing) }
+        let (following, forwarding, hearing) = stateLock.withLock { (voiceState.following, voiceState.forwarding, voiceState.hearing) }
         following?.cancel()
+        forwarding?.cancel()
         hearing?.cancel()
         voice.volume.giveBackBeforeQuitting()
     }

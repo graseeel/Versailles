@@ -305,8 +305,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             router = hooked
             keptFastPath = nil
         } else {
-            router = await makeRouter(registry: hooks.registry ?? registry, keepFastPath: install)
-            keptFastPath = stateLock.withLock { self.fastPath }
+            let made = await makeRouterWithFastPath(registry: hooks.registry ?? registry, keepFastPath: install)
+            router = made.router
+            keptFastPath = made.fastPath
         }
         let executor: any StepExecutor = hooks.executor ?? makeExecutor()
         let called = await makeVoice(registry: registry, install: install)

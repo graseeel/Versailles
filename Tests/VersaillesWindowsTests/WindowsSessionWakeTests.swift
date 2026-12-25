@@ -256,15 +256,21 @@ struct WindowsSessionWakeTests {
                                            preferredLanguages: ["pt-BR"]))
         await assembly.start()
         let original = try #require(assembly.currentSession())
+        let states = Locked<[AgentState]>([])
+        let stream = await assembly.eventBus.subscribe()
+        let watch = Task { for await event in stream { if case let .stateChanged(state) = event { states.update { $0.append(state) } } } }
+        defer { watch.cancel() }
 
         var call = WakeActivation(source: .followUp, phrase: nil, request: "que barulho foi esse")
         call.goesOn = .perhaps
         let taken = await assembly.openWakeCall(call)
+        try? await Task.sleep(for: .milliseconds(50))
         #expect(!taken)
         #expect(assembly.currentSession() === original)
         #expect(!assembly.wakeOnMainForTest.inDoubt.areJudged)
         #expect(await router.heard?.goesOn == .perhaps)
         #expect(overlay.recordedStates().allSatisfy { $0.state != .thinking })
+        #expect(states.value.isEmpty)
         await assembly.stop()
     }
 
@@ -280,15 +286,40 @@ struct WindowsSessionWakeTests {
                                            preferredLanguages: ["pt-BR"]))
         await assembly.start()
         let original = try #require(assembly.currentSession())
+        let states = Locked<[AgentState]>([])
+        let stream = await assembly.eventBus.subscribe()
+        let watch = Task { for await event in stream { if case let .stateChanged(state) = event { states.update { $0.append(state) } } } }
+        defer { watch.cancel() }
 
         var call = WakeActivation(source: .followUp, phrase: nil, request: "e quem ganhou?")
         call.goesOn = .perhaps
         let taken = await assembly.openWakeCall(call)
         #expect(taken)
-        #expect(assembly.currentSession() !== original)
+        let accepted = try #require(assembly.currentSession())
+        #expect(accepted !== original)
         #expect(!assembly.wakeOnMainForTest.inDoubt.areJudged)
+        await waitWhile { states.value.count < 2 }
+        #expect(states.value == [.thinking, .idle])
+
+        await assembly.submitText("segunda pergunta")
+        #expect(assembly.currentSession() === accepted)
+        await waitWhile { states.value.count < 4 }
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(states.value == [.thinking, .idle, .thinking, .idle])
         await waitWhile { assembly.wakeStateForTest().busy }
         #expect(!assembly.wakeStateForTest().busy)
+        await assembly.stop()
+    }
+
+    @Test @MainActor func judgedSessionReturnsItsOwnFastPathWithoutReplacingTheCurrentOne() async throws {
+        let assembly = makeAssembly(AgentTestAudioInput(recording: AgentTestWAV(samples: [Int16](repeating: 0, count: 1_600))))
+        defer { assembly.stopWake() }
+        #expect(assembly.stateLock.withLock { assembly.fastPath } == nil)
+        let built = await assembly.makeJudgedSession(events: EventBus()) { false }
+        #expect(built.fastPath != nil)
+        #expect(assembly.stateLock.withLock { assembly.fastPath } == nil)
+        _ = assembly.installJudgedSession(built.coordinator, called: built.called, fastPath: built.fastPath)
+        #expect(assembly.stateLock.withLock { assembly.fastPath } != nil)
         await assembly.stop()
     }
 

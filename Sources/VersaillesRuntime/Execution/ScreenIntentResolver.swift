@@ -67,7 +67,7 @@ extension MenuCommandPressing {
 /// A seek clicks the progress slider at the asked fraction of its width: the only slider named like a progress
 /// bar, or else the clearly widest horizontal one. Two that fit alike go to the decision model: never a guess.
 public struct ScreenIntentResolver: Sendable {
-    private let system: HostSystem
+    let system: HostSystem
 
     public init(on system: HostSystem = .current) {
         self.system = system

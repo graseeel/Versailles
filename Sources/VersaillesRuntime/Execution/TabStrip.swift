@@ -151,9 +151,10 @@ extension ScreenIntentResolver {
         let strips = TabStrip.read(in: snapshot)
         if case let .named(name, site) = target {
             let matches = TabStrip.tabs(named: name, in: strips)
-            // Two behind with the same name: the first of them in screen order comes to the front. Any of them
-            // is the tab that was asked for, and leaving it to the planner here said "done" over a tab still behind.
-            if let chosen = Self.onlyOne(matches) ?? matches.first(where: { !TabStrip.isSelected($0) }) {
+            // On Windows, two behind with the same name take the first in screen order: leaving it to the planner
+            // there said "done" over a tab still behind. On the Mac a tie goes to the planner.
+            let fallback = system == .windows ? matches.first(where: { !TabStrip.isSelected($0) }) : nil
+            if let chosen = Self.onlyOne(matches) ?? fallback {
                 return .actions([Self.pressTab(chosen)])
             }
             // Tabs that were not read do not prove there is no such tab: nothing is opened.

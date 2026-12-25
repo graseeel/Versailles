@@ -4,7 +4,8 @@ import Testing
 import WinSDK
 @testable import VersaillesWindows
 
-@Suite(.serialized) struct WindowsActivationTests {
+/// With the others that use the windows of the app, one at a time: there is only one of each.
+extension WindowsPillTests {
     @Test func reopeningBringsSettingsInFrontOfAnotherApp() async throws {
         let host = WindowsUIHost()
         defer { host.stop() }
@@ -21,8 +22,8 @@ import WinSDK
         }
         host.openSettings(page, section: .general)
         host.showInvocation(focusVoice: false)
-        let settings = try #require(await appears("VersaillesSettingsWindow"))
-        let bar = try #require(await appears("VersaillesInvocationBar"))
+        let settings = try #require(await opens("VersaillesSettingsWindow"))
+        let bar = try #require(await opens("VersaillesInvocationBar"))
         defer {
             host.closeSettings()
             host.hideInvocation()
@@ -49,7 +50,7 @@ import WinSDK
         #expect(!IsWindowVisible(bar) || GetForegroundWindow() != bar)
     }
 
-    private func appears(_ className: String) async -> HWND? {
+    private func opens(_ className: String) async -> HWND? {
         for _ in 0..<100 {
             if let window = ownWindow(className) { return window }
             try? await Task.sleep(for: .milliseconds(20))

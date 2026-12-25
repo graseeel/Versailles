@@ -15,28 +15,40 @@ final class JumpingClock: AgentTestAudioClock, @unchecked Sendable {
     private var time = Duration.zero
     private var waiting: [(until: Duration, wake: CheckedContinuation<Void, Never>)] = []
     private var over = false
+    private let leftOpen: @Sendable () -> Void
+    /// Let go, it goes on for so much of the recording: a microphone takes a moment to close. One that nobody closes hears as fast as the
+    /// computer can, its sound fills the memory, and the suite dies far from the test that left it open.
+    static let afterTheEnd = Duration.seconds(3_600)
 
-    init(until end: Duration) { self.end = end }
+    /// `leftOpen`: something still listens long after it was let go.
+    init(until end: Duration, leftOpen: (@Sendable () -> Void)? = nil) {
+        self.end = end
+        let test = Test.current?.name ?? "?"
+        self.leftOpen = leftOpen ?? { Issue.record("a microphone of the recording was left open by \(test)") }
+    }
 
     var now: Duration { lock.withLock { time } }
 
     func sleep(until deadline: Duration) async throws {
         await withCheckedContinuation { wake in
-            let goesOn = lock.withLock {
-                guard over || deadline <= end else {
+            let (goesOn, isLeftOpen) = lock.withLock {
+                guard deadline <= end else {
                     waiting.append((deadline, wake))
-                    return false
+                    return (false, over)
                 }
                 time = max(time, deadline)
-                return true
+                return (true, false)
             }
             if goesOn { wake.resume() }
+            if isLeftOpen { leftOpen() }
         }
     }
 
     /// What comes next in the recording may be heard now, up to `end`.
     func goOn(until end: Duration) {
         let ready = lock.withLock {
+            // Whoever plays the recording may say it once more as the test ends.
+            guard !over else { return [(until: Duration, wake: CheckedContinuation<Void, Never>)]() }
             self.end = end
             let ready = waiting.filter { $0.until <= end }
             waiting.removeAll { $0.until <= end }
@@ -49,7 +61,7 @@ final class JumpingClock: AgentTestAudioClock, @unchecked Sendable {
     func letGo() {
         let left = lock.withLock {
             defer { waiting = [] }
-            over = true
+            (over, end) = (true, time + Self.afterTheEnd)
             return waiting
         }
         for sleeper in left { sleeper.wake.resume() }
@@ -207,6 +219,19 @@ struct WindowsAgentTestTests {
         #expect(recording.hasStarted)
         await assembly.listening.requests.stop()
         await recording.stop()
+    }
+
+    /// It stands still again, and says so once: the sound of a microphone nobody closed has an end.
+    @Test(.timeLimit(.minutes(1))) func aMicrophoneLeftOpenIsToldAndDoesNotFillTheMemory() async {
+        let (told, tell) = AsyncStream<Void>.makeStream()
+        let clock = JumpingClock(until: .zero, leftOpen: { tell.yield() })
+        let room = AgentTestRoom(recording: Bench.voice, clock: clock)
+        let leave = room.listen { _ in true }
+        clock.letGo()
+        for await _ in told { break }
+        #expect(room.position <= JumpingClock.afterTheEnd)
+        leave()
+        clock.letGo()
     }
 
     @Test @MainActor func theRunGoesOnWhileThereIsSomethingToWaitFor() async throws {

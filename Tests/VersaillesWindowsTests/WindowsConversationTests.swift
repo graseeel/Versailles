@@ -61,10 +61,10 @@ private struct HearsWhatIsSaid: ParakeetTranscribing {
 
     func over() async {
         leave()
-        clock.letGo()
         assembly.stopWake()
         await assembly.stop()
         await recording.stop()
+        clock.letGo()
         host.stop()
         UserDefaults.standard.removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: folder)

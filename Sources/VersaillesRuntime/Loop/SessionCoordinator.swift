@@ -433,6 +433,8 @@ public actor SessionCoordinator {
     private var turnUntoldFailure: String?
     /// The request is about the player's bar or button: what is read after a refusal is decided there, not by the step.
     private var turnIsAboutPlayer = false
+    /// The request is for a place of the media: a model that took it over does not click on the picture for it.
+    private var turnSeeksAPlace = false
     /// A time forward or back that a model took over: the request ends when the bar has gone that far.
     private var turnSkip: MediaSkip?
     /// The page in front found carrying instructions aimed at the agent (`SuspiciousPagePolicy`): read from
@@ -2652,6 +2654,7 @@ public actor SessionCoordinator {
         turnNavigation = nil
         turnUntoldFailure = nil
         turnIsAboutPlayer = false
+        turnSeeksAPlace = false
         turnSkip = nil
         noteWhatIsAsked(continuedQuestion == nil && !pausesPlayer ? transcript : nil)
         turnEarlier = whatCameBefore(transcript)
@@ -2982,19 +2985,24 @@ public actor SessionCoordinator {
             if playsOn { playsOn = ScreenIntentResolver.isStopped(on: initialObservation.snapshot, audioPlaying: await dependencies.mediaPlayback?.isAudioPlaying()) }
             let need = isUnaddressed || inAPost.isMeant || playsOn ? nil : PlayerControls.need(of: transcript)
             turnIsAboutPlayer = need != nil
+            turnSeeksAPlace = need?.isPosition == true
             if let need, PlayerControls.isMissing(need, in: initialObservation.snapshot),
                need != .relativePosition || PlayerControls.player(in: initialObservation.snapshot) != nil {
                 var revealed = false
-                if let player = PlayerControls.player(in: initialObservation.snapshot) {
+                // Words that name the media say that one is there, whatever its shape.
+                let player = need == .position && !isAGuess ? PlayerControls.likelyPlayer(in: initialObservation.snapshot)
+                    : PlayerControls.player(in: initialObservation.snapshot)
+                if let player {
                     for action in PlayerControls.reveal(over: player, in: initialObservation.snapshot) {
                         let step = ActionStep(
                             id: UUID(), action: action, origin: .fastPath,
                             provenance: TurnRouterEngine.provenance(
                                 for: action, snapshot: initialObservation.snapshot,
                                 snapshotGeneration: initialObservation.generation))
+                        // Nothing is read between one move and the next: only what is there at the end counts.
                         let result = await runSingleStep(
                             step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
-                            picture: false)
+                            reobserveAfter: false, picture: false)
                         switch result {
                         case .continueTurn:
                             revealed = true
@@ -3019,8 +3027,12 @@ public actor SessionCoordinator {
                 }
                 try Task.checkCancellation()
                 if revealed {
-                    // A fresh reading, never one prefetched before the pointer moved.
-                    routingObservation = try await reobserveForLoop(after: .wait(milliseconds: 0), picture: false)
+                    // A fresh reading, never one prefetched before the pointer moved. The wait for the controls is over: only a
+                    // player slow to draw them is waited for as after any step.
+                    routingObservation = try await dependencies.observer.readNow()
+                    if PlayerControls.isMissing(need, in: routingObservation.snapshot) {
+                        routingObservation = try await reobserveForLoop(after: .wait(milliseconds: 0), picture: false)
+                    }
                     currentObservation = routingObservation
                     observationLacksPicture = true
                     diagnose("player controls revealed found=\(!PlayerControls.isMissing(need, in: routingObservation.snapshot))")
@@ -3038,14 +3050,17 @@ public actor SessionCoordinator {
                 }
                 if isAGuess, need.isPosition, PlayerControls.isMissing(need, in: routingObservation.snapshot) {
                     // A picture after all: the words are what they were.
+                    diagnose("no player controls came; words as said")
                     transcript = asSaid
                     readRequest(as: transcript, generation: generation)
                     turnIsAboutPlayer = false
+                    turnSeeksAPlace = false
                 } else if need.isPosition, PlayerControls.isMissing(need, in: routingObservation.snapshot) {
                     // No bar to click on: the planner looks and acts; a decision among what is there is a guess.
+                    diagnose("player bar missing; player=\(player == nil ? "none" : "found") revealed=\(revealed); asking the text model")
                     await dependencies.router.cancelSpeculation()
                     await handOffToPlanner(transcript: transcript, turnDeadline: turnDeadline,
-                                           executedSteps: &executedSteps, generation: generation)
+                                           executedSteps: &executedSteps, generation: generation, note: PlayerControls.missingBarNote)
                     return
                 }
             }
@@ -4617,6 +4632,7 @@ public actor SessionCoordinator {
         var worked: [RepeatedStepGuard.Worked] = []
         var screenBeforeLastActed: AccessibilitySnapshot?
         var repeatRefused = false
+        var pictureRefused = false
         // The screen before the last page was opened, and whether its results were already waited for.
         var screenBeforeOpening: AccessibilitySnapshot?
         var resultsAwaited = false
@@ -4944,6 +4960,24 @@ public actor SessionCoordinator {
                             pendingPlannerNote = PlannerRoundPolicy.joinedNotes(
                                 pendingPlannerNote, RepeatedStepGuard.note(for: step.action, request: transcript.text)
                             )
+                            shouldReplan = true
+                            break
+                        }
+                        if step.origin == .planner, turnSeeksAPlace,
+                           PlayerControls.isOnThePicture(step.action, in: currentObservation?.snapshot) {
+                            // "The middle of the video" is a time: a click on the picture only plays or pauses it. Never run.
+                            guard !pictureRefused else {
+                                diagnose("step refused action=click reason=onThePicture again; turn stopped")
+                                launchDetachedTeardownIfActive(generation: generation)
+                                await presentFailure(turnUntoldFailure ?? SpokenMessages.plannerGaveNoAction(), generation: generation)
+                                guard canContinueGeneration(generation) else { return }
+                                await emitTiming(stage: .turnFinished, detail: "failed")
+                                await transition(to: .idle, detail: nil, expectedGeneration: generation)
+                                return
+                            }
+                            pictureRefused = true
+                            diagnose("step refused action=click reason=onThePicture; one new round")
+                            pendingPlannerNote = PlannerRoundPolicy.joinedNotes(pendingPlannerNote, PlayerControls.pictureNote)
                             shouldReplan = true
                             break
                         }

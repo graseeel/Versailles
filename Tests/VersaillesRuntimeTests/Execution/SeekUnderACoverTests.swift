@@ -205,6 +205,31 @@ struct SeekUnderACoverTests {
         return (action, ScreenIntentResolver.seekRationale(for: intent, on: screen))
     }
 
+    /// The browser's own player writes nothing on its bar while it plays: the bar still says where the last jump was.
+    @Test(arguments: [("avança 10 segundos", 210, true), ("volta 30 segundos", 170, true), ("mais 10 segundos", 210, true),
+                      ("skip ahead 30 seconds", 230, true), ("pula pro meio do vídeo", 600, false), ("vai para 2 minutos", 120, false)])
+    func aTimeFromHereIsCountedFromWhereTheMediaIs(text: String, second: Int, isFromHere: Bool) async throws {
+        for (says, media) in [(20, 200), (200, 200)] {
+            let page = CoveredBar(second: says, actions: ["AXIncrement", "AXDecrement"], name: "barra de progressão de vídeo") {
+                $0.valueDescription = "tempo decorrido: \(says / 60):\(says % 60)"
+            }
+            let (action, rationale) = try #require(Self.action(for: text, on: page), "\(text)")
+            (page.second, page.says, page.stepSize) = (media, says, 1)
+            let run = await run(action, rationale: rationale, on: page)
+            #expect(run.failure == nil && page.clicks.count == 1 && abs(page.second - second) <= 3, "\(says): \(page.second)")
+            #expect(page.steps == (isFromHere ? ["AXIncrement", "AXDecrement"] : []))
+        }
+    }
+
+    /// One that says its time in words is written to by its page, and is taken at its word.
+    @Test func aBarThatSaysItsTimeIsTakenAtItsWord() throws {
+        let told = CoveredBar { $0.valueDescription = "5 minutos e 0 segundos de 20 minutos e 0 segundos" }
+        #expect(try ScreenIntentResolver.secondsFromHere(#require(Self.action(for: "avança 10 segundos", on: told)).1) == nil)
+        let own = CoveredBar { $0.valueDescription = "tempo decorrido: 5:00" }
+        #expect(try ScreenIntentResolver.secondsFromHere(#require(Self.action(for: "volta 10 segundos", on: own)).1) == -10)
+        #expect(try ScreenIntentResolver.secondsFromHere(#require(Self.action(for: "vai para 2 minutos", on: own)).1) == nil)
+    }
+
     /// The whole bar is under it: only the bar's value, its steps or the keys are left.
     @Test(arguments: said.map(\.text), [true, false])
     func everyPlaceArrives(text: String, takesValue: Bool) async throws {

@@ -652,6 +652,7 @@ public struct ActionExecutor: Sendable {
         let pointer = StepPointer()
         let executionTask = Task<Void, Error> {
             do {
+                let step = try await self.fromWhereItIs(step, on: approvedTarget, tracker: tracker)
                 do {
                     try await self.performAction(
                         step.action,
@@ -899,6 +900,29 @@ public struct ActionExecutor: Sendable {
     }
 
     private enum BarAnswer { case there, elsewhere, still }
+
+    /// A time forward or back on a bar that may hold the place of the last jump: the one of a browser's own player is not written
+    /// while it plays. One step of it and the same one back bring it up to date, and the click goes as far as asked from there.
+    private func fromWhereItIs(_ step: ActionStep, on bar: ScreenElement?, tracker: StepMetadataTracker) async throws -> ActionStep {
+        guard let bar, let seconds = ScreenIntentResolver.secondsFromHere(step.rationale),
+              case let .click(.point(point), button, count) = step.action, let frame = bar.frame,
+              let (before, total) = ScreenIntentResolver.timeShown(by: bar, in: [bar]), total > 0,
+              let live = try? await accessibility.pin(bar), let old = ScreenIntentResolver.position(of: live),
+              live.actions.contains("AXIncrement"), live.actions.contains("AXDecrement") else { return step }
+        await tracker.use(.accessibility)
+        try? await accessibility.perform("AXIncrement", on: live.id)
+        let there = try await position(of: bar, reads: Self.valueReads) { $0 != old }
+        try? await accessibility.perform("AXDecrement", on: live.id)
+        guard let there, let now = try await position(of: bar, reads: Self.valueReads, when: { $0 != there }),
+              abs(now - before) > Self.seekTolerance else { return step }
+        let second = min(max(now + seconds, 0), total)
+        var upToDate = step
+        upToDate.action = .click(
+            target: .point(Point(x: frame.minX + frame.size.width * Double(second) / Double(total), y: point.y)), button: button, count: count)
+        upToDate.rationale = ScreenIntentResolver.seekRationale(to: second)
+        logBar("was old; the time is counted from where the media is")
+        return upToDate
+    }
 
     /// After a click that moves the media, the bar is read back, and for an exact time clicked once more when it did not
     /// move. A bar that cannot be read is taken at its word: there is nothing to check against.

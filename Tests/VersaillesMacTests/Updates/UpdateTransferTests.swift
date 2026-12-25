@@ -209,10 +209,18 @@ struct UpdateTransferTests {
         {"tag_name": "v0.2.2", "assets": [{"name": "Versailles-0.2.2.dmg", "size": \(content.count),
          "digest": "sha256:\(sha256(content))", "browser_download_url": "\(file.absoluteString)"}]}
         """.utf8).write(to: feed)
+        #if !os(Windows)
+        let source = try #require(UpdateSource(localFeed: feed.path))
+        #else
         let source = try #require(UpdateSource(localFeed: feed.absoluteString))
+        #endif
         let transfer = UpdateTransfer(source: source)
+        #if !os(Windows)
+        let offer = try #require(try await transfer.offer())
+        #else
         // This test is about local files, not about which installer each host selects.
         let offer = try #require(try UpdateFeed.offer(from: Data(contentsOf: feed), source: source, on: .mac))
+        #endif
         #expect(try await download(try #require(offer.image), with: transfer) == content)
         await #expect(throws: UpdateTransferError.foreignAddress) { try await download(image(), with: transfer) }
     }

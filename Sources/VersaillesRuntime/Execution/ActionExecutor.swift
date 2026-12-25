@@ -2166,6 +2166,7 @@ public struct ActionExecutor: Sendable {
 
     /// A page end goes to the page: with the focus on a browser button, the key presses nothing there.
     private func focusPageBeforePageEnd(_ combo: KeyCombo, in app: AppRef, focused known: ScreenElement? = nil) async {
+        guard system == .windows else { return }
         let isPageEnd = combo.key == "home" || combo.key == "end"
             || (combo.key == "up" || combo.key == "down") && combo.modifiers == [.command]
         guard isPageEnd else { return }

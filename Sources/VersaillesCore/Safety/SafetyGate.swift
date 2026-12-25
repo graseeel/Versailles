@@ -31,6 +31,9 @@ public struct SafetyGate: Sendable {
         applicationNameFromUserRequest: Bool = false, asksBefore: Set<ConfirmationCategory>? = nil, requestText: String? = nil,
         speaker: RequestSpeaker = .person, asksWithoutShortcut: Bool = true
     ) -> SafetyEvaluation {
+        // The rules know a key by what it does on the Mac, and here is where it gets that name.
+        var context = context
+        let step = context.target.naming(step)
         func judge(_ step: ActionStep, on target: TargetContext, asAQuestion: Bool = false) -> SafetyEvaluation {
             var context = context
             context.target = target
@@ -133,7 +136,7 @@ public struct SafetyGate: Sendable {
         var step = step
         var isDictated = false
         if step.origin == .fastPath, case let .press(combo) = step.action,
-           !combo.modifiers.isEmpty || combo.key.hasSuffix("delete"), RequestIntent(requestText).dictates(combo) {
+           !combo.modifiers.isEmpty || combo.key.hasSuffix("delete"), context.target.isDictated(combo, by: RequestIntent(requestText)) {
             step.origin = .planner
             isDictated = true
         }

@@ -52,8 +52,8 @@ struct SuspiciousPagePolicyTests {
             .press(try KeyCombo(key: "media-next")),
         ]
         for action in notActing {
-            #expect(!SuspiciousPagePolicy.actsOnPage(action), "\(action)")
-            #expect(!SuspiciousPagePolicy.blocks(action, page: Self.page, targetApplication: nil), "\(action)")
+            #expect(!SuspiciousPagePolicy.actsOnPage(action, on: .mac), "\(action)")
+            #expect(!SuspiciousPagePolicy.blocks(action, page: Self.page, targetApplication: nil, on: .mac), "\(action)")
         }
     }
 

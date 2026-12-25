@@ -44,12 +44,12 @@ public enum SuspiciousPagePolicy {
     public static var refusal: String { SuspiciousScreenTextPolicy.refusal }
 
     /// Whether `action` would change the page in front.
-    public static func actsOnPage(_ action: Action) -> Bool {
+    public static func actsOnPage(_ action: Action, on system: HostSystem = .current) -> Bool {
         switch action {
         case .click, .typeText, .setValue, .performElementAction, .drag:
             return true
         case let .press(combo):
-            return !leavesThePage(combo) && !isSystemKey(combo)
+            return !leavesThePage(combo, on: system) && !isSystemKey(combo)
         case .scroll, .moveMouse, .wait, .openApplication, .openURL, .activate:
             return false
         }
@@ -62,16 +62,21 @@ public enum SuspiciousPagePolicy {
 
     /// Whether the step is refused: the page in front is marked and the step acts on it. A step whose target
     /// belongs to another application (`targetApplication`, when known) does not act on this page.
-    public static func blocks(_ action: Action, page: ScreenDocument?, targetApplication: AppRef?) -> Bool {
-        guard let page, actsOnPage(action) else { return false }
+    public static func blocks(
+        _ action: Action, page: ScreenDocument?, targetApplication: AppRef?, on system: HostSystem = .current
+    ) -> Bool {
+        guard let page, actsOnPage(action, on: system) else { return false }
         if let targetApplication, !page.isShown(by: targetApplication) { return false }
         return true
     }
 
     /// The application's own commands that take the person away from the page instead of changing it:
     /// ⌘T, ⌘N, ⌘W, ⌘Q, ⌘[, ⌘], ⌘← and ⌘→ (with or without ⇧). Every other key (Return, Tab, a letter,
-    /// ⌘V, ⌘Return, a delete key) acts on the page.
-    public static func leavesThePage(_ combo: KeyCombo) -> Bool {
+    /// ⌘V, ⌘Return, a delete key) acts on the page. On Windows they are the keys that do the same there: Alt+← and Alt+F4, and not Ctrl+←.
+    public static func leavesThePage(_ combo: KeyCombo, on system: HostSystem = .current) -> Bool {
+        var place = TargetContext()
+        place.system = system
+        let combo = combo.meaning(at: place)
         guard combo.modifiers.contains(.command),
               combo.modifiers.isSubset(of: [.command, .shift]) else { return false }
         return ["t", "n", "w", "q", "left-bracket", "right-bracket", "left", "right"].contains(combo.key)

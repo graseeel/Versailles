@@ -27,6 +27,8 @@ struct ShownByName {
     let items: [Item]
     /// Whether they are what the page lists: "o de baixo", with nothing named, is of something else where they are not.
     private(set) var isTheList = true
+    /// Whether something bigger over them, or the first of them, may be a video or not.
+    private(set) var isTopInDoubt = false
 
     init(_ items: [Item]) { self.items = items }
 
@@ -41,12 +43,17 @@ struct ShownByName {
             }
         }
         isTheList = items.isEmpty || OrdinalTargeting.videosAreTheList(in: snapshot)
+        isTopInDoubt = OrdinalTargeting.isInDoubt(1, on: snapshot)
     }
 
     /// The one `play` names. A name heard wrong is found by its sound ("Came Kit" for "KamiKit"), never a short word, which a sound
     /// apart is another one ("gato", "rato").
     func find(_ play: PlayByName) -> Finding {
-        if let place = play.place { return play.namesTheKind || isTheList ? Offer.found(at: place, among: items.filter(\.isSure)) : .none }
+        if let place = play.place {
+            // The highest may be something that is not among them.
+            guard play.namesTheKind || isTheList, place == .bottom || !isTopInDoubt else { return .none }
+            return Offer.found(at: place, among: items.filter(\.isSure))
+        }
         let name = PlayByName.terms(play.query)
         guard !name.isEmpty else { return .none }
         // A karaoke or a cover is not the song that was named, unless it was pointed at. No number is heard as another: "episódio 5" is not the 4.

@@ -706,7 +706,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         guard let number = OrdinalReference.number(alone: transcript.text) else { return nil }
         let shown = ShownByName(snapshot), items = shown.items
         // A card that may be no video is not pressed for one, nor is a video where the page lists something else.
-        guard items.count >= max(number, 2), shown.isTheList, items.allSatisfy(\.isSure) else { return nil }
+        guard items.count >= max(number, 2), shown.isTheList, items.allSatisfy(\.isSure), !OrdinalTargeting.isInDoubt(number, on: snapshot) else { return nil }
         if let step = ordinalStep(OrdinalReference(position: number, noun: .video), on: snapshot, generation: generation) { return step }
         let action = Action.click(target: .element(items[number - 1].element.id), button: .left, count: 1)
         return ActionStep(id: UUID(), action: action, origin: .planner,

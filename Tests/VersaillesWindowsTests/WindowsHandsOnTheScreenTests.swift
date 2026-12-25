@@ -487,8 +487,11 @@ extension WindowsPillTests {
         let first = try await seen { item($0) != nil }
         let read = try await screen(), rows = read.elements.filter { $0.role == .row }.map { $0.title ?? "-" }
         let file = try #require(first.flatMap(item), "\(read.windowTitle ?? "-"): \(rows)")
-        #expect(file.actions.contains("AXPress"))
-        try await reader.perform("AXPress", on: file.id)
+        // A list item announces AXSelect rather than AXPress so single clicks select the row like on Mac.
+        #expect(!file.actions.contains("AXPress") && file.actions.contains("AXSelect"))
+        // Put focus in the address bar first so select must return keyboard focus to the chosen file.
+        try await driver.execute(.press(try KeyCombo(key: "l", modifiers: [.command])))
+        try await reader.select(file.id)
         let chosen = try await seen { item($0)?.isSelected == true }
         #expect(chosen != nil)
         #expect(opened() != nil, "it was opened")
@@ -508,6 +511,11 @@ extension WindowsPillTests {
         #expect(await settles { !FileManager.default.fileExists(atPath: folder.path) }, "it was not deleted")
         try await driver.execute(.press(try KeyCombo(key: "z", modifiers: [.command])))
         #expect(await settles { FileManager.default.fileExists(atPath: folder.path) }, "it did not come back")
+
+        if let restored = try await seen({ item($0) != nil }).flatMap(item) {
+            try await reader.perform("AXPress", on: restored.id)
+            #expect(opened() != nil, "direct AXPress opened the folder")
+        }
     }
 
     /// And waits for it: the window that goes away late takes the front from the next test.

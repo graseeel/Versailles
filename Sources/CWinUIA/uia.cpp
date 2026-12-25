@@ -1886,9 +1886,7 @@ int versailles_uia_perform(const char* runtime_id, const char* action) {
             return 2;
         }
         if (name == "select" || name == "axselect") {
-            ComPtr<IUIAutomationSelectionItemPattern> pattern;
-            if (!(SUCCEEDED(element->GetCurrentPatternAs(UIA_SelectionItemPatternId, __uuidof(IUIAutomationSelectionItemPattern), reinterpret_cast<void**>(pattern.out()))) && pattern)) return 2;
-            return SUCCEEDED(pattern->Select()) ? 0 : 3;
+            return chooseItem(element.get());
         }
         if (name == "scrollintoview" || name == "axscrolltovisible") {
             ComPtr<IUIAutomationScrollItemPattern> pattern;

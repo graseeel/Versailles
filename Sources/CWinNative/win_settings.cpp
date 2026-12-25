@@ -279,6 +279,7 @@ bool sameControls(const std::vector<Item>& a, const std::vector<Item>& b) { retu
 struct Theme {
     bool light;
     Color window, bar, tab, tabText, panel, line, hover, field, border, text, text2, accent, onAccent, chosen, key, ok, bad, off;
+    bool highContrast = false;
 };
 
 Theme themeNow(bool light) {
@@ -288,8 +289,10 @@ Theme themeNow(bool light) {
         const auto system = [](int index) { Color c; c.SetFromCOLORREF(GetSysColor(index)); return c; };
         const Color window = system(COLOR_WINDOW), text = system(COLOR_WINDOWTEXT);
         const Color mark = system(COLOR_HIGHLIGHT), onMark = system(COLOR_HIGHLIGHTTEXT);
-        return {window.GetR() + window.GetG() + window.GetB() > 382, window, window, mark, onMark, window, text, window, window, text,
+        Theme t{window.GetR() + window.GetG() + window.GetB() > 382, window, window, mark, onMark, window, text, window, window, text,
                 text, text, mark, onMark, window, window, text, text, system(COLOR_GRAYTEXT)};
+        t.highContrast = true;
+        return t;
     }
     const auto c = [](int rgb, double alpha = 1) { return dobra::rgb(rgb, alpha); };
     if (light) {
@@ -454,7 +457,8 @@ void drawPage(HDC dc, int left, int top) {
     for (const Item& item : g->items()) {
         if (isField(item) || item.kind == Kind::Found) {
             const bool typing = focus && item.window == focus;
-            box(canvas, item.at, 6, item.kind == Kind::Preview ? t.key : t.field, typing ? t.accent : t.border, typing ? 2 : 1);
+            box(canvas, item.at, 12, item.kind == Kind::Preview ? t.key : t.field,
+                typing ? t.accent : t.highContrast ? t.border : dobra::rgb(t.light ? 0x000000 : 0xffffff, 0.14), typing ? 2 : 1);
         } else if (item.kind == Kind::Progress || item.kind == Kind::Level) {
             box(canvas, item.at, 2, t.line);
             RECT done = item.at;
@@ -610,7 +614,10 @@ void drawItem(const Item& item, HDC dc, const RECT& r) {
         const REAL middle = (track.top + track.bottom) / 2.0f, thumb = f(item.on ? 6 : 5);
         const REAL x = item.on ? track.right - f(12) : track.left + f(10);
         const Color& full = item.enabled ? t.accent : t.off;
-        box(canvas, track, 10, item.on ? full : hover ? t.hover : Color(0, 0, 0, 0), item.on ? full : item.enabled ? t.border : t.off);
+        const bool trackOff = !item.on && item.enabled && !t.highContrast;
+        box(canvas, track, 10,
+            item.on ? full : trackOff && !hover ? dobra::rgb(t.light ? 0x000000 : 0xffffff, 0.055) : hover ? t.hover : Color(0, 0, 0, 0),
+            item.on ? full : !item.enabled ? t.off : trackOff ? dobra::rgb(t.light ? 0x000000 : 0xffffff, 0.09) : t.border);
         Gdiplus::SolidBrush knob(item.on ? t.onAccent : item.enabled ? t.text2 : t.off);
         canvas.FillEllipse(&knob, x - thumb, middle - thumb, thumb * 2, thumb * 2);
         drawFocus(item.window, canvas, r, 14);
@@ -669,9 +676,10 @@ void drawItem(const Item& item, HDC dc, const RECT& r) {
         {
             Graphics canvas(dc);
             smooth(canvas);
-            if (main) box(canvas, face, 6, t.accent);
-            if (!main && !link) box(canvas, face, 6, hover || down ? t.hover : Color(0, 0, 0, 0), item.enabled ? t.border : t.line);
-            if (main && (hover || down)) box(canvas, face, 6, dobra::rgb(t.light ? 0xffffff : 0x000000, down ? 0.18 : 0.09));
+            const double capsule = (face.bottom - face.top) / 2.0 * 96 / g->dpi;
+            if (main) box(canvas, face, capsule, t.accent);
+            if (!main && !link) box(canvas, face, capsule, hover || down ? t.hover : Color(0, 0, 0, 0), item.enabled ? t.border : t.line);
+            if (main && (hover || down)) box(canvas, face, capsule, dobra::rgb(t.light ? 0xffffff : 0x000000, down ? 0.18 : 0.09));
             drawFocus(item.window, canvas, r, 9);
         }
         const Color& ink = !item.enabled ? t.off : main ? t.onAccent : link ? t.accent : t.text;
@@ -929,7 +937,7 @@ void place() {
                     item.at = {leftX, rowMid - h / 2, leftX + w, rowMid - h / 2 + h};
                     leftX += w + s(12);
                 } else {
-                    const int w = widthOf(item, footWide), h = s(36);
+                    const int w = widthOf(item, footWide), h = s(32);
                     item.at = {leftX, rowMid - h / 2, leftX + w, rowMid - h / 2 + h};
                     InflateRect(&item.at, s(kRing), s(kRing));
                     leftX = item.at.right + s(12);
@@ -949,7 +957,7 @@ void place() {
         int rx = mainRect.right - footMargin - rightTotal;
         for (size_t idx = 0; idx < rightButtons.size(); ++idx) {
             Item& btn = *rightButtons[idx];
-            const int w = rightWidths[idx], h = s(36);
+            const int w = rightWidths[idx], h = s(32);
             btn.at = {rx + s(kRing), rowMid - h / 2, rx + s(kRing) + w, rowMid - h / 2 + h};
             InflateRect(&btn.at, s(kRing), s(kRing));
             rx = btn.at.right + s(10);

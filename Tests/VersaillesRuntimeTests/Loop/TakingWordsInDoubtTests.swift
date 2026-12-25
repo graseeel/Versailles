@@ -271,13 +271,22 @@ struct TakingWordsInDoubtTests {
     @Test("past the time of a request, nobody is told of a limit")
     func pastTheTimeOfARequest() async {
         let room = Room()
+        // The loop is told of the routing just before it starts reading, and its first look at the deadline is
+        // its first step there: with the clock still short of the limit, waiting for that word puts the loop
+        // past the look however slow it was to start. Only then does time go past the limit, with the loop
+        // parked on a model that never answers, as it is in the app.
+        let stages = Box<[LoopTimingStage]>([])
+        let timing = await room.coordinator.subscribeTiming()
+        let collecting = Task { for await event in timing { stages.update { $0.append(event.stage) } } }
+        defer { collecting.cancel() }
         let turn = await room.hear()
         await room.time.waitForSleepers()
-        room.time.advance(by: SessionCoordinatorConfiguration().turnTimeLimit)
+        room.time.advance(by: SessionCoordinatorConfiguration().turnTimeLimit - .seconds(1))
+        #expect(await waitUntil { stages.value.contains(.routeDecided) }, "the loop started")
+        room.time.advance(by: .seconds(2))
         await turn.value
-        for _ in 0..<200 { await Task.yield() }
-        #expect(await room.signs() == Self.none)
         #expect(await waitUntil { await room.observer.endCount == 1 })
+        #expect(await room.signs() == Self.none)
     }
 
     // MARK: What counts as being turned down

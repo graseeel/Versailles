@@ -156,6 +156,10 @@ public actor SessionCoordinator {
         public var openApplications: (any OpenApplicationsListing)?
         /// How many times something was put in the clipboard, never what is in it. Nil: nobody can tell whether a copy worked.
         public var clipboardChanges: (@Sendable () -> Int)?
+        /// Optional platform-specific plain-language failure description for microphone/voice errors. Nil keeps the default detail.
+        public var voiceFailureMessage: (@Sendable (any Error) -> String?)?
+        /// Optional live check that the person is present at an unlocked session before listening or executing screen actions.
+        public var confirmPresent: (@Sendable () async -> Bool)?
 
         public init(
             router: any TurnRouter,
@@ -177,7 +181,9 @@ public actor SessionCoordinator {
             measureVoice: (@Sendable (_ words: String, _ times: [UInt64]) async -> MeasuredVoice?)? = nil,
             mayTakeWordsInDoubt: (@Sendable () async -> Bool)? = nil,
             openApplications: (any OpenApplicationsListing)? = nil,
-            clipboardChanges: (@Sendable () -> Int)? = nil
+            clipboardChanges: (@Sendable () -> Int)? = nil,
+            voiceFailureMessage: (@Sendable (any Error) -> String?)? = nil,
+            confirmPresent: (@Sendable () async -> Bool)? = nil
         ) {
             self.router = router
             self.openApplications = openApplications
@@ -185,6 +191,8 @@ public actor SessionCoordinator {
             self.measureVoice = measureVoice
             self.mayTakeWordsInDoubt = mayTakeWordsInDoubt
             self.clipboardChanges = clipboardChanges
+            self.voiceFailureMessage = voiceFailureMessage
+            self.confirmPresent = confirmPresent
             self.mediaPlayback = mediaPlayback
             self.gate = gate
             self.executor = executor
@@ -834,6 +842,10 @@ public actor SessionCoordinator {
 
     /// Triggers listening mode and runs parallel warm-up (observer + router) without blocking listening.
     public func beginListening(locale: String? = nil) async {
+        if let confirm = dependencies.confirmPresent, !(await confirm()) {
+            diagnose("listening skipped: session is not present")
+            return
+        }
         // New turn opens: fence off any detached terminal cleanup still in flight from a
         // previous turn so its late steps never reach the shared ports (L-R5-3).
         invalidateTerminalCleanups()
@@ -896,7 +908,13 @@ public actor SessionCoordinator {
             await transition(to: .idle, detail: nil, expectedGeneration: generation)
         } catch {
             guard canContinueGeneration(generation) else { return }
-            await publishFailure(error, detail: appText("Não consegui iniciar a escuta.", "I couldn't start listening."), expectedGeneration: generation)
+            let specific = dependencies.voiceFailureMessage?(error)
+            await publishFailure(
+                error,
+                detail: appText("Não consegui iniciar a escuta.", "I couldn't start listening."),
+                message: specific,
+                expectedGeneration: generation
+            )
         }
     }
 
@@ -1175,7 +1193,13 @@ public actor SessionCoordinator {
     public func handleVoiceFailure(_ error: VersaillesError) async {
         let generation = activeTurnGeneration
         guard !expiredTurnGenerations.contains(generation) else { return }
-        await publishFailure(error, detail: appText("A escuta foi interrompida.", "Listening was interrupted."), expectedGeneration: generation)
+        let specific = dependencies.voiceFailureMessage?(error)
+        await publishFailure(
+            error,
+            detail: appText("A escuta foi interrompida.", "Listening was interrupted."),
+            message: specific,
+            expectedGeneration: generation
+        )
     }
 
     /// Handles a `VoiceEvent` produced by `VoiceIO`.
@@ -1450,6 +1474,10 @@ public actor SessionCoordinator {
         _ transcript: Transcript, awaitCompletion: Bool, createdItemApplication: AppRef? = nil,
         saidSince: ContinuousClock.Instant? = nil
     ) async {
+        if let confirm = dependencies.confirmPresent, !(await confirm()) {
+            diagnose("turn dropped: session is not present")
+            return
+        }
         if !transcript.isFinal {
             // The draft starts from the words the final will be read as.
             let isAnswer = pendingConfirmation != nil || openQuestion != nil
@@ -6907,6 +6935,11 @@ public actor SessionCoordinator {
             isExecutingStep = false
             return .stopTurnInterrupted
         }
+        if let confirm = dependencies.confirmPresent, !(await confirm()) {
+            isExecutingStep = false
+            diagnose("step stopped: session is not present")
+            return .stopTurnInterrupted
+        }
         if reobserveAfter, !SettleListening.mayOpenSomething(step.action, target: resolvedElement) {
             await dependencies.observer.listenBeforeAction()
         }
@@ -7173,6 +7206,10 @@ public actor SessionCoordinator {
         diagnose("target under another window; page scrolled")
         guard (try? await timeSource.sleep(timeSource.now().advanced(by: Self.pageScrollPause))) != nil,
               activeTurnGeneration == generation else { return nil }
+        if let confirm = dependencies.confirmPresent, !(await confirm()) {
+            diagnose("re-click stopped: session is not present")
+            return nil
+        }
         // Where it has to be now: the executor reads the element again and refuses it anywhere else.
         var moved = target
         moved.frame = Rect(x: frame.minX, y: frame.minY + way.rounded(), width: frame.size.width, height: frame.size.height)
@@ -7628,6 +7665,10 @@ public actor SessionCoordinator {
             in: observation.snapshot, surroundings: surroundings, lastClick: lastClickPoint, keeping: nil) else { return }
         let context = await makeGateContext(for: step, resolvedElement: scroll.area, screenTextInPrompt: false)
         guard Self.isAllow(await dependencies.gate.evaluate(step: step, context: context)), activeTurnID == turnID, pendingConfirmation != nil else { return }
+        if let confirm = dependencies.confirmPresent, !(await confirm()) {
+            diagnose("question scroll stopped: session is not present")
+            return
+        }
         let result = await dependencies.executor.executeStep(
             step, approvedTarget: scroll.area, approvedDropTarget: nil, approvedApplication: context.focusedApp, openURLWith: nil, scrollPoint: scroll.point)
         diagnose("scrolled under the question")

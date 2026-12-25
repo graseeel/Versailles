@@ -53,6 +53,8 @@ let sharedVoice: [String] = [
     "VersaillesMac/Audio/CleanSpeech.swift",
     "VersaillesMac/Audio/EchoCanceller.swift",
     "VersaillesMac/Audio/ListeningVolume.swift",
+    "VersaillesMac/Audio/MicrophoneCircumstances.swift",
+    "VersaillesMac/Audio/MicrophoneInUse.swift",
     "VersaillesMac/Audio/MicrophoneLane.swift",
     "VersaillesMac/Audio/MusicFilter.swift",
     "VersaillesMac/Audio/NearbyVoice.swift",
@@ -89,6 +91,7 @@ let sharedShell: [String] = [
     "VersaillesMac/Overlay/AnswerReadingTime.swift",
     "VersaillesMac/Overlay/PillReadingTime.swift",
     "VersaillesMac/Overlay/StateTitles.swift",
+    "VersaillesMac/System/SessionPresence.swift",
 ]
 let shared = sharedVoice + sharedScreen + sharedShell
 // The Mac's tests of those files, which run here too: one copy of each test.
@@ -98,6 +101,8 @@ let sharedTests: [String] = [
     "VersaillesMacTests/Audio/CleanSpeechTests.swift",
     "VersaillesMacTests/Audio/EchoCancellerTests.swift",
     "VersaillesMacTests/Audio/MeasuredSilenceTests.swift",
+    "VersaillesMacTests/Audio/MicrophoneCircumstancesTests.swift",
+    "VersaillesMacTests/Audio/MicrophoneVoiceMemoryTests.swift",
     "VersaillesMacTests/Audio/MusicFilterFakes.swift",
     "VersaillesMacTests/Audio/MusicFilterTests.swift",
     "VersaillesMacTests/Audio/NearbyVoiceTests.swift",
@@ -113,6 +118,7 @@ let sharedTests: [String] = [
     "VersaillesMacTests/Support/Locked.swift",
     "VersaillesMacTests/Support/SignalPolling.swift",
     "VersaillesMacTests/Support/TestEnvironment.swift",
+    "VersaillesMacTests/System/SessionPresenceTests.swift",
 ]
 // Everything else under Sources or Tests, folder by folder, so that SwiftPM does not warn about each file.
 func allBut(_ own: String, _ files: [String], in root: String) -> [String] {

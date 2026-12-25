@@ -27,17 +27,17 @@ struct UpdateFeedTests {
     }
 
     @Test func theLatestReleaseIsOffered() throws {
-        let offer = try #require(try UpdateFeed.offer(from: feed(), source: .gitHub))
+        let offer = try #require(try UpdateFeed.offer(from: feed(), source: .gitHub, on: .mac))
         #expect(offer.version.description == "0.2.2")
         #expect(offer.image?.size == 12 && offer.image?.digest == .sha256(Self.digest))
         #expect(UpdateSource.page(of: offer.version).absoluteString.hasSuffix("/Versailles/releases/tag/v0.2.2"))
     }
 
     @Test func previewsAndDraftsAreIgnored() throws {
-        #expect(try UpdateFeed.offer(from: feed(tag: "v0.3.0-beta"), source: .gitHub) == nil)
-        #expect(try UpdateFeed.offer(from: feed(extra: "\"prerelease\": true,"), source: .gitHub) == nil)
-        #expect(try UpdateFeed.offer(from: feed(extra: "\"draft\": true,"), source: .gitHub) == nil)
-        #expect(throws: (any Error).self) { try UpdateFeed.offer(from: Data("<html>".utf8), source: .gitHub) }
+        #expect(try UpdateFeed.offer(from: feed(tag: "v0.3.0-beta"), source: .gitHub, on: .mac) == nil)
+        #expect(try UpdateFeed.offer(from: feed(extra: "\"prerelease\": true,"), source: .gitHub, on: .mac) == nil)
+        #expect(try UpdateFeed.offer(from: feed(extra: "\"draft\": true,"), source: .gitHub, on: .mac) == nil)
+        #expect(throws: (any Error).self) { try UpdateFeed.offer(from: Data("<html>".utf8), source: .gitHub, on: .mac) }
     }
 
     /// The version is told, and the person downloads it from the page.
@@ -52,7 +52,7 @@ struct UpdateFeedTests {
             feed(digest: "md5:abc"), feed(digest: "sha256:abc"),
         ]
         for data in strange {
-            let offer = try #require(try UpdateFeed.offer(from: data, source: .gitHub))
+            let offer = try #require(try UpdateFeed.offer(from: data, source: .gitHub, on: .mac))
             #expect(offer.version.description == "0.2.2" && offer.image == nil)
         }
     }
@@ -60,7 +60,7 @@ struct UpdateFeedTests {
     @Test func theDigestMayComeInItsOwnFile() throws {
         let list = "\(Self.files)/v0.2.2/Versailles-0.2.2.dmg.sha256"
         let asset = ", {\"name\": \"Versailles-0.2.2.dmg.sha256\", \"size\": 90, \"browser_download_url\": \"\(list)\"}"
-        let offer = try UpdateFeed.offer(from: feed(digest: nil, assets: asset), source: .gitHub)
+        let offer = try UpdateFeed.offer(from: feed(digest: nil, assets: asset), source: .gitHub, on: .mac)
         #expect(offer?.image?.digest == .listed(at: try #require(URL(string: list))))
         let written = Data("\(Self.digest)  Versailles-0.2.2.dmg\n".utf8)
         #expect(UpdateFeed.digest(of: "Versailles-0.2.2.dmg", in: written) == Self.digest)
@@ -109,9 +109,9 @@ struct UpdateFeedTests {
             #expect(UpdateSource(localFeed: bad) == nil, "\(bad)")
         }
         let source = try #require(UpdateSource(localFeed: "/tmp/feed.json"))
-        let offer = try UpdateFeed.offer(from: feed(url: "file:///tmp/Versailles-0.2.2.dmg"), source: source)
+        let offer = try UpdateFeed.offer(from: feed(url: "file:///tmp/Versailles-0.2.2.dmg"), source: source, on: .mac)
         #expect(offer?.image?.url.isFileURL == true)
-        #expect(try UpdateFeed.offer(from: feed(), source: source)?.image == nil, "a local feed brings nothing from outside")
+        #expect(try UpdateFeed.offer(from: feed(), source: source, on: .mac)?.image == nil, "a local feed brings nothing from outside")
     }
 
     @Test func looksOnceADay() throws {

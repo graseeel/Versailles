@@ -61,26 +61,79 @@ public enum StopPhrases: Sendable {
 
     /// Whether the utterance is a bare pause (`isBarePause`) made with one of the words that also stop the assistant.
     public static func isBareAssistantStop(normalized: String, config: FastPathConfig) -> Bool {
-        isBarePause(normalized: normalized, config: config)
-            && TextNormalizer.words(normalized).contains { assistantStopWords.contains(recognizerSpellings[$0] ?? $0) }
+        bareStop(politely(normalized, config: config), config: config).map(assistantStopWords.contains) == true
     }
 
-    /// Whether the normalized utterance is nothing but "pausa", "para" or "pare" (a wake word, "por favor" or
+    /// Whether the normalized utterance is nothing but "pausa", "para" or "pare" (a wake word, "por favor", "se puder" or
     /// "agora" aside). It stays a stop: what it stops is the caller's to decide, and the assistant comes first.
     public static func isBarePause(normalized: String, config: FastPathConfig) -> Bool {
+        bareStop(politely(normalized, config: config), config: config) != nil
+    }
+
+    /// The same words with no courtesy around them: "pausa" for "pausa por gentileza".
+    private static func politely(_ normalized: String, config: FastPathConfig) -> String {
+        TextNormalizer.normalize(Courtesy.without(normalized, name: Addressing.lengthOfTheName(TextNormalizer.words(normalized), config: config), isWhole: true))
+    }
+
+    /// The only word there is, when it stops or pauses.
+    private static func bareStop(_ normalized: String, config: FastPathConfig) -> String? {
         let stripped = Addressing.stripWake(normalized: normalized, original: normalized, config: config)
         let soft: Set<String> = ["por", "favor", "please", "agora", "now", "ai", "ja"]
         let words = (stripped.hasWakeWord ? stripped.words : TextNormalizer.words(normalized))
             .filter { !soft.contains($0) }
             .map { recognizerSpellings[$0] ?? $0 }
-        return words.count == 1 && playerPauseWords.contains(words[0])
+        return words.count == 1 && playerPauseWords.contains(words[0]) ? words[0] : nil
     }
 
     /// Whether `text` stops the assistant, whoever says it: no proof is waited for. Only "pare", "para" or "stop" and nothing
     /// else: many sentences of a video start as a stop does ("para quem não me conhece", "espera que eu vou te mostrar").
     public static func stopsTheAssistant(_ text: String) -> Bool {
-        isBareAssistantStop(normalized: TextNormalizer.normalize(text), config: .default)
+        bareStop(TextNormalizer.normalize(text), config: .default).map(assistantStopWords.contains) == true
     }
+
+    /// Whether `text`, said in silence while a request runs, stops it and asks for nothing else: "cancela isso", "interrompe tudo, por favor",
+    /// "espera um pouco", "para o que você está fazendo". "Pausa" is the player's. "Cancela a reunião de amanhã" and "cancela isso e abre o
+    /// Notas" are requests.
+    public static func onlyStopsTheWork(_ text: String, config: FastPathConfig = .default) -> Bool {
+        let name = Addressing.lengthOfTheName(TextNormalizer.words(TextNormalizer.normalize(text)), config: config)
+        let asked = Courtesy.without(text, name: name, isWhole: true), said = LiveSpeechTokens(asked)
+        let words = withoutTheName(TextNormalizer.words(TextNormalizer.normalize(asked)), config: config).words.map { recognizerSpellings[$0] ?? $0 }
+        guard let first = words.first, !["pausa", "pausar", "pause"].contains(first) else { return false }
+        // "Cancela o pedido e abre o Notas": what is asked after the stop has its turn. "Cancela tudo, para" is two stops.
+        let end = LiveSpeechSegmenter.clauseEnd(in: said, from: name)
+        if let next = said.words[end...].firstIndex(where: { !LiveSpeechSegmenter.connectors.contains($0) }) {
+            return onlyStopsTheWork(said.text(of: 0..<end), config: config) && onlyStopsTheWork(said.text(from: next), config: config)
+        }
+        // "Cancela o pedido, esquece": past the pause, nothing says which one it is.
+        if let work = said.tokens.firstIndex(where: { ownWork.contains($0.word) && $0.punctuationAfter }), work + 1 < said.tokens.count,
+           !determiners.contains(said.words[work + 1]) { return onlyStopsTheWork(said.text(of: 0..<work + 1), config: config) }
+        if stopsAndNamesNothing(text, config: config) || onlyStops(words.joined(separator: " ")) { return true }
+        // "Espera um pouco", "hold on a second"; and not "espera que eu vou te mostrar".
+        if waiting.contains(first) { return words.dropFirst().allSatisfy(aWhile.contains) }
+        guard takingBack.contains(first) else { return false }
+        func goesOn(_ word: String?) -> Bool { word.map { insisting.contains($0) || LiveSpeechSegmenter.connectors.contains($0) } ?? true }
+        var named = words.dropFirst()
+        while let next = named.first {
+            let after = named.dropFirst().first
+            // "Cancel that and open Safari", "cancela o que você está fazendo".
+            guard goesOn(next) || pointing.contains(next) && goesOn(after) || next == "o" && after == "que" else { break }
+            named = named.dropFirst()
+        }
+        guard let next = named.first else { return true }
+        // "Tudo da minha agenda" and "tudo que eu tenho amanhã" are of theirs; "isso que eu pedi" is what runs.
+        if whichOne.contains(next), named.count > 1 { return false }
+        if ["eu", "i"].contains(next), let verb = named.dropFirst().first { return requesting.contains(verb) || notAThing.contains(verb) }
+        return !cancelsSomethingElse(["cancela"] + named) && !opensWithAnOrder(Array(named))
+    }
+    private static let requesting: Set<String> = ["pedi", "falei", "disse", "mandei", "mudei", "desisti", "asked", "said", "told", "changed", "made"]
+    private static let takingBack: Set<String> = [
+        "cancela", "cancele", "cancelar", "cancel", "interrompe", "interrompa", "interromper", "interrupt", "aborta", "aborte", "abortar", "abort", "halt",
+    ]
+    private static let waiting: Set<String> = ["espera", "espere", "esperar", "aguarda", "aguarde", "aguardar", "aguenta", "aguente", "segura", "segure", "wait", "hold", "hang"]
+    private static let aWhile: Set<String> = [
+        "um", "uma", "1", "pouco", "pouquinho", "minuto", "minutinho", "momento", "momentinho", "instante", "instantinho", "segundo", "segundinho", "ai", "so", "agora", "ja", "mais",
+        "on", "up", "a", "just", "sec", "second", "minute", "moment", "bit", "little", "now", "there",
+    ]
 
     /// Whether `text` only stops, however politely: "chega", "cancela isso", "can you stop, please". With nothing running there is
     /// nothing to stop, and no model is asked about it. "Pode cancelar esse" and "chega mais pra cá" say something else too.
@@ -104,14 +157,26 @@ public enum StopPhrases: Sendable {
         // "That one": the normalizer writes "one" as "1".
         if isPointedAt, let next = named.first, ["1", "one", "ones"].contains(next) { named = named.dropFirst() }
         guard let thing = named.first, !insisting.contains(thing) else { return false }
-        if ownWork.contains(thing) {
-            // "O pedido da pizza" is another one; "o pedido que eu fiz" and "o pedido agora" are not.
-            return ["do", "da", "dos", "das", "from", "for", "with"].contains(named.dropFirst().first ?? "")
-        }
+        // "Meu pedido" and "o pedido 12" are of theirs; "o pedido que eu fiz" and "o pedido agora" are what runs.
+        if ownWork.contains(thing) { return rest.prefix(upTo: named.startIndex).contains(where: theirs.contains) || tellsItApart(named.dropFirst()) }
         // "Cancel that, thanks", "cancela esse, não quero mais": nothing says which one it is. "Esse com a Dana" does.
         if isPointedAt { return !notAThing.contains(thing) || whichOne.contains(thing) && named.dropFirst().first != "me" }
         // With no article before it, a word may begin another sentence: "cancela, não quero mais", "cancel, never mind".
         return named.count < rest.count || !(notAThing.contains(thing) || CalledByName.imperatives.contains(thing) || CalledByName.isPast(thing))
+    }
+
+    /// Whether what follows "o pedido" tells it from the one running: "12", "da pizza", "na Amazon", "para amanhã". "De apagar tudo", "em
+    /// andamento" and "pra mim" do not, and neither does an order.
+    private static func tellsItApart(_ words: ArraySlice<String>) -> Bool {
+        guard let next = words.first else { return false }
+        if ["para", "pra"].contains(next) || next != "to" && whichOne.contains(next) {
+            let after = words.dropFirst().first ?? ""
+            if ["de", "para", "pra", "sem"].contains(next), SearchSites.isInfinitive(after) { return false }
+            return !["andamento", "curso", "progress", "mim", "me"].contains(after)
+        }
+        guard !insisting.contains(next), !requesting.contains(next), !notAThing.contains(next), !["that", "which", "atual"].contains(next), !CalledByName.isPast(next) else { return false }
+        // "A tarefa comprar pão", and not "o pedido abre o Notas".
+        return SearchSites.isInfinitive(next) || !opensWithAnOrder(Array(words))
     }
 
     /// Whether `text` opens with a word that stops and names nothing after it: "pare já entendi", "para tudo", "stop, that's fine". "Pare o
@@ -146,10 +211,11 @@ public enum StopPhrases: Sendable {
     ]
     /// After one of them: "esse com a Dana", "that at noon".
     private static let whichOne: Set<String> = ["sem", "com", "de", "do", "da", "no", "na", "em", "in", "on", "at", "for", "to"]
-    /// Said of what the assistant does.
+    /// Said of what the assistant does. An "order" is of a shop.
     private static let ownWork: Set<String> = [
-        "pedido", "acao", "tarefa", "operacao", "comando", "coisa", "processo", "request", "action", "task", "command", "thing", "operation", "order",
+        "pedido", "acao", "tarefa", "operacao", "comando", "coisa", "processo", "request", "action", "task", "command", "thing", "operation",
     ]
+    private static let theirs: Set<String> = ["meu", "minha", "meus", "minhas", "my", "our"]
     private static let insisting: Set<String> = [
         "isso", "isto", "tudo", "ai", "aqui", "agora", "ja", "por", "pra", "para", "logo", "entao", "que", "it", "everything", "now", "please", "what",
         "right", "already", "one", "of",
@@ -190,6 +256,14 @@ public enum StopPhrases: Sendable {
         "nas", "ao", "mais", "menos", "que", "qual", "quais", "quem", "quanto", "quantos", "the", "my", "to", "back", "forward", "up", "down", "at", "in",
         "what", "which", "who",
     ]
+    private static let ways: Set<String> = ["baixo", "cima", "tras", "frente", "dentro", "fora", "direita", "esquerda", "ca", "la"]
+    /// "Para o que você está fazendo", and not "para o que serve isso".
+    private static func isWhatIsBeingDone(_ words: [String]) -> Bool {
+        guard words.dropFirst().starts(with: ["o", "que"]) else { return false }
+        let done = words.dropFirst(3).drop { ["voce", "vc", "ce", "tu", "ai"].contains($0) }
+        guard let being = done.first, ["esta", "ta", "estas", "tas", "estava", "tava", "estiver", "tiver"].contains(being), let doing = done.dropFirst().first else { return false }
+        return ["ando", "endo", "indo"].contains(where: doing.hasSuffix) && done.dropFirst(2).allSatisfy(insisting.contains)
+    }
     private static let pronouns: Set<String> = ["mim", "ele", "ela", "voce", "nos", "eles", "elas", "ti", "nosso", "nossa"]
 
     /// Lead-ins that ask ("pode cancelar"), and those that only soften.
@@ -419,8 +493,9 @@ public enum StopPhrases: Sendable {
             let second = words[1]
             let articles: Set<String> = ["o", "a", "os", "as", "um", "uma", "uns", "umas", "este", "esta", "esse", "essa", "aquele", "aquela"]
             let verbs: Set<String> = ["abre", "abrir", "fecha", "fechar", "clica", "digita", "rola", "volte", "volta", "para", "pare", "deixa", "mostra", "liga", "desliga", "manda", "cria", "apaga", "copia", "cola", "salva", "imprime", "busca", "procura", "toca", "mova", "arrasta"]
-            if pronouns.contains(second) { return false }
-            if articles.contains(second) {
+            // "Para baixo" and "para trás" say where to.
+            if pronouns.contains(second) || ways.contains(second) { return false }
+            if articles.contains(second), !isWhatIsBeingDone(words) {
                 // "para o café fica longe?" / "para o Safari" → preposition.
                 // "para a aba" alone is injected after stripping in-session
                 // commands; a bare "para a" tail without a verb is still

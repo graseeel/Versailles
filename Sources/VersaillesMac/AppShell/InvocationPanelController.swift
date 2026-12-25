@@ -1342,10 +1342,10 @@ public final class InvocationPanelController {
         // An output left open that plays nothing, as a paused video's, is silence.
         if transcript.measured == .silence { transcript.conversation = .silence }
         let overSound = transcript.conversation == .playing
-        // "para": stops what runs; with nothing running it does nothing, and the pill goes on listening. "Pare já entendi" is the same
-        // stop, and the rest of it no request. Over sound it may be a video's.
-        if StopPhrases.isBareAssistantStop(normalized: normalized, config: .default)
-            || !overSound && hasRequestRunning && StopPhrases.stopsAndNamesNothing(transcript.text) {
+        // "para": stops what runs; with nothing running it does nothing, and the pill goes on listening. "Pare já entendi" and "cancela isso"
+        // are the same stop, and the rest of it no request. Over sound it may be a video's.
+        if StopPhrases.stopsTheAssistant(transcript.text)
+            || !overSound && hasRequestRunning && StopPhrases.onlyStopsTheWork(transcript.text) {
             if hasRequestRunning { stopLiveSpeech() }
             Task { [coordinator] in await coordinator.dropWhichOne() }
             startNextUtterance()
@@ -1440,9 +1440,9 @@ public final class InvocationPanelController {
         return isInSilence && opensWithAStop(final)
     }
 
-    /// "Pare", and in silence "pare já entendi". It never waits behind what it stops.
+    /// "Pare", and in silence "pare já entendi" and "cancela isso". It never waits behind what it stops.
     private func isOnlyAStop(_ final: Transcript) -> Bool {
-        StopPhrases.stopsTheAssistant(final.text) || isInSilence && StopPhrases.stopsAndNamesNothing(final.text)
+        StopPhrases.stopsTheAssistant(final.text) || isInSilence && StopPhrases.onlyStopsTheWork(final.text)
     }
 
     /// With nothing asked in the conversation, "pare" and "pode cancelar" may be about a typed request, which the queue knows nothing of.
@@ -1453,13 +1453,13 @@ public final class InvocationPanelController {
 
     private var isInSilence: Bool { !utteranceHeardSound && conversation?.soundPlaying() == false }
 
-    /// "Pare, rola para baixo": something is asked for after the stop.
+    /// "Pare, rola para baixo", "cancela isso e abre o Notas": something is asked for after the stop.
     private func opensWithAStop(_ final: Transcript) -> Bool {
         guard let grammar = liveSpeechGrammar else { return false }
         var alone = LiveSpeechCoordinator(fastPath: grammar.fastPath, now: speechTime.now)
         alone.hasRequestRunning = true
         guard case let .stop(stop)? = alone.ingest(final).first?.kind else { return false }
-        return StopPhrases.stopsTheAssistant(stop.text)
+        return StopPhrases.onlyStopsTheWork(stop.text)
     }
 
     /// The commands of this speech that did not start yet leave the queue. The caller hands their words over with the final.

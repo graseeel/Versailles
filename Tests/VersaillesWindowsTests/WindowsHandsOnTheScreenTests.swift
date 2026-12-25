@@ -331,27 +331,27 @@ extension WindowsPillTests {
         #expect(await WindowsWindowPlacement.minimize([handle]) && IsIconic(handle))
     }
 
-    /// The whole of it over another program, as a step does it.
+    /// The whole of it over another program, as a step does it: one without a field, where the text of another test could go.
     @Test func anotherProgramIsMinimizedFilledAndHidden() async throws {
         _ = apps.readAgain()
-        func pads() -> [WindowInfo] {
-            applicationWindows().filter { executableStem(ofPath: processExecutablePath(pid: $0.pid) ?? "").lowercased() == "notepad" }
+        func paints() -> [WindowInfo] {
+            applicationWindows().filter { executableStem(ofPath: processExecutablePath(pid: $0.pid) ?? "").lowercased() == "mspaint" }
         }
-        let already = Set(pads().map { handleValue($0.handle) })
-        let pad = try await apps.open(application: "Notepad")
+        let already = Set(paints().map { handleValue($0.handle) })
+        let paint = try await apps.open(application: "Paint")
         defer {
-            for window in pads() where !already.contains(handleValue(window.handle)) { PostMessageW(window.handle, UINT(WM_CLOSE), 0, 0) }
+            Self.close(paints().filter { !already.contains(handleValue($0.handle)) }.map(\.handle))
         }
-        #expect(await settles { !WindowsApplicationController.windows(of: pad).isEmpty })
-        try await apps.perform(.maximizeWindow, in: pad)
-        #expect(WindowsApplicationController.windows(of: pad).contains { IsZoomed($0.handle) })
-        try await apps.perform(.minimizeWindow, in: pad)
-        #expect(WindowsApplicationController.windows(of: pad).contains { IsIconic($0.handle) })
-        try await apps.activate(pad)
-        try await apps.perform(.hideApp, in: pad)
-        #expect(WindowsApplicationController.windows(of: pad).allSatisfy { IsIconic($0.handle) })
+        #expect(await settles { !WindowsApplicationController.windows(of: paint).isEmpty })
+        try await apps.perform(.maximizeWindow, in: paint)
+        #expect(WindowsApplicationController.windows(of: paint).contains { IsZoomed($0.handle) })
+        try await apps.perform(.minimizeWindow, in: paint)
+        #expect(WindowsApplicationController.windows(of: paint).contains { IsIconic($0.handle) })
+        try await apps.activate(paint)
+        try await apps.perform(.hideApp, in: paint)
+        #expect(WindowsApplicationController.windows(of: paint).allSatisfy { IsIconic($0.handle) })
         // What is typed is not done to a window, and an application that shows none has nothing to do it to.
-        await #expect(throws: VersaillesError.self) { try await apps.perform(.allWindows, in: pad) }
+        await #expect(throws: VersaillesError.self) { try await apps.perform(.allWindows, in: paint) }
         await #expect(throws: VersaillesError.self) { try await apps.perform(.minimizeWindow, in: AppRef(bundleID: #"c:\nada\nada.exe"#, name: "nada", pid: 0)) }
     }
 
@@ -364,7 +364,7 @@ extension WindowsPillTests {
         func explorers() -> [WindowInfo] { applicationWindows().filter { windowClass($0.handle) == "CabinetWClass" } }
         let already = Set(explorers().map { handleValue($0.handle) })
         func opened() -> WindowInfo? { explorers().first { !already.contains(handleValue($0.handle)) } }
-        defer { if let window = opened() { PostMessageW(window.handle, UINT(WM_CLOSE), 0, 0) } }
+        defer { Self.close(opened().map { [$0.handle] } ?? []) }
         for (folder, hasNoBin) in [(FileManager.default.temporaryDirectory.path.replacingOccurrences(of: "/", with: "\\"), false), (#"\\localhost\C$\Windows"#, true)] {
             var isDirectory: ObjCBool = false
             // The second one needs the share of the disk, which not every account opens.
@@ -409,7 +409,7 @@ extension WindowsPillTests {
         try await openFolder(around.path.replacingOccurrences(of: "/", with: "\\"))
         #expect(await settles { opened() != nil })
         let window = try #require(opened())
-        defer { PostMessageW(window.handle, UINT(WM_CLOSE), 0, 0) }
+        defer { Self.close([window.handle]) }
         // Smaller than the desktop, which is of the same program.
         ShowWindow(window.handle, SW_RESTORE)
         #expect(SetWindowPos(window.handle, nil, 40, 40, 1000, 640, UINT(SWP_NOZORDER | SWP_NOACTIVATE)))
@@ -453,6 +453,12 @@ extension WindowsPillTests {
         #expect(await settles { !FileManager.default.fileExists(atPath: folder.path) }, "it was not deleted")
         try await driver.execute(.press(try KeyCombo(key: "z", modifiers: [.command])))
         #expect(await settles { FileManager.default.fileExists(atPath: folder.path) }, "it did not come back")
+    }
+
+    /// And waits for it: the window that goes away late takes the front from the next test.
+    private static func close(_ windows: [HWND]) {
+        for window in windows { PostMessageW(window, UINT(WM_CLOSE), 0, 0) }
+        for _ in 0..<200 where windows.contains(where: { IsWindow($0) && IsWindowVisible($0) }) { Sleep(20) }
     }
 
     private func openFolder(_ path: String) async throws {

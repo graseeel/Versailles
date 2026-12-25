@@ -79,6 +79,15 @@ private final class TouchedWindow: @unchecked Sendable {
     }
 
     var middle: Point { Point(x: 400, y: 350) }
+    /// Which window is under the cursor: another suite opening one on top takes the wheel and the drag.
+    var underTheCursor: String {
+        guard let under = WindowFromPoint(POINT(x: LONG(middle.x), y: LONG(middle.y))) else { return "none" }
+        return under == window ? "ours" : "\(windowClass(under)) pid=\(processAppRef(pid: {
+            var pid: DWORD = 0
+            _ = GetWindowThreadProcessId(under, &pid)
+            return Int32(bitPattern: pid)
+        }()).name)"
+    }
     var heard: [Heard] { lock.withLock { recorded } }
     /// Notches of the wheel, 120 each.
     var turns: [Int] { heard.filter { $0.message == UINT(WM_MOUSEWHEEL) }.map { Int(Int16(truncatingIfNeeded: $0.wide >> 16)) } }
@@ -99,13 +108,14 @@ private final class TouchedWindow: @unchecked Sendable {
     }
 }
 
-// One after the other: there is one mouse.
-@Suite(.serialized, .enabled(if: TouchedWindow.hasScreen, "there is no desktop to touch")) struct WindowsHandsOnTheScreenTests {
-    private let driver = WindowsInputDriver()
-    private let apps = WindowsApplicationController()
+// With the pill suite: that one already runs one test at a time, so no other window is born beside these.
+extension WindowsPillTests {
+    private var driver: WindowsInputDriver { WindowsInputDriver() }
+    private var apps: WindowsApplicationController { WindowsApplicationController() }
 
     /// One window after the other: argument cases of a test still share the mouse, even in a serialized suite.
-    @Test func theWheelTurnsAsMuchAsWasAsked() async throws {
+    @Test(.enabled(if: TouchedWindow.hasScreen, "there is no desktop to touch"))
+    func theWheelTurnsAsMuchAsWasAsked() async throws {
         var lines: UINT = 0
         SystemParametersInfoW(UINT(SPI_GETWHEELSCROLLLINES), 0, &lines, 0)
         try #require(lines == 3)
@@ -115,12 +125,14 @@ private final class TouchedWindow: @unchecked Sendable {
             try await driver.execute(.moveMouse(to: window.middle))
             try #require(await window.settles { WindowFromPoint(POINT(x: LONG(window.middle.x), y: LONG(window.middle.y))) == window.window })
             try await driver.execute(.scroll(at: window.middle, dx: 0, dy: points))
-            #expect(await window.settles { window.turns.reduce(0, +) == turned }, "\(points): \(window.turns)")
+            let arrived = await window.settles { window.turns.reduce(0, +) == turned }
+            #expect(arrived, "\(points): \(window.turns) under=\(window.underTheCursor)")
             window.close()
         }
     }
 
-    @Test func twoClicksAreADoubleClick() async throws {
+    @Test(.enabled(if: TouchedWindow.hasScreen, "there is no desktop to touch"))
+    func twoClicksAreADoubleClick() async throws {
         let window = TouchedWindow()
         defer { window.close() }
         try #require(await window.isUnderTheMouse())
@@ -130,7 +142,8 @@ private final class TouchedWindow: @unchecked Sendable {
         #expect(window.heard.map(\.message).filter(kinds.contains) == [WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK, WM_LBUTTONUP].map { UINT($0) })
     }
 
-    @Test func theWindowSeesEachStepOfADrag() async throws {
+    @Test(.enabled(if: TouchedWindow.hasScreen, "there is no desktop to touch"))
+    func theWindowSeesEachStepOfADrag() async throws {
         let window = TouchedWindow()
         defer { window.close() }
         try #require(await window.isUnderTheMouse())
@@ -141,12 +154,13 @@ private final class TouchedWindow: @unchecked Sendable {
             try await Task.sleep(for: .milliseconds(20))
         }
         try await driver.execute(.mouseUp(button: .left, at: steps[3]))
-        #expect(await window.settles { window.heard.contains { $0.message == UINT(WM_LBUTTONUP) } })
+        #expect(await window.settles { window.heard.contains { $0.message == UINT(WM_LBUTTONUP) } }, "under=\(window.underTheCursor)")
         let seen = Set(window.dragged)
-        #expect(steps.dropFirst().allSatisfy { seen.contains(Point(x: $0.x - 200, y: $0.y - 200)) }, "\(window.dragged)")
+        #expect(steps.dropFirst().allSatisfy { seen.contains(Point(x: $0.x - 200, y: $0.y - 200)) }, "\(window.dragged) under=\(window.underTheCursor)")
     }
 
-    @Test func theCursorGoesToThePixelAsked() async throws {
+    @Test(.enabled(if: TouchedWindow.hasScreen, "there is no desktop to touch"))
+    func theCursorGoesToThePixelAsked() async throws {
         for (x, y) in [(0, 0), (1, 1), (333, 222), (GetSystemMetrics(SM_CXSCREEN) - 1, GetSystemMetrics(SM_CYSCREEN) - 1)] as [(Int32, Int32)] {
             try await driver.execute(.moveMouse(to: Point(x: Double(x), y: Double(y))))
             var place = POINT()
@@ -155,7 +169,8 @@ private final class TouchedWindow: @unchecked Sendable {
         }
     }
 
-    @Test func aMinimizedWindowComesBackInFrontWithItsText() async throws {
+    @Test(.enabled(if: TouchedWindow.hasScreen, "there is no desktop to touch"))
+    func aMinimizedWindowComesBackInFrontWithItsText() async throws {
         let window = TouchedWindow(withField: true)
         defer { window.close() }
         ShowWindow(window.window, SW_MINIMIZE)
@@ -169,8 +184,56 @@ private final class TouchedWindow: @unchecked Sendable {
         #expect(await window.settles { window.text == text }, "\(window.text.utf16.count) of \(text.utf16.count)")
     }
 
+    /// D10: after opening, the wait for the app in front. The Calculator used to take the whole 3 s.
+    @Test(.enabled(if: TouchedWindow.hasScreen, "there is no desktop to touch"))
+    func howLongUntilTheOpenedAppIsSeenInFront() async throws {
+        _ = apps.readAgain()
+        let waiter = WindowsFrontApplicationWaiter()
+        for name in ["Calculator", "Notepad", "File Explorer", "Microsoft Edge"] {
+            let already = Set(applicationWindows().map { handleValue($0.handle) })
+            let openedAt = ContinuousClock.now
+            let opened = try await apps.open(application: name)
+            let openMs = Int((ContinuousClock.now - openedAt) / .milliseconds(1))
+            let start = ContinuousClock.now
+            let came = await waiter.waitUntilFront(opened, timeout: .seconds(3))
+            let ms = Int((ContinuousClock.now - start) / .milliseconds(1))
+            let front = foregroundWindow()
+            let otherPID = AppRef(bundleID: opened.bundleID, name: opened.name, pid: opened.pid &+ 10_000)
+            let otherStart = ContinuousClock.now
+            let cameByName = await waiter.waitUntilFront(otherPID, timeout: .milliseconds(200))
+            let otherMs = Int((ContinuousClock.now - otherStart) / .milliseconds(1))
+            print("WAIT \(name): open \(openMs) ms, came=\(came) in \(ms) ms, other pid came=\(cameByName) in \(otherMs) ms, opened pid=\(opened.pid) id=\(opened.bundleID ?? "-") front pid=\(front?.pid ?? -1) id=\(front?.appRef.bundleID ?? "-") class=\(front.map { windowClass($0.handle) } ?? "-")")
+            fflush(stdout)
+            #expect(came && ms < 500, "\(name) wait \(ms) ms")
+            #expect(cameByName && otherMs < 200, "\(name) was not known by its program")
+            for window in applicationWindows() where !already.contains(handleValue(window.handle)) {
+                PostMessageW(window.handle, UINT(WM_CLOSE), 0, 0)
+            }
+        }
+    }
+
+    @Test(.enabled(if: TouchedWindow.hasScreen, "there is no desktop to touch"))
+    func minimizeMaximizeAndHalfAreAskedOfTheWindow() async throws {
+        let window = TouchedWindow()
+        defer { window.close() }
+        try #require(await window.isUnderTheMouse())
+        try await driver.execute(.press(KeyCombo(key: "m", modifiers: [.command])))
+        #expect(await window.settles { IsIconic(window.window) })
+        #expect(await WindowsApplicationController.bringForward(window.window))
+        try await driver.execute(.press(KeyCombo(key: "f", modifiers: [.command, .control])))
+        #expect(await window.settles { IsZoomed(window.window) })
+        try await driver.execute(.press(KeyCombo(key: "left", modifiers: [.control, .function])))
+        var place = RECT()
+        #expect(GetWindowRect(window.window, &place))
+        let mid = GetSystemMetrics(SM_CXSCREEN) / 2
+        #expect(place.left < 40 && place.right <= mid + 40, "left \(place.left) right \(place.right) mid \(mid)")
+        try await driver.execute(.press(KeyCombo(key: "h", modifiers: [.command])))
+        #expect(await window.settles { IsIconic(window.window) })
+    }
+
     /// "Volta pro Bloco de Notas" and "fecha o Bloco de Notas" used to open another window and leave the work behind.
-    @Test func askingAgainForAnOpenAppBringsTheSameWindow() async throws {
+    @Test(.enabled(if: TouchedWindow.hasScreen, "there is no desktop to touch"))
+    func askingAgainForAnOpenAppBringsTheSameWindow() async throws {
         _ = apps.readAgain()
         func pads() -> [WindowInfo] {
             applicationWindows().filter { executableStem(ofPath: processExecutablePath(pid: $0.pid) ?? "").lowercased() == "notepad" }

@@ -93,8 +93,6 @@ ItemRequest: V45
 ListeningVolume.listeningBegan(after:): V2
 LiveSpeechCoordinator: V45
 MicrophoneTail.begin(): V36
-MicrophoneTail.beginAtThePress(): V11
-MicrophoneTail.endAtTheRelease(): V11
 PaidCallLimitedTransport.onLimitExceeded: V59
 SessionCoordinator.answer(): V5
 SessionCoordinator.beginHeldAnswer(): V5
@@ -113,8 +111,6 @@ SessionCoordinator.speculate(): V45
 SessionCoordinatorConfiguration.answerShortcut: V5
 SessionCoordinatorConfiguration.reopenListeningOnAsk: V18b
 StopOnlyListener: V36
-VoicePipeline.finishUtterance(): V2
-VoicePipeline.setManualEndpointing(): V2
 
 [8b the name]
 Addressing: V26
@@ -178,9 +174,6 @@ With nobody to decide, no model is used and the app says what is missing (after 
 
 [10b voice, permissions and the welcome]
 FailureLogStore.removeAllFiles(): A86
-FailureLogStore.setEnabled(): A86
-OnboardingFlow: A81
-ParakeetModelAvailabilityProvider: A81
 VoiceInputSettings.reduceNoise: A64
 
 [11 life of the app]
@@ -193,7 +186,6 @@ FailureLogStore.record(): A86
 FailureReport: A85
 FailureReportRedaction: A87
 FailureReportSending: A85
-FailureReportStrings: A85
 TextModelWait: A86
 
 [does not apply]
@@ -202,6 +194,19 @@ AgentTestRecorder.finish(paidCalls:): The Mac writes the default in full.
 HardwareInfo.efficiencyCores: Only a line of the command tool reads it.
 InstalledAppEligibility: It tells apps from the helpers of macOS. The Start menu has only what a person opens.
 PaidCallLimitedTransport.limit: The Mac writes the default in full.
+OnboardingFlow.connectionStatuses(): The Providers page reads them from `onboarding.json` by itself.
+OnboardingFlow.decisionKeyReadProblem(): The Providers page reads the key, and what stopped it, by itself.
+OnboardingFlow.demoCommand(): The app asks `OnboardingStrings` for the same sentence.
+OnboardingFlow.invalidateConnectionStatus(): The Providers page takes the record out by itself.
+OnboardingFlow.openSystemSettings(): Only the microphone has a page to open, and the app opens it by itself.
+OnboardingFlow.refreshDecisionKeyStatus(configuration:): The Providers page saves before it asks, so it is the saved one.
+OnboardingFlow.saveAPIKey(): The Providers page saves the key by itself.
+OnboardingFlow.saveProvidersConfiguration(): The Providers page saves it by itself.
+OnboardingFlow.setFastPathOnlyMode(): The Providers page and the welcome keep the choice by themselves.
+OnboardingFlow.setGlobalShortcut(): The Shortcut page saves it with the settings of Windows.
+OnboardingFlow.testConnection(): The Providers page tests the provider being edited by itself.
+OnboardingFlow.testProviderConnection(): The Providers page tests the provider being edited by itself.
+OnboardingFlow.testProviderWithRealCall(): The Providers page tests the provider being edited by itself.
 ParakeetTranscribing.read(_:words:): This recognizer takes no list of words: the engine puts the saved ones in each reading by itself.
 PlatformProviderFactories: What the Mac adds to the common ones is Apple's voice.
 ProviderRegistry.register(): The voice of this computer goes in front of the ones over the internet in `makeVoice`, and not in the registry.

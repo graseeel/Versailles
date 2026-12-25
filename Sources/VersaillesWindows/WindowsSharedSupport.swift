@@ -20,10 +20,19 @@ enum ShortcutTrace {
     }
 
     /// Off unless `Versailles.debug.logTranscripts` is set on this computer.
+    /// Wake refusals keep only the stage, reason and character count: never the words said before the call.
     static let transcripts = TranscriptDebugLog(
         isEnabled: { UserDefaults.standard.bool(forKey: TranscriptDebugLog.defaultsKey) },
-        write: { WindowsTrace.log($0) }
+        writing: { stage, text, reason in
+            WindowsTrace.log(ShortcutTrace.transcriptLine(stage, text, reason: reason))
+        }
     )
+
+    /// On Windows a wake refusal never writes the words: only where they went, why and how many characters.
+    static func transcriptLine(_ stage: TranscriptDebugLog.Stage, _ text: String, reason: String?) -> String {
+        guard stage == .wake else { return TranscriptDebugLog.line(stage, text, reason: reason) }
+        return "transcript stage=wake\(reason.map { " by=\($0)" } ?? "") chars=\(text.count)"
+    }
 }
 
 /// The part of Apple's lock that the shared files use.

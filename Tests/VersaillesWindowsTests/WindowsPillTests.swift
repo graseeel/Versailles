@@ -551,6 +551,7 @@ extension WindowsPillTests {
             try? await Task.sleep(for: .milliseconds(40))
         }
         #expect(stopped)
+        pt.host.stop()
 
         let en = ShownPill(languages: ["en-US"])
         defer { en.host.stop() }

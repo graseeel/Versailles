@@ -36,6 +36,7 @@ final class WindowsWakeState {
     private(set) var isLent = false
     /// Paused after "pare de ouvir" while the name stays on, so closing the call does not reopen its interrupted window.
     private var windowPaused = false
+    private var keepsWindow = false
     private(set) var windowIsOpen = false
     var windowEnds: ContinuousClock.Instant?
     private var isSpoken = false
@@ -98,6 +99,7 @@ final class WindowsWakeState {
             controller.apply(chosen)
         }
         requestsStarted += 1
+        keepsWindow = false
         isSpoken = opensMicrophone
         controller.requestStarted(opensMicrophone: opensMicrophone)
     }
@@ -111,7 +113,7 @@ final class WindowsWakeState {
         let hears = hearsHere()
         if !goesOn {
             // With the name off, and no window to come, it does not listen even for a moment.
-            giveBack()
+            if !keepsWindow || wasStopped { giveBack() }
         } else if isSpoken, hears, let lent = chosen.onlyForTheWindow {
             isLent = true
             updateKeyWatching(true)
@@ -125,6 +127,9 @@ final class WindowsWakeState {
         controller.requestEnded(madeRequest: goesOn)
         if goesOn, isSpoken, chosen.followUpEnabled, !hears { await tellHow() }
     }
+
+    /// "Para" with nothing running: the window it was said in goes on for the time it had left, as on the Mac.
+    func nothingToStop() { keepsWindow = true }
 
     /// The person closed what listens after a request.
     func endWindow() { controller?.endWindow() }

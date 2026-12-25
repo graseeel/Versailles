@@ -14,14 +14,14 @@ enum UpdateHost {
 }
 
 extension UpdateModel {
+    static func source(for arguments: [String]) -> UpdateSource? {
+        guard let index = arguments.firstIndex(of: "--update-feed") else { return .gitHub }
+        return arguments.indices.contains(index + 1) ? UpdateSource(localFeed: arguments[index + 1]) : nil
+    }
+
     /// The one of the app. `arguments` may bring a feed of this Mac, to try an update before publishing it.
     public static func live(arguments: [String] = CommandLine.arguments) -> UpdateModel {
-        var source: UpdateSource? = .gitHub
-        #if DEBUG
-        if let index = arguments.firstIndex(of: "--update-feed") {
-            source = arguments.indices.contains(index + 1) ? UpdateSource(localFeed: arguments[index + 1]) : nil
-        }
-        #endif
+        let source = source(for: arguments)
         let app = Bundle.main.bundleURL
         let identity = AppIdentity.running()
         let current = source == nil ? nil : AppVersionNumber(AppVersion.current)

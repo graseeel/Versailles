@@ -328,6 +328,16 @@ struct UpdateModelTests {
         #expect(UpdateModel.live(arguments: ["Versailles", "--update-feed"]).current == nil)
     }
 
+    #if canImport(AppKit)
+    @Test func localFeedFlagWorksInDebugAndRelease() {
+        #expect(UpdateModel.source(for: ["Versailles"]) == .gitHub)
+        let local = UpdateModel.source(for: ["Versailles", "--update-feed", "/tmp/feed.json"])
+        #expect(local?.isLocal == true && local?.feed == URL(fileURLWithPath: "/tmp/feed.json"))
+        #expect(UpdateModel.source(for: ["Versailles", "--update-feed", "https://example.com/feed.json"]) == nil)
+        #expect(UpdateModel.source(for: ["Versailles", "--update-feed"]) == nil)
+    }
+    #endif
+
     @Test func closedFromOutsideDoesNotInstall() async throws {
         let offer = try offer()
         bench.state.withLock { $0.offer = offer }

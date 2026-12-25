@@ -425,11 +425,14 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         return nil
     }
 
+    /// One opened with the password of another account may not even answer: Windows throws the keys away all the same.
     static func isElevated(_ pid: Int32) -> Bool {
-        guard pid > 0, let process = OpenProcess(DWORD(PROCESS_QUERY_LIMITED_INFORMATION), false, DWORD(bitPattern: pid)) else { return false }
+        func isRefused() -> Bool { GetLastError() == DWORD(ERROR_ACCESS_DENIED) }
+        guard pid > 0 else { return false }
+        guard let process = OpenProcess(DWORD(PROCESS_QUERY_LIMITED_INFORMATION), false, DWORD(bitPattern: pid)) else { return isRefused() }
         defer { _ = CloseHandle(process) }
         var token: HANDLE?
-        guard OpenProcessToken(process, DWORD(TOKEN_QUERY), &token), let token else { return false }
+        guard OpenProcessToken(process, DWORD(TOKEN_QUERY), &token), let token else { return isRefused() }
         defer { _ = CloseHandle(token) }
         var elevation = TOKEN_ELEVATION()
         var size = DWORD(MemoryLayout<TOKEN_ELEVATION>.size)

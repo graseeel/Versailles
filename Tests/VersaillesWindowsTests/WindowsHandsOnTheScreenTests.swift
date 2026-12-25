@@ -359,7 +359,7 @@ extension WindowsPillTests {
     @Test func theExplorerSaysWhereAFileWouldGo() async throws {
         #expect(versailles_win_path_has_no_bin(#"C:\Windows\notepad.exe"#) == 0)
         #expect(versailles_win_path_has_no_bin(#"\\servidor\contas\Aluguel.pdf"#) == 1)
-        #expect(versailles_win_path_has_no_bin("") == 0 && versailles_win_path_has_no_bin(nil) == 0)
+        #expect(versailles_win_path_has_no_bin("") == 1 && versailles_win_path_has_no_bin(nil) == 0)
 
         func explorers() -> [WindowInfo] { applicationWindows().filter { windowClass($0.handle) == "CabinetWClass" } }
         let already = Set(explorers().map { handleValue($0.handle) })
@@ -380,6 +380,41 @@ extension WindowsPillTests {
             #expect(await settles { opened() == nil })
         }
         #expect(versailles_win_explorer_has_no_bin(nil) == 0)
+    }
+
+    /// What is inside a .zip has no place on the disk, as a photo of a phone has not: deleted there, it is gone. The .zip itself goes to the bin.
+    @Test func whatIsInsideAZipHasNoBin() async throws {
+        let around = FileManager.default.temporaryDirectory.appendingPathComponent("versailles-zip-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: around, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: around) }
+        // "Aluguel.txt", with an "a" in it.
+        let name = Array("Aluguel.txt".utf8), entry: [UInt8] = [20, 0, 0, 0, 0, 0, 0, 0, 0x21, 0x50, 0x43, 0xBE, 0xB7, 0xE8, 1, 0, 0, 0, 1, 0, 0, 0, UInt8(name.count), 0, 0, 0]
+        let file: [UInt8] = [0x50, 0x4B, 3, 4] + entry + name + [0x61]
+        let listed: [UInt8] = [0x50, 0x4B, 1, 2, 20, 0] + entry + [UInt8](repeating: 0, count: 14) + name
+        let end: [UInt8] = [0x50, 0x4B, 5, 6, 0, 0, 0, 0, 1, 0, 1, 0, UInt8(listed.count), 0, 0, 0, UInt8(file.count), 0, 0, 0, 0, 0]
+        let zip = around.appendingPathComponent("contas-\(around.lastPathComponent).zip")
+        try Data(file + listed + end).write(to: zip)
+
+        func opened() -> WindowInfo? {
+            applicationWindows().first { windowClass($0.handle) == "CabinetWClass" && $0.title.contains(around.lastPathComponent) }
+        }
+        defer { Self.close(opened().map { [$0.handle] } ?? []) }
+        try await openFolder(zip.path.replacingOccurrences(of: "/", with: "\\"))
+        #expect(await settles { opened() != nil })
+        let window = try #require(opened()), reader = WindowsAccessibilityReader()
+        #expect(await WindowsApplicationController.bringForward(window.handle))
+        func item() async throws -> ScreenElement? {
+            try await reader.snapshot(AccessibilityQuery(app: window.appRef, maxElements: 600, maxDepth: 40, interactiveOnly: false, includeOffscreen: false))
+                .elements.first { $0.role == .row && $0.title?.hasPrefix("Aluguel") == true }
+        }
+        var found: ScreenElement?
+        for _ in 0..<60 where found == nil {
+            found = try await item()
+            if found == nil { try await Task.sleep(for: .milliseconds(50)) }
+        }
+        try await reader.perform("AXPress", on: try #require(found).id)
+        #expect(await settles { versailles_win_explorer_has_no_bin(UnsafeMutableRawPointer(window.handle)) == 1 })
+        #expect(versailles_win_path_has_no_bin(zip.path.replacingOccurrences(of: "/", with: "\\")) == 0)
     }
 
     /// "Abre a pasta downloads", through the executor as the session has it: what comes next is done in the window of that folder, and another one

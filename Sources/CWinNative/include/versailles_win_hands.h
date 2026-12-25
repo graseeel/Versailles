@@ -26,10 +26,9 @@ char* versailles_win_shortcut_app_id(const char* path_utf8);
 int versailles_win_window_is_in_another_desktop(void* window);
 
 // 1 when what is chosen in this window of the Explorer, or the folder it shows when nothing is, has no Recycle Bin to go to, and
-// when that window could not be read. 0 when it has, in a window that is none of the Explorer, and in a list of things of several places with
-// none chosen.
+// when that window could not be read. 0 when it has, and in a window that is none of the Explorer.
 int versailles_win_explorer_has_no_bin(void* window);
-// The same of one file or folder: a USB stick, a folder of the network, and a disk told to keep nothing.
+// The same of one file or folder: a USB stick, a folder of the network, a disk told to keep nothing, and what is on no disk (a phone, a .zip).
 int versailles_win_path_has_no_bin(const char* path_utf8);
 // The classic menu bar of a window, as UTF-8 JSON (release with versailles_win_free), or NULL when it has none.
 // Each top menu has its direct items: title, enabled, command id, and the Ctrl+letter of its accelerator, if any.

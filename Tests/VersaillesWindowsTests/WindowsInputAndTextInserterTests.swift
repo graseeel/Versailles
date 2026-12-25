@@ -78,6 +78,13 @@ struct WindowsVirtualKeyTests {
                                                 preferredLanguages: ["en-US"]) == InputFailureText.administratorWindow(preferredLanguages: ["en-US"]))
     }
 
+    /// The process of Windows itself: it says that it is above, or to an ordinary account it says nothing.
+    @Test("a program that does not answer counts as one of an administrator")
+    func reachOfWhatDoesNotAnswer() {
+        #expect(WindowsInputDriver.isElevated(4))
+        #expect(!WindowsInputDriver.isElevated(0) && !WindowsInputDriver.isElevated(Int32.max - 3))
+    }
+
     @Test("agentTag is non-zero so injected input is identifiable")
     func agentTag() {
         #expect(WindowsInputDriver().agentTag != 0)

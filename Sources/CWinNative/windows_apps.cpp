@@ -54,11 +54,11 @@ bool saysYes(const wchar_t* key, const wchar_t* name) {
     return RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS && value != 0;
 }
 
+// What has no place on a disk of this computer (in a phone, inside a .zip) has none.
 bool hasNoBin(const std::wstring& path) {
-    if (path.empty()) return false;
     if (PathIsUNCW(path.c_str())) return true;
     const int drive = PathGetDriveNumberW(path.c_str());
-    if (drive < 0) return false;
+    if (drive < 0) return true;
     const wchar_t root[] = {static_cast<wchar_t>(L'A' + drive), L':', L'\\', 0};
     const UINT kind = GetDriveTypeW(root);
     if (kind == DRIVE_REMOVABLE || kind == DRIVE_REMOTE) return true;
@@ -75,7 +75,8 @@ bool hasNoBin(const std::wstring& path) {
 std::wstring pathOf(IShellItem* item) {
     PWSTR text = nullptr;
     std::wstring out;
-    if (item && SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &text)) && text) out = text;
+    SFGAOF kind = 0;
+    if (item && item->GetAttributes(SFGAO_FILESYSTEM, &kind) == S_OK && SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &text)) && text) out = text;
     if (text) CoTaskMemFree(text);
     return out;
 }
@@ -117,12 +118,12 @@ bool showsWhatHasNoBin(HWND window) {
     if (files->GetSelection(FALSE, chosen.out()) == S_OK && chosen && SUCCEEDED(chosen->GetCount(&count)) && count > 0) {
         for (DWORD index = 0; index < count && index < 20; ++index) {
             ComPtr<IShellItem> item;
-            if (SUCCEEDED(chosen->GetItemAt(index, item.out())) && hasNoBin(pathOf(item.get()))) return true;
+            if (FAILED(chosen->GetItemAt(index, item.out())) || hasNoBin(pathOf(item.get()))) return true;
         }
         return false;
     }
     ComPtr<IShellItem> folder;
-    return SUCCEEDED(files->GetFolder(__uuidof(IShellItem), ppv(folder))) && hasNoBin(pathOf(folder.get()));
+    return FAILED(files->GetFolder(__uuidof(IShellItem), ppv(folder))) || hasNoBin(pathOf(folder.get()));
 }
 
 } // namespace

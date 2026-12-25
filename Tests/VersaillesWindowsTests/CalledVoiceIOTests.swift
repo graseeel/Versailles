@@ -6,10 +6,14 @@ import VersaillesRuntime
 @testable import VersaillesWindows
 
 /// A microphone that hears what the test says.
-private final class Source: VoiceIO, @unchecked Sendable {
+private final class Source: WindowsRequestVoice, @unchecked Sendable {
     let (events, input) = AsyncStream<VoiceEvent>.makeStream()
     private let lock = NSLock()
     private var isOpen = false
+    private var held = false
+    var isHeld: Bool { lock.withLock { held } }
+    func setManualEndpointing(_ manual: Bool) async { lock.withLock { held = manual } }
+    func finishUtterance() async { input.yield(.endpointReached) }
     var open: Bool { lock.withLock { isOpen } }
     func startListening(locale: String, format: AudioFormat) async throws { lock.withLock { isOpen = true } }
     func stopListening() async { lock.withLock { isOpen = false } }
@@ -25,6 +29,21 @@ private let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: 
 
 @Suite("Voice after pressing Falar")
 struct CalledVoiceIOTests {
+    @Test func onlyTheHeldRequestWaitsForTheKey() async throws {
+        let source = Source(), voice = CalledVoiceIO(source)
+        var events = voice.events.makeAsyncIterator()
+        voice.press(held: true)
+        try await voice.startListening(locale: "pt-BR", format: format)
+        #expect(source.isHeld)
+        await voice.finishUtterance()
+        #expect(await events.next() == .endpointReached)
+        await voice.stopListening()
+        voice.goOn()
+        try await voice.startListening(locale: "pt-BR", format: format)
+        #expect(!source.isHeld, "the conversation ends on silence again")
+        await voice.stopListening()
+    }
+
     @Test("the sentence after the press is a request; later ones pass only when they are for the assistant")
     func marksAndFilters() async throws {
         let source = Source()

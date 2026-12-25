@@ -18,13 +18,14 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     /// Who the next sentence is for.
     private enum Next { case request, answer, anybody }
 
-    private let base: any VoiceIO
+    private let base: any WindowsRequestVoice
     private let soundPlaying: @Sendable () async -> Bool
     private let isRequest: @Sendable (_ words: String, _ soundPlaying: Bool) async -> Bool
     /// Before the session gets words. False: the person types instead.
     private let wordsCount: @Sendable () -> Bool
     private let lock = NSLock()
     private var opening = Next.answer
+    private var held = false
     private var next = Next.anybody
     private var open = false
     private var talking = false
@@ -32,7 +33,7 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     private var conversing = false
     private var asking = false
 
-    init(_ base: any VoiceIO, soundPlaying: @escaping @Sendable () async -> Bool = { false },
+    init(_ base: any WindowsRequestVoice, soundPlaying: @escaping @Sendable () async -> Bool = { false },
          isRequest: @escaping @Sendable (_ words: String, _ soundPlaying: Bool) async -> Bool = { _, _ in true },
          wordsCount: @escaping @Sendable () -> Bool = { true }) {
         self.base = base
@@ -42,7 +43,8 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     }
 
     /// The person pressed the button: a conversation starts, and the next microphone to open is for their request.
-    func press() { lock.withLock { (opening, conversing) = (.request, true) } }
+    func press(held: Bool = false) { lock.withLock { (opening, conversing, self.held) = (.request, true, held) } }
+    func finishUtterance() async { await base.finishUtterance() }
     /// The next microphone to open goes on with the conversation.
     func goOn() { lock.withLock { opening = .anybody } }
     func endConversation() { lock.withLock { conversing = false } }
@@ -123,13 +125,16 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     private func failed() { lock.withLock { (open, talking, conversing) = (false, false, false) } }
 
     func startListening(locale: String, format: AudioFormat) async throws {
-        lock.withLock {
+        let manual = lock.withLock {
+            defer { held = false }
             next = opening
             // Opened by nobody else: the session itself, for the answer to what it just asked.
             opening = .answer
             open = true
+            return next == .request && held
         }
         do {
+            await base.setManualEndpointing(manual)
             try await base.startListening(locale: locale, format: format)
         } catch {
             failed()

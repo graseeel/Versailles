@@ -2,6 +2,7 @@ import CWinNative
 import Foundation
 import Testing
 import WinSDK
+import VersaillesRuntime
 @testable import VersaillesWindows
 
 /// The bar where the person types, and the menu of the icon by the clock. Neither is ever shown: a control is told what the person did.
@@ -184,5 +185,100 @@ extension WindowsPillTests {
         busy.free.signal()
         #expect(versailles_win_ui_stop(windows, .max) == 1)
         #expect(ownWindow(WindowsLaunch.window) == nil)
+    }
+
+    /// A26: multiline text grows the bar up to the 112 pt ceiling and Enter submits the whole multiline request.
+    @Test func barGrowsForMultilineTextAndSubmitsWhole() async throws {
+        let bar = HiddenBar()
+        defer {
+            bar.host.hideInvocation()
+            bar.host.stop()
+        }
+        let window = try #require(ownWindow("VersaillesInvocationBar"))
+        let field = try #require(bar.controls("EDIT").first)
+        bar.host.showInvocation(focusVoice: false)
+        for _ in 0..<100 {
+            if IsWindowVisible(window), GetForegroundWindow() == window { break }
+            SetForegroundWindow(window)
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(IsWindowVisible(window))
+        var r1 = RECT()
+        GetWindowRect(window, &r1)
+        let h1 = r1.bottom - r1.top
+
+        let fourLines = "linha um\r\nlinha dois\r\nlinha três\r\nlinha quatro"
+        _ = fourLines.withCString(encodedAs: UTF16.self) { SetWindowTextW(field, $0) }
+        try? await Task.sleep(for: .milliseconds(100))
+        var r4 = RECT()
+        GetWindowRect(window, &r4)
+        let h4 = r4.bottom - r4.top
+        #expect(h4 > h1, "four lines should grow the invocation bar (\(h4) > \(h1))")
+
+        let tenLines = (1...10).map { "linha \($0)" }.joined(separator: "\r\n")
+        _ = tenLines.withCString(encodedAs: UTF16.self) { SetWindowTextW(field, $0) }
+        try? await Task.sleep(for: .milliseconds(100))
+        var r10 = RECT()
+        GetWindowRect(window, &r10)
+        let h10 = r10.bottom - r10.top
+        let dpi = LONG(GetDpiForWindow(window))
+        #expect(h10 >= h4)
+        #expect(h10 <= h1 + 100 * dpi / 96, "growth caps near the 112 pt field limit")
+
+        SendMessageW(window, UINT(WM_SETFOCUS), 0, 0)
+        _ = bar.heard()
+        _ = fourLines.withCString(encodedAs: UTF16.self) { SetWindowTextW(field, $0) }
+        SendMessageW(field, UINT(WM_KEYDOWN), WPARAM(VK_RETURN), 0)
+        #expect(bar.heard() == [.invocationTextSubmitted("linha um\nlinha dois\nlinha três\nlinha quatro")])
+    }
+
+    /// A27 & A29: long questions wrap in the bar header, and TalkHint reserves height that stays stable when typing starts.
+    @Test func barWrapsLongQuestionAndKeepsTalkHintStable() async throws {
+        let bar = HiddenBar()
+        defer {
+            bar.host.hideInvocation()
+            bar.host.stop()
+        }
+        let window = try #require(ownWindow("VersaillesInvocationBar"))
+        let field = try #require(bar.controls("EDIT").first)
+        bar.host.showInvocation(focusVoice: false)
+        for _ in 0..<100 where !IsWindowVisible(window) { try? await Task.sleep(for: .milliseconds(20)) }
+        #expect(IsWindowVisible(window))
+        var base = RECT()
+        GetWindowRect(window, &base)
+        let hBase = base.bottom - base.top
+
+        bar.host.invocationSetStatus("Você quer realmente apagar todos os arquivos temporários desta pasta e esvaziar a lixeira agora?")
+        var hWrap = hBase
+        for _ in 0..<40 {
+            var r = RECT()
+            GetWindowRect(window, &r)
+            hWrap = r.bottom - r.top
+            if hWrap > hBase { break }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(hWrap > hBase, "long status question wraps and grows the bar header")
+
+        bar.host.invocationSetStatus("")
+        let hint = try #require(TalkHint.line(shortcut: "Ctrl+Alt+Espaço",
+                                              defaults: UserDefaults(suiteName: "test-talk-hint-\(UUID().uuidString)")!,
+                                              preferredLanguages: ["pt-BR"]))
+        #expect(hint == "Segure Ctrl+Alt+Espaço para falar")
+        bar.host.invocationSetTalkHint(hint)
+        var hHint = hBase
+        for _ in 0..<40 {
+            var r = RECT()
+            GetWindowRect(window, &r)
+            hHint = r.bottom - r.top
+            if hHint > hBase && hHint < hWrap { break }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(hHint > hBase, "TalkHint adds layout space below the field")
+
+        _ = "oi".withCString(encodedAs: UTF16.self) { SetWindowTextW(field, $0) }
+        try? await Task.sleep(for: .milliseconds(100))
+        var afterTyping = RECT()
+        GetWindowRect(window, &afterTyping)
+        #expect((afterTyping.bottom - afterTyping.top) == hHint, "bar height stays constant when typing hides TalkHint")
     }
 }

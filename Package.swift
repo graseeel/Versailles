@@ -33,7 +33,7 @@ var targets: [Target] = [
     ),
     .testTarget(
         name: "VersaillesPlatformTests",
-        dependencies: ["VersaillesPlatform", "VersaillesTestSupport"],
+        dependencies: ["VersaillesPlatform", "VersaillesTestSupport", "PortableAccelerate"],
         path: "Tests/VersaillesPlatformTests"
     ),
     .testTarget(

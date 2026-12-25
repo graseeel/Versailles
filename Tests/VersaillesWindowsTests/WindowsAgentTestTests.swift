@@ -314,29 +314,8 @@ struct WindowsAgentTestTests {
         defer { bench.end() }
         // Ends before any window: there is no such recording.
         let missing = bench.folder.appendingPathComponent("nada.wav").path
-        #expect(await exitCode(of: ["--agent-test-audio", missing, "--agent-test-report", folder.path]) == 1)
+        #expect(await exitCode(of: Self.app, ["--agent-test-audio", missing, "--agent-test-report", folder.path], on) == 1)
         #expect(try String(contentsOf: folder.appendingPathComponent("log.txt"), encoding: .utf8).contains("agent test: error"))
-    }
-
-    private func exitCode(of arguments: [String]) async -> DWORD? {
-        let environment = ProcessInfo.processInfo.environment.merging(on) { $1 }.map { "\($0)=\($1)\0" }.sorted().joined() + "\0"
-        var block = Array(environment.utf16), line = Array(([Self.app.path] + arguments).map { "\"\($0)\"" }.joined(separator: " ").utf16) + [0]
-        var startup = STARTUPINFOW(), process = PROCESS_INFORMATION()
-        startup.cb = DWORD(MemoryLayout<STARTUPINFOW>.size)
-        guard CreateProcessW(nil, &line, nil, nil, false, DWORD(DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT), &block, nil, &startup, &process),
-              let running = process.hProcess else { return nil }
-        CloseHandle(process.hThread)
-        defer { CloseHandle(running) }
-        let address = UInt(bitPattern: running)
-        let ended = await withCheckedContinuation { over in
-            Thread.detachNewThread { over.resume(returning: WaitForSingleObject(HANDLE(bitPattern: address), 40_000) == WAIT_OBJECT_0) }
-        }
-        var code = DWORD(0)
-        guard ended, GetExitCodeProcess(running, &code) else {
-            TerminateProcess(running, 1)
-            return nil
-        }
-        return code
     }
 
     @Test func thePaidCallLimitIsSignaledOnceByTheTransport() async throws {
@@ -358,6 +337,29 @@ struct WindowsAgentTestTests {
         #expect(transport.usage.limitExceeded)
         #expect(notified.withLock { $0 } == 1)
     }
+}
+
+/// Runs a program to its end, with no console and with `extra` in its environment. It gets no open file of the tests that run beside
+/// this one: Windows would not let them replace those files while it runs.
+func exitCode(of program: URL, _ arguments: [String], _ extra: [String: String]) async -> DWORD? {
+    let environment = ProcessInfo.processInfo.environment.merging(extra) { $1 }.map { "\($0)=\($1)\0" }.sorted().joined() + "\0"
+    var block = Array(environment.utf16), line = Array(([program.path] + arguments).map { "\"\($0)\"" }.joined(separator: " ").utf16) + [0]
+    var startup = STARTUPINFOW(), process = PROCESS_INFORMATION()
+    startup.cb = DWORD(MemoryLayout<STARTUPINFOW>.size)
+    guard CreateProcessW(nil, &line, nil, nil, false, DWORD(DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT), &block, nil, &startup, &process),
+          let running = process.hProcess else { return nil }
+    CloseHandle(process.hThread)
+    defer { CloseHandle(running) }
+    let address = UInt(bitPattern: running)
+    let ended = await withCheckedContinuation { over in
+        Thread.detachNewThread { over.resume(returning: WaitForSingleObject(HANDLE(bitPattern: address), 40_000) == WAIT_OBJECT_0) }
+    }
+    var code = DWORD(0)
+    guard ended, GetExitCodeProcess(running, &code) else {
+        TerminateProcess(running, 1)
+        return nil
+    }
+    return code
 }
 
 /// They open a pill of their own: a program has one, and these take turns with the others that do.

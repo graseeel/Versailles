@@ -22,6 +22,36 @@ struct WindowsUpdateInstall: Sendable {
         self.verify = verify
     }
 
+    private static var record: String {
+        #if DEBUG
+        if let test = ProcessInfo.processInfo.environment["VERSAILLES_INSTALL_RECORD"] { return test }
+        #endif
+        return "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{9F4C2D8E-4E7B-4B9E-A5C7-7D4F12B3E109}_is1"
+    }
+
+    /// Where the installer says that it put the app. It reads this same value to choose where the next version goes.
+    static func installedApp() -> URL? {
+        let key = wideString(record), name = wideString("Inno Setup: App Path")
+        var size = DWORD(0)
+        guard RegGetValueW(HKEY_CURRENT_USER, key, name, DWORD(RRF_RT_REG_SZ), nil, nil, &size) == ERROR_SUCCESS else { return nil }
+        var value = [WCHAR](repeating: 0, count: Int(size) / MemoryLayout<WCHAR>.size + 1)
+        guard RegGetValueW(HKEY_CURRENT_USER, key, name, DWORD(RRF_RT_REG_SZ), nil, &value, &size) == ERROR_SUCCESS else { return nil }
+        let path = String(decoding: value.prefix { $0 != 0 }, as: UTF16.self)
+        return path.isEmpty ? nil : URL(fileURLWithPath: path, isDirectory: true)
+    }
+
+    static func isSamePlace(_ one: URL, _ other: URL) -> Bool { one.path.caseInsensitiveCompare(other.path) == .orderedSame }
+
+    /// The note chooses no folder: it only has to agree with the two that an update touches, or it goes.
+    func pending() -> WindowsUpdateFolder.Exchange? {
+        guard let exchange = folder.exchange else { return nil }
+        guard Self.isSamePlace(exchange.app, app), Self.isSamePlace(exchange.folder, folder.previous) else {
+            try? folder.write(nil)
+            return nil
+        }
+        return exchange
+    }
+
     /// Signature, name and newer version, size and digest, in that order. Anything else: the download goes.
     func check(installer: URL, version: AppVersionNumber, size: Int, digest: String, list: Data, signature: Data) throws {
         guard verify(list, signature, publicKey) else { throw UpdateRefusal.brokenSignature }
@@ -100,7 +130,7 @@ struct WindowsUpdateInstall: Sendable {
         if reopen { try WindowsUpdateHandoff.askToReopen(folder) }
         try folder.write(exchange)
         try folder.clearConfirmed()
-        guard try WindowsUpdateHandoff.startFollowing(exchange, installer: installer) else {
+        guard try WindowsUpdateHandoff.startFollowing(in: folder, installer: installer, reopen: reopen) else {
             try? folder.write(nil)
             throw UpdateRefusal.installerDidNotStart
         }
@@ -119,19 +149,20 @@ struct WindowsUpdateInstall: Sendable {
     /// The new version did not open: the old folder goes back, and that version is not offered again.
     @discardableResult
     func undo(_ exchange: WindowsUpdateFolder.Exchange) -> Bool {
+        let previous = folder.previous
         do {
-            guard !folder.isSwapped(exchange.app), !folder.isSwapped(exchange.folder),
-                  WindowsSettings.installedVersion(beside: exchange.folder.appending(path: "Versailles.exe")) == exchange.from
+            guard !folder.isSwapped(app), !folder.isSwapped(previous),
+                  WindowsSettings.installedVersion(beside: previous.appending(path: "Versailles.exe")) == exchange.from
             else { throw UpdateRefusal.swapFailed }
             let damaged = folder.root.appending(path: "Versailles-update-damaged-" + UUID().uuidString)
-            if FileManager.default.fileExists(atPath: exchange.app.path) {
-                try FileManager.default.moveItem(at: exchange.app, to: damaged)
+            if FileManager.default.fileExists(atPath: app.path) {
+                try FileManager.default.moveItem(at: app, to: damaged)
             }
             do {
-                try FileManager.default.moveItem(at: exchange.folder, to: exchange.app)
+                try FileManager.default.moveItem(at: previous, to: app)
             } catch {
-                if FileManager.default.fileExists(atPath: damaged.path), !FileManager.default.fileExists(atPath: exchange.app.path) {
-                    try? FileManager.default.moveItem(at: damaged, to: exchange.app)
+                if FileManager.default.fileExists(atPath: damaged.path), !FileManager.default.fileExists(atPath: app.path) {
+                    try? FileManager.default.moveItem(at: damaged, to: app)
                 }
                 throw error
             }
@@ -145,17 +176,17 @@ struct WindowsUpdateInstall: Sendable {
         } catch { return false }
     }
 
-    func confirm(_ exchange: WindowsUpdateFolder.Exchange) throws {
-        guard !folder.isSwapped(exchange.folder) else { throw UpdateRefusal.swappedFolder }
+    func confirm() throws {
+        let previous = folder.previous
+        guard !folder.isSwapped(previous) else { throw UpdateRefusal.swappedFolder }
         try folder.write(nil)
-        if FileManager.default.fileExists(atPath: exchange.folder.path) { try FileManager.default.removeItem(at: exchange.folder) }
+        if FileManager.default.fileExists(atPath: previous.path) { try FileManager.default.removeItem(at: previous) }
         try folder.discardReady()
         try folder.clearConfirmed()
     }
 
     private func writeDisplayVersion(_ version: String) {
-        let key = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{9F4C2D8E-4E7B-4B9E-A5C7-7D4F12B3E109}_is1"
-        key.withCString(encodedAs: UTF16.self) { path in
+        Self.record.withCString(encodedAs: UTF16.self) { path in
             var handle: HKEY?
             guard RegOpenKeyExW(HKEY_CURRENT_USER, path, 0, REGSAM(KEY_SET_VALUE), &handle) == ERROR_SUCCESS, let handle
             else { return }

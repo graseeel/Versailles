@@ -1,0 +1,161 @@
+import Foundation
+import Testing
+import VersaillesRuntime
+@testable import VersaillesWindows
+import WinSDK
+
+/// Who chooses the folders, the version and the file of an update: the app and its installer, never the note between them.
+@Suite struct WindowsUpdateHandoffTests {
+    @Test func aNoteThatNamesAnotherFolderIsThrownAway() throws {
+        let bench = try Bench(running: "0.0.3", kept: "0.0.2")
+        defer { bench.end() }
+        let other = try bench.folderOfThePerson()
+        let install = try bench.install(running: "0.0.3")
+        for (app, copy) in [(other, bench.folder.previous), (bench.app, other), (other, other)] {
+            try bench.folder.write(.init(from: "0.0.2", to: "0.0.3", app: app, folder: copy))
+            #expect(install.pending() == nil)
+            #expect(bench.folder.exchange == nil)
+            #expect(WindowsUpdateHandoff.confirmIfOpen(install) == nil)
+        }
+        #expect(try bench.version(in: bench.app) == "0.0.3" && bench.version(in: bench.folder.previous) == "0.0.2")
+        #expect(bench.isWhole(other))
+    }
+
+    /// Even past `pending`, what is deleted and moved is not what the note says.
+    @Test func whatIsDeletedAndMovedNeverComesFromTheNote() throws {
+        for launches in [0, WindowsUpdateHandoff.launchLimit] {
+            let bench = try Bench(running: "0.0.3", kept: "0.0.2")
+            defer { bench.end() }
+            let other = try bench.folderOfThePerson()
+            let forged = WindowsUpdateFolder.Exchange(from: "0.0.2", to: launches == 0 ? "0.0.4" : "0.0.3", app: other, folder: other)
+            let install = try bench.install(running: "0.0.3")
+            if launches == 0 {
+                #expect(!WindowsUpdateHandoff.begin(forged, current: install.current, install: install))
+                #expect(!FileManager.default.fileExists(atPath: bench.folder.previous.path))
+            } else {
+                #expect(install.undo(forged))
+                #expect(try bench.version(in: bench.app) == "0.0.2")
+            }
+            #expect(bench.isWhole(other))
+        }
+    }
+
+    @Test func theSamePlaceIsKnownInAnyLetterCaseAndWithOrWithoutTheLastBar() {
+        let place = URL(fileURLWithPath: #"C:\Users\ana\AppData\Local\Programs\Versailles"#, isDirectory: true)
+        #expect(WindowsUpdateInstall.isSamePlace(place, URL(fileURLWithPath: #"c:\users\ANA\AppData\Local\Programs\versailles\"#)))
+        #expect(!WindowsUpdateInstall.isSamePlace(place, URL(fileURLWithPath: #"C:\Users\ana\AppData\Local\Programs"#)))
+    }
+
+    // MARK: - The app itself, started from the copy
+
+    /// Beside the tests, in the folder of the build.
+    private static let program = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+        .appending(path: "VersaillesWinApp.exe")
+    private static let hasProgram = FileManager.default.fileExists(atPath: program.path)
+
+    /// The one that follows is not in the folder of the app: only the installer says where that is.
+    @Test(.enabled(if: hasProgram), .timeLimit(.minutes(1)))
+    func theCopyThatFollowsFindsTheAppAndRunsTheSignedInstaller() async throws {
+        let bench = try Bench(running: "0.0.2", kept: "0.0.2", program: Self.program)
+        defer { bench.end() }
+        try bench.record(bench.app)
+        try bench.ready("0.0.3", signedBy: PassingKey())
+        let exchange = WindowsUpdateFolder.Exchange(from: "0.0.2", to: "0.0.3", app: bench.app, folder: bench.folder.previous)
+        try bench.folder.write(exchange)
+        #expect(await bench.follow() == 0)
+        #expect(bench.folder.exchange == exchange, "it stays until the new version says that it opened")
+        #expect(bench.folder.refused == nil && FileManager.default.fileExists(atPath: bench.folder.previous.path), "nothing was put back")
+    }
+
+    enum Forgery: CaseIterable { case app, copy, olderThanItIs, notInstalled, installedElsewhere }
+
+    @Test(.enabled(if: hasProgram), .timeLimit(.minutes(1)), arguments: Forgery.allCases)
+    func theCopyThatFollowsThrowsAForgedNoteAway(_ forgery: Forgery) async throws {
+        let bench = try Bench(running: "0.0.3", kept: "0.0.3", program: Self.program)
+        defer { bench.end() }
+        let other = try bench.folderOfThePerson(), previous = bench.folder.previous
+        if forgery != .notInstalled { try bench.record(forgery == .installedElsewhere ? other : bench.app) }
+        let to = forgery == .olderThanItIs ? "0.0.2" : "0.0.4"
+        try bench.ready(to, signedBy: PassingKey())
+        try bench.folder.write(.init(from: forgery == .olderThanItIs ? "0.0.1" : "0.0.3", to: to,
+                                     app: forgery == .app ? other : bench.app, folder: forgery == .copy ? other : previous))
+        #expect(await bench.follow() == 1)
+        #expect((bench.folder.exchange == nil) == (forgery != .notInstalled))
+        #expect(try bench.version(in: bench.app) == "0.0.3" && bench.version(in: previous) == "0.0.3")
+        #expect(bench.isWhole(other))
+    }
+
+    /// An app, its copy and the folder of the updates, all in a folder of their own.
+    private struct Bench {
+        let root = FileManager.default.temporaryDirectory.appending(path: "handoff-" + UUID().uuidString)
+        let record = "Software\\VersaillesTests-" + UUID().uuidString
+        let folder: WindowsUpdateFolder
+        var app: URL { root.appending(path: "app", directoryHint: .isDirectory) }
+
+        init(running: String, kept: String, program: URL? = nil) throws {
+            let data = root.appending(path: "Versailles"), name = "Update-" + UUID().uuidString
+            folder = WindowsUpdateFolder(root: data.appending(path: name, directoryHint: .isDirectory))
+            try folder.prepare()
+            try Data(name.utf8).write(to: data.appending(path: "update-folder"))
+            for (place, version) in [(app, running), (folder.previous, kept)] {
+                try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+                try Data(version.utf8).write(to: place.appending(path: "version.txt"))
+                try Data(version.utf8).write(to: place.appending(path: "Versailles.exe"))
+            }
+            if let program {
+                let copy = folder.previous.appending(path: "Versailles.exe")
+                try FileManager.default.removeItem(at: copy)
+                try FileManager.default.copyItem(at: program, to: copy)
+            }
+        }
+
+        func end() {
+            try? FileManager.default.removeItem(at: root)
+            RegDeleteTreeW(HKEY_CURRENT_USER, wideString(record))
+        }
+
+        func install(running version: String) throws -> WindowsUpdateInstall {
+            WindowsUpdateInstall(folder: folder, current: try #require(AppVersionNumber(version)), publicKey: [], app: app,
+                                 verify: { _, _, _ in true })
+        }
+
+        func version(in place: URL) throws -> String { try String(contentsOf: place.appending(path: "version.txt"), encoding: .utf8) }
+
+        func folderOfThePerson() throws -> URL {
+            let other = root.appending(path: "documents", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+            try Data("keep".utf8).write(to: other.appending(path: "keep.txt"))
+            return other
+        }
+
+        func isWhole(_ other: URL) -> Bool {
+            (try? FileManager.default.contentsOfDirectory(atPath: other.path)) == ["keep.txt"]
+        }
+
+        /// The installer is the command prompt of Windows: with nothing to read it leaves at once, and says that all went well.
+        @discardableResult
+        func ready(_ version: String, signedBy key: PassingKey? = nil) throws -> URL {
+            try FileManager.default.createDirectory(at: folder.ready, withIntermediateDirectories: true)
+            let installer = folder.installer(named: "Versailles-Setup-\(version).exe")
+            try FileManager.default.copyItem(at: URL(fileURLWithPath: #"C:\Windows\System32\cmd.exe"#), to: installer)
+            let list = Data("\(try #require(WindowsVoiceModels.sha256(installer)))  \(installer.lastPathComponent)\n".utf8)
+            try list.write(to: folder.installer(named: installer.lastPathComponent + ".sha256"))
+            try (key?.sign(list) ?? Data("x".utf8)).write(to: folder.installer(named: installer.lastPathComponent + ".sha256.sig"))
+            if let key { try folder.writePublicKey(key.publicKey.map { String(format: "%02x", $0) }.joined()) }
+            return installer
+        }
+
+        /// As the installer writes it.
+        func record(_ app: URL) throws {
+            let path = wideString(app.path.replacingOccurrences(of: "/", with: "\\"))
+            try #require(RegSetKeyValueW(HKEY_CURRENT_USER, wideString(record), wideString("Inno Setup: App Path"), DWORD(REG_SZ), path,
+                                         DWORD(path.count * MemoryLayout<WCHAR>.size)) == ERROR_SUCCESS)
+        }
+
+        /// Starts the copy as the old version does when it leaves, and gives its exit code. No process has the number 1: it already left.
+        func follow() async -> DWORD? {
+            await exitCode(of: folder.previous.appending(path: "Versailles.exe"), [WindowsUpdateHandoff.follow, "1"],
+                           ["LOCALAPPDATA": root.path, "VERSAILLES_INSTALL_RECORD": record])
+        }
+    }
+}

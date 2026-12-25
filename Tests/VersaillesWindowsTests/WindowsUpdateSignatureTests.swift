@@ -163,15 +163,15 @@ import WinSDK
         let root = FileManager.default.temporaryDirectory.appending(path: "roll-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let app = root.appending(path: "app")
-        let previous = root.appending(path: "previous")
+        let folder = WindowsUpdateFolder(root: root.appending(path: "Updates"))
+        try folder.prepare()
+        let previous = folder.previous
         try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: previous, withIntermediateDirectories: true)
         try Data("new".utf8).write(to: app.appending(path: "Versailles.exe"))
         try Data("old".utf8).write(to: previous.appending(path: "Versailles.exe"))
         try Data("0.0.3".utf8).write(to: app.appending(path: "version.txt"))
         try Data("0.0.2".utf8).write(to: previous.appending(path: "version.txt"))
-        let folder = WindowsUpdateFolder(root: root.appending(path: "Updates"))
-        try folder.prepare()
         let current = try #require(AppVersionNumber("0.0.3"))
         let install = WindowsUpdateInstall(folder: folder, current: current, publicKey: [], app: app,
                                            verify: { _, _, _ in true })
@@ -192,15 +192,16 @@ import WinSDK
     @Test func anInstallerChangedAfterTheOldAppLeavesIsNotRun() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "recheck-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let app = root.appending(path: "app"), previous = root.appending(path: "previous")
+        let app = root.appending(path: "app")
+        let folder = WindowsUpdateFolder(root: root.appending(path: "Updates"))
+        try folder.prepare()
+        let previous = folder.previous
         try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: previous, withIntermediateDirectories: true)
         try Data("new".utf8).write(to: app.appending(path: "Versailles.exe"))
         try Data("old".utf8).write(to: previous.appending(path: "Versailles.exe"))
         try Data("0.0.3".utf8).write(to: app.appending(path: "version.txt"))
         try Data("0.0.2".utf8).write(to: previous.appending(path: "version.txt"))
-        let folder = WindowsUpdateFolder(root: root.appending(path: "Updates"))
-        try folder.prepare()
         try FileManager.default.createDirectory(at: folder.ready, withIntermediateDirectories: true)
         let name = "Versailles-Setup-0.0.3.exe"
         let installer = folder.installer(named: name)
@@ -216,7 +217,7 @@ import WinSDK
         let exchange = WindowsUpdateFolder.Exchange(from: "0.0.2", to: "0.0.3", app: app, folder: previous, reopen: true)
         try folder.write(exchange)
         var runs = 0, opened: [URL] = []
-        let ending = WindowsUpdateHandoff.followed(exchange, after: 1, installer: installer, reopen: true,
+        let ending = WindowsUpdateHandoff.followed(exchange, after: 1, reopen: true,
                                                    install: install, world: .init(isAlive: { _ in
             try? Data("trocado".utf8).write(to: installer)
             return false
@@ -231,15 +232,16 @@ import WinSDK
     @Test func anInstallerThatFailsBringsTheOldFolderBack() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "follow-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let app = root.appending(path: "app"), previous = root.appending(path: "previous")
+        let app = root.appending(path: "app")
+        let folder = WindowsUpdateFolder(root: root.appending(path: "Updates"))
+        try folder.prepare()
+        let previous = folder.previous
         try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: previous, withIntermediateDirectories: true)
         try Data("new".utf8).write(to: app.appending(path: "Versailles.exe"))
         try Data("old".utf8).write(to: previous.appending(path: "Versailles.exe"))
         try Data("0.0.3".utf8).write(to: app.appending(path: "version.txt"))
         try Data("0.0.2".utf8).write(to: previous.appending(path: "version.txt"))
-        let folder = WindowsUpdateFolder(root: root.appending(path: "Updates"))
-        try folder.prepare()
         try FileManager.default.createDirectory(at: folder.ready, withIntermediateDirectories: true)
         let name = "Versailles-Setup-0.0.3.exe"
         let installer = folder.installer(named: name)
@@ -252,12 +254,14 @@ import WinSDK
                                            verify: { _, _, _ in true })
         let exchange = WindowsUpdateFolder.Exchange(from: "0.0.2", to: "0.0.3", app: app, folder: previous, reopen: true)
         try folder.write(exchange)
-        var opened: [URL] = []
-        let ending = WindowsUpdateHandoff.followed(exchange, after: 1, installer: root.appending(path: "setup.exe"), reopen: true,
+        var opened: [URL] = [], ran: [URL] = []
+        let ending = WindowsUpdateHandoff.followed(exchange, after: 1, reopen: true,
                                                    install: install, world: .init(isAlive: { _ in false },
                                                                                   open: { opened.append($0); return true },
-                                                                                  runInstaller: { _, _ in false }, pause: {}))
+                                                                                  runInstaller: { file, _ in ran.append(file); return false },
+                                                                                  pause: {}))
         #expect(ending == .putBack)
+        #expect(ran == [installer])
         #expect(opened == [app])
         #expect(try String(contentsOf: app.appending(path: "version.txt"), encoding: .utf8) == "0.0.2")
         #expect(folder.refused == AppVersionNumber("0.0.3"))

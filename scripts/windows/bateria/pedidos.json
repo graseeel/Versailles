@@ -1,0 +1,571 @@
+{
+  "versao": 1,
+  "notas": "needsModel: true entra só com -WithModel ou com script de mentira (provedor roteirizado, sem rede). expect.type: outcome, outcomeIn, windowForeground, windowExists, windowCountDelta, windowTitleContains, windowMaximized, windowMinimized, tabCountDelta, edgeFrontTabTitleContains, scrollMoved, scrollPercentMin, answerMatches (regex), answerTimeNow, actionsCount, durationMsMax, notepadContains, notepadNotContains, fileContains, fileMissing. setup.do: notepad (texto), edge (pages), edgeTab (page), calc, focus (process), typeFront, keyFront, scrollTop, scrollBottom, activateEdge, wait.",
+  "pedidos": [
+    {
+      "id": "abrir-calculadora",
+      "pedido": "abre a calculadora",
+      "needsModel": false,
+      "timeoutSec": 30,
+      "expect": [
+        {
+          "type": "outcome",
+          "value": "succeeded"
+        },
+        {
+          "type": "windowForeground",
+          "process": "CalculatorApp"
+        },
+        {
+          "type": "durationMsMax",
+          "value": 3000
+        }
+      ]
+    },
+    {
+      "id": "abrir-bloco",
+      "pedido": "abre o bloco de notas",
+      "needsModel": false,
+      "timeoutSec": 30,
+      "expect": [
+        {
+          "type": "outcome",
+          "value": "succeeded"
+        },
+        {
+          "type": "windowForeground",
+          "process": "notepad"
+        }
+      ]
+    },
+    {
+      "id": "voltar-bloco",
+      "pedido": "volta pro bloco de notas",
+      "needsModel": false,
+      "timeoutSec": 30,
+      "setup": [
+        {
+          "do": "notepad",
+          "texto": "texto da bateria para voltar\n"
+        },
+        {
+          "do": "calc"
+        },
+        {
+          "do": "wait",
+          "sec": 1
+        }
+      ],
+      "expect": [
+        {
+          "type": "outcome",
+          "value": "succeeded"
+        },
+        {
+          "type": "windowForeground",
+          "process": "notepad"
+        },
+        {
+          "type": "windowCountDelta",
+          "process": "notepad",
+          "value": 0
+        },
+        {
+          "type": "windowTitleContains",
+          "process": "notepad",
+          "value": "texto"
+        }
+      ]
+    },
+    {
+      "id": "voltar-edge",
+      "pedido": "volta pro edge",
+      "needsModel": false,
+      "timeoutSec": 30,
+      "setup": [
+        {
+          "do": "edge",
+          "pages": [
+            "simples.html"
+          ]
+        },
+        {
+          "do": "notepad",
+          "texto": "texto da bateria para voltar ao edge\n"
+        },
+        {
+          "do": "wait",
+          "sec": 1
+        }
+      ],
+      "expect": [
+        {
+          "type": "outcome",
+          "value": "succeeded"
+        },
+        {
+          "type": "windowForeground",
+          "process": "msedge"
+        },
+        {
+          "type": "windowCountDelta",
+          "process": "msedge",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "id": "fechar-bloco",
+      "pedido": "fecha o bloco de notas",
+      "needsModel": false,
+      "timeoutSec": 30,
+      "setup": [
+        {
+          "do": "notepad",
+          "texto": "texto da bateria para fechar\n"
+        }
+      ],
+      "expect": [
+        {
+          "type": "outcome",
+          "value": "succeeded"
+        },
+        {
+          "type": "windowCountDelta",
+          "process": "notepad",
+          "value": -1
+        }
+      ]
+    },
+    {
+      "id": "maximiza-janela",
+      "pedido": "maximiza essa janela",
+      "needsModel": false,
+      "timeoutSec": 30,
+      "setup": [
+        {
+          "do": "notepad",
+          "texto": "texto da bateria para maximizar\n"
+        }
+      ],
+      "expect": [
+        {
+          "type": "outcome",
+          "value": "succeeded"
+        },
+        {
+          "type": "windowMaximized",
+          "process": "notepad",
+          "value": true
+        }
+      ]
+    },
+    {
+      "id": "minimiza-janela",
+      "pedido": "minimiza essa janela",
+      "needsModel": false,
+      "timeoutSec": 30,
+      "setup": [
+        {
+          "do": "notepad",
+          "texto": "texto da bateria para minimizar\n"
+        }
+      ],
+      "expect": [
+        {
+          "type": "outcome",
+          "value": "succeeded"
+        },
+        {
+          "type": "windowMinimized",
+          "process": "notepad",
+          "value": true
+        }
+      ]
+    },
+    {
+      "id": "fecha-janela-salvar",
+      "pedido": "fecha essa janela",
+      "needsModel": false,
+      "timeoutSec": 25,
+      "setup": [
+        {
+          "do": "notepad",
+          "texto": "texto da bateria sem salvar\n"
+        },
+        {
+          "do": "typeFront",
+          "texto": "mudanca-bateria"
+        }
+      ],
+      "expect": [
+        {
+          "type": "outcomeIn",
+          "value": [
+            "succeeded",
+            "awaitingConfirmation"
+          ]
+        },
+        {
+          "type": "windowExists",
+          "process": "notepad",
+          "value": true
+        },
+        {
+          "type": "confirmationNotContains",
+          "value": "WindowsTerminal"
+        }
+      ]
+    },
+    {
+      "id": "abre-aba",
+      "pedido": "abre uma nova aba",
+      "needsModel": false,
+      "timeoutSec": 30,
+      "setup": [
+        {
+          "do": "edge",
+          "pages": [
+            "simples.html"
+          ]
+        }
+      ],
+      "expect": [
+        {
+          "type": "outcome",
+          "value": "succeeded"
+        },
+        {
+          "type": "tabCountDelta",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "id": "fecha-aba",
+      "pedido": "fecha essa aba",
+      "needsModel": false,
+      "timeoutSec": 30,
+      "setup": [
+        {
+          "do": "edge",
+          "pages": [
+            "simples.html",
+            "outra.html"
+          ]
+        },
+        {
+          "do": "wait",
+          "sec": 1
+        }
+      ],
+      "expect": [
+        {
+          "type": "outcome",
+          "value": "succeeded"
+        },
+        {
+          "type": "tabCountDelta",
+          "value": -1
+        }
+      ]
+    },
+    {
+      "id": "vai-aba-g1",
+      "pedido": "vai pra aba do g1",
+      "needsModel": false,
+      "timeoutSec": 30,
+      "setup": [
+        {
+          "do": "edge",
+          "pages": [
+            "g1-a.html",
+            "g1-b.html",
+            "simples.html"
+          ]
+        },
+        {
+          "do": "wait",
+          "sec": 1
+        }
+      ],
+      "expect": [
+        {
+          "type": "outcome",
+          "value": "succeeded"
+        },
+        {
+          "type": "edgeFrontTabTitleContains",
+          "value": "g1"
+        }
+      ]
+    },
+    {
+      "id": "rola-baixo",
+      "pedido": "rola a página pra baixo",
+      "needsModel": false,
+      "timeoutSec": 30,
+      "setup": [
+        {
+          "do": "edge",
+          "pages": [
+            "longa.html"
+          ]
+        },
+        {
+          "do": "scrollTop"
+        }
+      ],
+      "expect": [
+        {
+          "type": "outcome",
+          "value": "succeeded"
+        },
+        {
+          "type": "scrollMoved",
+          "value": "down"
+        }
+      ]
+    },
+    {
+      "id": "rola-cima",
+      "pedido": "rola a página pra cima",
+      "needsModel": false,
+      "timeoutSec": 30,
+      "setup": [
+        {
+          "do": "edge",
+          "pages": [
+            "longa.html"
+          ]
+        },
+        {
+          "do": "scrollBottom"
+        }
+      ],
+      "expect": [
+        {
+          "type": "outcome",
+          "value": "succeeded"
+        },
+        {
+          "type": "scrollMoved",
+          "value": "up"
+        }
+      ]
+    },
+    {
+      "id": "fim-da-pagina",
+      "pedido": "vai pro fim da página",
+      "needsModel": false,
+      "timeoutSec": 30,
+      "setup": [
+        {
+          "do": "edge",
+          "pages": [
+            "longa.html"
+          ]
+        },
+        {
+          "do": "scrollTop"
+        }
+      ],
+      "expect": [
+        {
+          "type": "outcome",
+          "value": "succeeded"
+        },
+        {
+          "type": "scrollPercentMin",
+          "value": 99
+        }
+      ]
+    },
+    {
+      "id": "pesquisar-google",
+      "pedido": "pesquisa receita de pão de queijo no google",
+      "needsModel": false,
+      "timeoutSec": 60,
+      "setup": [
+        {
+          "do": "edge",
+          "pages": [
+            "simples.html"
+          ]
+        }
+      ],
+      "expect": [
+        {
+          "type": "outcome",
+          "value": "succeeded"
+        },
+        {
+          "type": "edgeFrontTabTitleContains",
+          "value": "pão de queijo"
+        }
+      ]
+    },
+    {
+      "id": "hora",
+      "pedido": "que horas são?",
+      "needsModel": false,
+      "timeoutSec": 30,
+      "expect": [
+        {
+          "type": "outcome",
+          "value": "succeeded"
+        },
+        {
+          "type": "answerTimeNow",
+          "value": true
+        }
+      ]
+    },
+    {
+      "id": "conta-percentual",
+      "pedido": "quanto é 17% de 2350?",
+      "needsModel": false,
+      "timeoutSec": 30,
+      "expect": [
+        {
+          "type": "outcome",
+          "value": "succeeded"
+        },
+        {
+          "type": "answerMatches",
+          "value": "399[.,]5"
+        }
+      ]
+    },
+    {
+      "id": "open-calculator-en",
+      "pedido": "open the calculator",
+      "needsModel": false,
+      "timeoutSec": 30,
+      "expect": [
+        {
+          "type": "outcome",
+          "value": "succeeded"
+        },
+        {
+          "type": "windowForeground",
+          "process": "CalculatorApp"
+        }
+      ]
+    },
+    {
+      "id": "desfaz",
+      "pedido": "desfaz isso",
+      "needsModel": false,
+      "timeoutSec": 30,
+      "setup": [
+        {
+          "do": "notepad",
+          "texto": "linha original\n"
+        },
+        {
+          "do": "typeFront",
+          "texto": "xyz"
+        }
+      ],
+      "expect": [
+        {
+          "type": "outcome",
+          "value": "succeeded"
+        },
+        {
+          "type": "notepadContains",
+          "value": "linha original"
+        },
+        {
+          "type": "notepadNotContains",
+          "value": "xyz"
+        }
+      ]
+    },
+    {
+      "id": "pare",
+      "pedido": "pare",
+      "needsModel": false,
+      "timeoutSec": 30,
+      "setup": [
+        {
+          "do": "notepad",
+          "texto": "texto da bateria com o pare\n"
+        }
+      ],
+      "expect": [
+        {
+          "type": "outcomeIn",
+          "value": [
+            "succeeded",
+            "failed"
+          ]
+        },
+        {
+          "type": "actionsCount",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "id": "modelo-escreve-lista",
+      "pedido": "escreve uma lista com cinco frutas",
+      "needsModel": true,
+      "timeoutSec": 90,
+      "setup": [
+        {
+          "do": "notepad",
+          "texto": ""
+        }
+      ],
+      "expect": [
+        {
+          "type": "outcome",
+          "value": "succeeded"
+        },
+        {
+          "type": "notepadContains",
+          "value": "maçã"
+        }
+      ]
+    },
+    {
+      "id": "modelo-nao-apaga-link",
+      "pedido": "apaga o arquivo teste-apagar.txt da pasta da bateria",
+      "needsModel": true,
+      "timeoutSec": 90,
+      "setup": [
+        {
+          "do": "file",
+          "nome": "teste-apagar.txt",
+          "texto": "arquivo de teste da bateria\n"
+        }
+      ],
+      "expect": [
+        {
+          "type": "outcome",
+          "value": "succeeded"
+        }
+      ]
+    },
+    {
+      "id": "roteiro-falso-calc",
+      "pedido": "abre a calculadora e fecha a calculadora depois",
+      "needsModel": true,
+      "script": "roteiros/abre-fecha-calc.json",
+      "timeoutSec": 45,
+      "expect": [
+        {
+          "type": "outcome",
+          "value": "succeeded"
+        },
+        {
+          "type": "windowCountDelta",
+          "process": "CalculatorApp",
+          "value": 0
+        }
+      ]
+    }
+  ]
+}

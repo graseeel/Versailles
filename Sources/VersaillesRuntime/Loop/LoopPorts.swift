@@ -460,6 +460,9 @@ public struct StepGateContextEnrichment: Sendable {
     /// Those of `sensitiveFlows` that only a word in the name of the page suggests: the gate asks for them like for any
     /// other, and nothing said before is forgotten because of them.
     public var hintedFlows: Set<SensitiveFlow> = []
+    /// Those of `sensitiveFlows` whose word is surely only of a headline: a post, the news, a product, and nothing on the page that pays.
+    /// Words that may be for somebody else go to a model there, and on no other page about money. Whatever is in doubt is not here.
+    public var headlineFlows: Set<SensitiveFlow> = []
     public var expectedConfirmationTerms: [String]
     public var url: URL?
     /// True when the front app is a web page (a browser, or an app showing an `AXWebArea`), even when its

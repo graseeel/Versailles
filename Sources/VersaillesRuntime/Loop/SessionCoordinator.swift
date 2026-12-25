@@ -1408,9 +1408,11 @@ public actor SessionCoordinator {
         let pendingSpeculation = self.pendingPreparedRoute
         self.pendingPreparedRoute = nil
 
-        // "Versailles recebeu dez milhões de visitantes": the name was only the subject, and nothing is asked. Over the sound of this Mac, a
-        // remark with the order only after it may be a video's ("Versailles, acabou o café, abre o site").
-        if transcript.origin == .wakePhrase, CalledByName.tellsAboutTheName(transcript.text) || transcript.mayBeTheLoudspeaker
+        // "Versailles recebeu dez milhões de visitantes": the name was only the subject, and nothing is asked. "Versailles, arrasou" is said
+        // to it. Over the sound of this Mac, that and a remark with the order only after it may be a video's ("Versailles, acabou o café,
+        // abre o site").
+        if transcript.origin == .wakePhrase, CalledByName.tellsAboutTheName(transcript.text)
+            && (transcript.mayBeTheLoudspeaker || SmallTalk.read(transcript.text) == nil) || transcript.mayBeTheLoudspeaker
             && CalledByName.reading(of: transcript.text, paused: true) != .request && LongerSentence.asksAfterARemark(transcript.text) {
             diagnose("set aside reason=aboutTheName")
             await dependencies.router.cancelSpeculation()
@@ -2663,6 +2665,18 @@ public actor SessionCoordinator {
         typedIntoHiddenFields.reset()
         turnScenes.removeAll()
 
+        // Nobody said that these are for the assistant: only the model takes them (`executePlannerLoop`), and nothing here answers them.
+        // Until it does nothing says that there is a request: an answer being read stays, and the open window is not renewed. For any
+        // other words there is one from here on, the ones answered without leaving this function too: the application goes on
+        // listening only after a turn that was seen to think or to act.
+        let isUnaddressed = transcript.goesOn == .perhaps
+        if !pausesPlayer {
+            if !isUnaddressed { await transition(to: .thinking, detail: nil, expectedGeneration: generation) }
+            // Logged from here, not from the main thread that logs "session state=thinking": the two apart show a busy
+            // main thread (field test 1.6, 21/12/2026: 3.0 s from the Enter to "thinking").
+            diagnoseMark("thinking")
+        }
+
         // "Cancela" or "deixa pra lá" to the model's question ends the request here; the model is not asked again. A bare
         // "não" goes to the model, and `currentRequestText` no longer releases what was asked before it.
         if whichOne?.reply == .refuses || continuedQuestion != nil && RequestRefusal.dropsRequest(transcript.text) {
@@ -2684,8 +2698,6 @@ public actor SessionCoordinator {
             return
         }
 
-        // Nobody said that these are for the assistant: only the model takes them, and nothing here answers them.
-        let isUnaddressed = transcript.goesOn == .perhaps
         if createdItemApplication == nil, continuedQuestion == nil, !transcript.continuesLastAction, !isUnaddressed,
            await answerGoingOn(transcript, turnID: turnID, generation: generation) { return }
         if createdItemApplication == nil, continuedQuestion == nil, !transcript.continuesLastAction, !isUnaddressed,
@@ -2713,13 +2725,6 @@ public actor SessionCoordinator {
         let ofTheirText = isANewRequest && asked == nil ? whatIsAskedOfTheirText(transcript) : nil
         let isAboutAText = writing != nil || ofTheirText != nil
         let asSaid = transcript
-
-        // Words that may be for somebody else are a request once the model takes them (`executePlannerLoop`). Until then nothing says
-        // that there is one: an answer being read stays, and the open window is not renewed.
-        if !isUnaddressed { await transition(to: .thinking, detail: nil, expectedGeneration: generation) }
-        // Logged from here, not from the main thread that logs "session state=thinking": the two apart show a busy
-        // main thread (field test 1.6, 21/12/2026: 3.0 s from the Enter to "thinking").
-        diagnoseMark("thinking")
 
         do {
             try Task.checkCancellation()
@@ -3089,7 +3094,7 @@ public actor SessionCoordinator {
         await dependencies.router.cancelSpeculation()
         diagnose("small talk")
         launchDetachedTeardownIfActive(generation: generation)
-        let reply = dependencies.recentRequest.conversation.reply(to: talk)
+        let reply = dependencies.recentRequest.conversation.reply(to: talk, now: timeSource.now())
         turnIsSmallTalk = true
         await drawing?.value
         guard canContinueGeneration(generation) else { return true }
@@ -3233,7 +3238,8 @@ public actor SessionCoordinator {
         if let reference = line.range(of: #"@[^\s"]+"#, options: .regularExpression) {
             line.replaceSubrange(reference, with: turnScenes[entry.stepID]?.targetName.map { "\"\($0.prefix(40))\"" } ?? "a control")
         }
-        return String(line.prefix(80))
+        // An address is longer than what it says, and "Cambar%C3%A1+do+" is no place: what was searched for is kept whole.
+        return String(line.prefix(line.hasPrefix("open-url ") ? 240 : 80))
     }
 
     /// Routes the request from `observation` and runs the chosen route.
@@ -3276,8 +3282,8 @@ public actor SessionCoordinator {
             var isPrivate = Self.isPrivate(observation), forgets = isPrivate
             if !isPrivate, let provider = dependencies.gateContextEnrichmentProvider {
                 let page = await Self.look(at: observation.snapshot, provider)
-                // A word in the name of the page is enough to keep words in doubt from a model.
-                isPrivate = !page.sensitiveFlows.isDisjoint(with: Self.moneyFlows)
+                // A word in the name of the page is enough to keep words in doubt from a model, unless it is only of a headline.
+                isPrivate = !page.sensitiveFlows.subtracting(page.headlineFlows).isDisjoint(with: Self.moneyFlows)
                 forgets = Self.isOfMoney(page)
             }
             if isPrivate {

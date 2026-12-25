@@ -115,18 +115,70 @@ enum WebPageClassifier {
     /// Whether a part of the address is a checkout ("/carrinho", "/finalizar-compra", "pay.example.com") and no headline that
     /// has such a word in it ("/quem-deve-pagar-o-iptu").
     static func isCheckoutAddress(_ url: URL) -> Bool {
-        let parts = (url.host?.split(separator: ".").map(String.init) ?? []) + url.pathComponents
-            + (url.fragment?.split(separator: "/").map(String.init) ?? [])
-        return parts.contains { part in
+        addressParts(url).contains { part in
             let words = normalized(part).split(separator: " ").map(String.init).filter { !$0.contains(where: \.isNumber) }
             return words.contains(where: checkoutWords.contains) && words.allSatisfy { checkoutWords.contains($0) || besideCheckout.contains($0) }
         }
+    }
+
+    private static func addressParts(_ url: URL) -> [String] {
+        (url.host?.split(separator: ".").map(String.init) ?? []) + url.pathComponents + (url.fragment?.split(separator: "/").map(String.init) ?? [])
     }
 
     private static let besideCheckout: Set<String> = [
         "compra", "compras", "pedido", "order", "shopping", "de", "do", "da", "of", "my", "meu", "minha", "secure", "step", "etapa",
         "one", "page", "onepage", "html", "htm", "php", "aspx", "jsp",
     ]
+
+    // MARK: Only a headline
+
+    /// Whether the word of paying is surely only of a headline: a post, the news, a product. What a model would be shown is looked at
+    /// whole, and any doubt says no: an address nobody read, a name that says little more than where one pays, a password, a card, the
+    /// summary of an order, or a button that pays, even one that waits for the form.
+    static func isOnlyAHeadline(url: URL?, title: String?, snapshot: AccessibilitySnapshot) -> Bool {
+        guard let url, let title, !addressParts(url).contains(where: { isTheNameOfAPayment($0) }), !isTheTitleOfAPayment(title) else { return false }
+        return !snapshot.elements.contains { element in
+            ComposerNeighborhood.isPayButton(element, offers: false) || asksHowToPay(element) || tellsOfAPayment(element)
+                || isTextInput(element) && (element.subrole == "AXSecureTextField" || PaymentAndIdentityData.isBlockedField(element, flows: [.checkout])
+                    || ConfirmationCategoryPolicy.isPaymentDetail(element))
+        }
+    }
+
+    /// "Pagamento | Loja", "Carrinho (3) - Loja", "Loja: Finalizar compra", "Pagar boleto - Banco". After a colon only the bare name counts:
+    /// "Pagamento por aproximação: como funciona" is a headline.
+    private static func isTheTitleOfAPayment(_ title: String) -> Bool {
+        let parts = title.replacingOccurrences(of: #"\s[-–—/·•:»]+\s|\s*\|\s*"#, with: "\n", options: .regularExpression).split(separator: "\n")
+        return parts.contains { isTheNameOfAPayment(String($0)) || $0.split(separator: ":").contains { isTheNameOfAPayment(String($0), besides: 0) } }
+    }
+
+    /// Whether `part` has a word of paying and says at most `besides` other things, which a headline does ("Quem deve pagar o IPTU"). A cart
+    /// may be any: "Carrinho de bebê" is already something else.
+    private static func isTheNameOfAPayment(_ part: String, besides: Int = 1) -> Bool {
+        let words = normalized(part).split(separator: " ").map(String.init).filter { !$0.contains(where: \.isNumber) }
+        let paying = words.filter(checkoutWords.contains)
+        guard !paying.isEmpty else { return false }
+        let others = words.filter { !checkoutWords.contains($0) && !besideCheckout.contains($0) && !linking.contains($0) && !SubscriptionButton.isAWayToPay($0) }
+        return others.count <= (paying.allSatisfy(carts.contains) ? 0 : besides)
+    }
+
+    private static let carts: Set<String> = ["cart", "basket", "carrinho", "sacola"]
+    private static let linking: Set<String> = [
+        "o", "a", "os", "as", "e", "um", "uma", "dos", "das", "em", "no", "na", "por", "para", "pra", "com", "seu", "sua", "the", "an", "and", "to", "for", "in", "on",
+        "with", "your",
+    ]
+
+    /// The words of a label. In a sentence somebody may only tell of a payment, unless there is a card in it. "Formas de pagamento", at the
+    /// foot of a store, is not of one going on.
+    private static func tellsOfAPayment(_ element: ScreenElement) -> Bool {
+        guard !isTextInput(element) else { return false }
+        return [element.title, element.label, element.value].contains { text in
+            guard let text else { return false }
+            guard text.split(maxSplits: labelWords, whereSeparator: \.isWhitespace).count <= labelWords else { return SubscriptionButton.namesACard(text) }
+            return SubscriptionButton.tellsOfAPayment(text) && !waysOfAStore.contains(normalized(text))
+        }
+    }
+    private static let labelWords = 6
+    private static let waysOfAStore: Set<String> = ["formas de pagamento", "metodos de pagamento", "meios de pagamento", "payment methods"]
 
     /// Labels only, never what was typed or chosen there.
     private static func asksHowToPay(_ element: ScreenElement) -> Bool {

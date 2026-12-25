@@ -69,7 +69,13 @@ public final class RecentConversation: Sendable {
         /// A question that was searched for is still what the next one goes on with, and "there" is not the search page.
         var isAboutAnAnswer: Bool {
             guard case let .did(steps) = outcome else { return isAnswer }
-            return steps.count == 1 && steps[0].hasPrefix("open-url ") && StandaloneQuestion.searchWords(said).isQuestion
+            return steps.count == 1 && steps[0].hasPrefix("open-url ") && StandaloneQuestion.searchWords(said).isQuestion || searchedFor != nil
+        }
+        /// What the web was searched for, when that is all that was done. "E em Cambará do Sul", with no "?" from the recognizer, was asked too.
+        var searchedFor: String? {
+            guard case let .did(steps) = outcome, steps.count == 1, steps[0].hasPrefix("open-url "),
+                  let page = URL(string: String(steps[0].dropFirst("open-url ".count))) else { return nil }
+            return UncertainAnswer.wordsSearched(page).flatMap { $0.isEmpty ? nil : $0 }
         }
     }
 
@@ -149,6 +155,8 @@ public final class RecentConversation: Sendable {
         var notForIt = 0
         /// How many times small talk was answered, for the next reply to be another.
         var replies = 0
+        /// When it last got more than a word back ("quem é você?"). That is no exchange, and who thanks for it is still talking to it.
+        var talkedAt: ContinuousClock.Instant?
         /// How many times all of it was forgotten.
         var forgotten = 0
         /// How many of those ended the conversation.
@@ -156,7 +164,7 @@ public final class RecentConversation: Sendable {
         /// How many times only the exchanges up to then were (`forgetExchanges`).
         var cleared = 0
 
-        /// Only the counts stay.
+        /// Only the counts stay, and that it was talked to.
         mutating func drop() { (exchanges, at, notForIt) = ([], nil, 0) }
     }
 
@@ -250,6 +258,7 @@ public final class RecentConversation: Sendable {
     public func forget() {
         box.with { kept in
             kept.drop()
+            kept.talkedAt = nil
             kept.forgotten += 1
             kept.ended += 1
         }
@@ -275,9 +284,11 @@ public final class RecentConversation: Sendable {
     var lastKept: ContinuousClock.Instant? { box.with { $0.at } }
 
     /// Small talk is no exchange: "menos 200", after "muito bom", still goes on with the sum.
-    func reply(to talk: SmallTalk) -> String {
+    func reply(to talk: SmallTalk, now: ContinuousClock.Instant = .now) -> String {
         talk.reply(box.with { kept in
             defer { kept.replies &+= 1 }
+            // A "de nada" is the last word: people who thank each other go on for longer than that.
+            if !talk.kind.isCourtesy { kept.talkedAt = now }
             return kept.replies
         })
     }
@@ -373,19 +384,24 @@ public final class RecentConversation: Sendable {
     /// False: they look like it and are for somebody there ("e no trabalho?", after the time). Nil: this has nothing to say,
     /// and they are judged as any others.
     public func goesOn(_ request: String, locale: String, now: ContinuousClock.Instant = .now) -> Bool? {
-        guard let last = exchanges(now: now).last else { return nil }
+        let last = exchanges(now: now).last
         func isWithin(_ window: Duration) -> Bool { box.with { Self.isRecent($0.at, now, window) } }
+        func isTalking(_ window: Duration) -> Bool { isWithin(window) || box.with { Self.isRecent($0.talkedAt, now, window) } }
         // Said to it, and only for a moment after it did or said something. A greeting needs its name: anybody may come in.
         if let talk = SmallTalk.read(request)?.kind {
-            if talk.isCourtesy, isWithin(Self.courtesyWindow) { return true }
-            if talk.isAboutIt, isWithin(Self.questionWindow) { return true }
+            if talk.isCourtesy, isTalking(Self.courtesyWindow) { return true }
+            if talk.isAboutIt, isTalking(Self.questionWindow) { return true }
         }
-        if isWithin(Self.questionWindow), SmallTalk.asksToTalk(request) { return true }
+        if isTalking(Self.questionWindow), SmallTalk.asksToTalk(request) { return true }
+        guard let last else { return nil }
         let engine = FastPathEngine()
         if let (asked, text) = Self.writing(request, after: exchanges(now: now), with: engine), let text, asked.kind != .compose,
            Self.reaches(text, asked, in: request, now: now, with: engine), !OpenMicrophoneFilter.isSaidToSomebody(request) { return true }
         if mayAnswer(request, locale: locale, now: now) { return !SpokenArithmetic.isOffered(request) }
         if case let .clock(question, _)? = last.thread, let place = question.goOn(request)?.place, StandaloneQuestion.isAroundHere(place) { return false }
+        // "Lá venta amanhã", "e no sábado": of what was just answered or searched for. A sum has neither place nor day, and the clock has its own.
+        if last.thread == nil, last.isAnswer || last.searchedFor != nil, isWithin(Self.questionWindow),
+           StandaloneQuestion.goesOnWithThePlaceOrTheDay(request) { return true }
         guard last.isAnswer, isWithin(Self.questionWindow),
               StandaloneQuestion.goesOnWithAnAnswer(request, needsQuestionWord: last.thread != nil) else { return nil }
         return true

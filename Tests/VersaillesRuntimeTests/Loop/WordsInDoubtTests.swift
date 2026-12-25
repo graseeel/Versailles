@@ -63,6 +63,17 @@ struct WordsInDoubtTests {
         #expect(kept(in: room).isEmpty)
     }
 
+    @Test("a headline with a word of money keeps them from no model, and a bank does all the same")
+    func aHeadline() async {
+        let room = await room()
+        (room.flows, room.hinted, room.headlines) = ([.checkout], [.checkout], [.checkout])
+        _ = await room.say("que barulho foi esse", origin: .openMicrophone, goesOn: .perhaps)
+        #expect(room.model.requests.count == 1)
+        room.flows = [.checkout, .banking]
+        _ = await room.say("que barulho foi esse", origin: .openMicrophone, goesOn: .perhaps)
+        #expect(room.model.requests.count == 1)
+    }
+
     @Test("over a page only named like one the model is still not asked, and nothing is forgotten")
     func aPageOnlyNamedLikeOne() async {
         let room = await room()

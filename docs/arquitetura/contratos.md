@@ -466,6 +466,9 @@ As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realist
 - `DocumentPage.stylingKeys` (Core): as teclas, com ⇧⌘, que os editores de página dividem para listas e alinhamento.
 - `StepReread` (Runtime), `StepGateContextEnrichment.again` e `StepGateContext.again`: o que foi perguntado ao app só para este passo, porque a leitura da tela não diz.
 - `StepGateContextEnrichment.hintedFlows` (Runtime): os `sensitiveFlows` que só uma palavra no nome da página sugere. A trava pergunta por eles como pelos outros, e nada do que foi dito antes é esquecido por causa deles.
+- `StepGateContextEnrichment.headlineFlows` (Runtime): os `sensitiveFlows` cuja palavra é com certeza só de uma manchete (um post, uma notícia, um produto), sem nada na página que pague. Das páginas sobre dinheiro, só nessas uma frase que talvez não seja para o app vai a um modelo. A trava e a memória não mudam por causa dele.
+- `ComposerNeighborhood.isPayButton(_:offers:)` e `SubscriptionButton.namesACard(_:)` (Core): o botão que paga, mesmo desligado, e o cartão dito no meio de uma frase. Com `offers: false`, o "Comprar" ao lado de um produto não conta. `hasPayButton` usa a primeira e responde o mesmo de antes.
+- `StandaloneQuestion.goesOnWithThePlaceOrTheDay(_:)` (Core): se uma frase sem o nome, logo depois de uma resposta ou de uma busca, só diz de que lugar ou de que dia se fala agora ("lá venta amanhã", "e no sábado").
 - `ElementRole.isPressed` e `ScreenElement.isPressable` (Core): o que um clique aciona, mesmo que o app não ofereça `AXPress`.
 - `WakeController.callBegan` (Mac): uma vez por chamada mostrada, antes do primeiro `callHeard`. Serve para adiantar o que o pedido vai precisar.
 - `WakeController.callHeld` (Mac): logo depois de `callEnded`, quando a outra voz ainda lê a frase e talvez só falte entender o pedido. A pílula espera, e em seguida vem `open` ou outro `callEnded`.

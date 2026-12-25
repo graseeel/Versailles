@@ -157,11 +157,15 @@ public struct SessionGateEnrichment: StepGateContextEnrichmentProvider {
             result.isWebPage = true
             let page = await readPage(snapshot.app)
             result.url = page?.url
-            let flows = WebPageClassifier.flows(url: page?.url, title: snapshot.windowTitle ?? page?.title, snapshot: snapshot, step: step)
+            let title = snapshot.windowTitle ?? page?.title
+            let flows = WebPageClassifier.flows(url: page?.url, title: title, snapshot: snapshot, step: step)
             result.sensitiveFlows.formUnion(flows)
             // A word in the title or the address is enough to ask about, and not to forget what was said before.
             if flows.contains(.checkout), !WebPageClassifier.showsAPayment(url: page?.url, snapshot: snapshot) {
                 result.hintedFlows.insert(.checkout)
+            }
+            if flows.contains(.checkout), WebPageClassifier.isOnlyAHeadline(url: page?.url, title: title, snapshot: snapshot) {
+                result.headlineFlows.insert(.checkout)
             }
             if let link = Self.pressed(step.action, in: snapshot), PageLink.saysItSends(link) {
                 result.linkAddress = await readAddress(link)

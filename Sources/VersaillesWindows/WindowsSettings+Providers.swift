@@ -983,6 +983,7 @@ extension WindowsSettings {
                 text("Conseguir uma chave", "Get a key"),
                 DecisionKeyHelp.geminiFreeTier(preferredLanguages: languages)
             ))
+            lines.append(.row(""))
             for source in DecisionKeyHelp.sources {
                 lines.append(.button("provider.keyPage:\(source.entry.id.rawValue)", source.name, .link))
             }

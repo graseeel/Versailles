@@ -762,7 +762,7 @@ int widthOf(const Item& item, int room) {
 }
 
 // Lays out the regular page items (neither story nor footer) between `left` and `right`, starting at `startY`.
-int placeFlow(std::vector<Item>& items, int left, int right, int startY) {
+int placeFlow(std::vector<Item>& items, int left, int right, int startY, bool twoColumn = true) {
     const int wide = (std::max)(s(180), right - left);
     int y = startY, panel = -1;
     const auto endPanel = [&] {
@@ -795,7 +795,11 @@ int placeFlow(std::vector<Item>& items, int left, int right, int startY) {
         }
         case Kind::Scene: {
             endPanel();
-            const int h = item.look == L"completion" ? s(220) : s(300);
+            const int h = item.look == L"completion"
+                ? (twoColumn ? s(220) : s(180))
+                : item.look == L"calculator"
+                    ? (twoColumn ? s(204) : s(188))
+                    : (twoColumn ? s(300) : s(224));
             item.at = {left, y, right, y + h};
             y += h;
             break;
@@ -978,11 +982,12 @@ void place() {
             const int storyEnd = layoutStory(side, storyW, s(8));
             const int ctrlLeft = side + storyW + s(settings_setup::kSetupColumnGap);
             const int ctrlRight = pageW - side;
-            const int ctrlEnd = placeFlow(items, ctrlLeft, ctrlRight, s(8));
+            const int ctrlEnd = placeFlow(items, ctrlLeft, ctrlRight, s(8), true);
             const int storyH = storyEnd - s(8), ctrlH = ctrlEnd - s(8);
-            const int blockH = (std::max)((std::max)(storyH, ctrlH), (std::max)(s(settings_setup::kSetupMinStageHeight), pageH - s(24)));
-            const int storyShift = (std::max)(0, (blockH - storyH) / 2);
-            const int ctrlShift = (std::max)(0, (blockH - ctrlH) / 2);
+            const int visibleH = (std::max)(s(settings_setup::kSetupMinStageHeight), pageH - s(24));
+            // Center the story inside the visible viewport so long scrollable stages (like Providers) never push the story off screen.
+            const int storyShift = (std::max)(0, (visibleH - storyH) / 2);
+            const int ctrlShift = ctrlH < visibleH ? (visibleH - ctrlH) / 2 : 0;
             if (storyShift > 0) {
                 for (Item& item : items) if (item.story) OffsetRect(&item.at, 0, storyShift);
             }
@@ -991,10 +996,10 @@ void place() {
                 for (RECT& panel : g->panels) OffsetRect(&panel, 0, ctrlShift);
                 for (RECT& rule : g->rules) OffsetRect(&rule, 0, ctrlShift);
             }
-            g->height = s(8) + blockH + s(16);
+            g->height = (std::max)(storyEnd + storyShift, ctrlEnd + ctrlShift) + s(16);
         } else {
             const int storyEnd = layoutStory(side, pageW - 2 * side, s(8));
-            const int ctrlEnd = placeFlow(items, side, pageW - side, storyEnd + s(18));
+            const int ctrlEnd = placeFlow(items, side, pageW - side, storyEnd + s(18), false);
             g->height = ctrlEnd + s(20);
         }
     } else {

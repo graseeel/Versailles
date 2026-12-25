@@ -695,15 +695,23 @@ extension WindowsSettings {
             )
         case .shortcutAndDemo:
             let demoCommand = OnboardingStrings.demoCommand(locale: locale)
+            if welcomeState.spokenPhase == .opened {
+                return (
+                    text("Teste final", "Final test"),
+                    text("Foi você quem pediu.", "That was you asking."),
+                    text("A Calculadora abriu com a sua voz. É assim com qualquer pedido: segure, fale e solte.",
+                         "Calculator opened with your voice. Every request works like this: hold, speak and let go.")
+                )
+            }
+            if welcomeState.state.demoCompleted {
+                return (
+                    text("Teste final", "Final test"),
+                    text("Tudo funcionando.", "Everything is working."),
+                    text("A Calculadora foi aberta pelo Versailles. Você já pode concluir a configuração.",
+                         "Versailles opened Calculator. You are ready to finish setup.")
+                )
+            }
             if canTestBySpeaking {
-                if welcomeState.spokenPhase == .opened || welcomeState.state.demoCompleted {
-                    return (
-                        text("Teste final", "Final test"),
-                        text("Foi você quem pediu.", "That was you asking."),
-                        text("A Calculadora abriu com a sua voz. É assim com qualquer pedido: segure, fale e solte.",
-                             "Calculator opened with your voice. Every request works like this: hold, speak and let go.")
-                    )
-                }
                 let shortcutName = shortcut.inForce?.names(languages).joined(separator: " + ") ?? "Ctrl + Alt + " + text("Espaço", "Space")
                 return (
                     text("Teste final", "Final test"),

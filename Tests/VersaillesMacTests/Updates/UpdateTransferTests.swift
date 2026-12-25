@@ -31,12 +31,6 @@ private final class FakeNetwork: URLProtocol {
 
     private static let answers = OSAllocatedUnfairLock<[String: Answer]>(initialState: [:])
     private static let seen = OSAllocatedUnfairLock<[URLRequest]>(initialState: [])
-    /// corelibs-foundation on Windows traps when a URLProtocol itself reports a redirect.
-    #if os(Windows)
-    static let canRedirect = false
-    #else
-    static let canRedirect = true
-    #endif
 
     static func set(_ url: String, _ answer: Answer) { answers.withLock { $0[url] = answer } }
     static func requests(containing part: String) -> [URLRequest] {

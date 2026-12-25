@@ -17,8 +17,9 @@ actor MicrophoneTestCapture {
     private var streamTask: Task<Void, Never>?
     private var onLevel: (@Sendable (Int) -> Void)?
     private var onEnded: (@Sendable (Bool) async -> Void)?
-    private var didStart = false
-    private var stopped = false
+    private var opening: Task<AsyncThrowingStream<AudioChunk, Error>, Error>?
+    private var closing: Task<Void, Never>?
+    private(set) var stopped = false
 
     init(input: any AudioInput, limit: Duration = .seconds(60)) {
         self.input = input
@@ -35,15 +36,14 @@ actor MicrophoneTestCapture {
         onLevel: @escaping @Sendable (Int) -> Void,
         onEnded: @escaping @Sendable (Bool) async -> Void
     ) async throws {
+        guard !stopped else { return }
         self.onLevel = onLevel
         self.onEnded = onEnded
         let levels = input.level
-        let chunks = try await input.start(AudioInputConfiguration(voiceProcessing: false))
-        guard !stopped else {
-            await input.stop()
-            return
-        }
-        didStart = true
+        let opening = Task { [input] in try await input.start(AudioInputConfiguration(voiceProcessing: false)) }
+        self.opening = opening
+        let chunks = try await opening.value
+        guard !stopped else { return }
         levelTask = Task {
             for await rms in levels {
                 guard !Task.isCancelled else { break }
@@ -70,11 +70,21 @@ actor MicrophoneTestCapture {
         }
     }
 
+    /// One still on its way opens first, and only this closes it: a request takes the same microphone next, and closed any later it
+    /// would be the request's.
+    private func close() async {
+        if closing == nil, let opening {
+            closing = Task { [input] in
+                guard (try? await opening.value) != nil else { return }
+                await input.stop()
+            }
+        }
+        await closing?.value
+    }
+
     private func finishFromInside(failed: Bool) async {
         guard !stopped else { return }
-        let shouldStopInput = didStart
         stopped = true
-        didStart = false
         levelTask?.cancel()
         levelTask = nil
         streamTask?.cancel()
@@ -83,18 +93,14 @@ actor MicrophoneTestCapture {
         let endedCallback = onEnded
         onLevel = nil
         onEnded = nil
-        if shouldStopInput {
-            await input.stop()
-        }
+        await close()
         levelCallback?(0)
         await endedCallback?(failed)
     }
 
     func stop(notifyEnded: Bool = false) async {
-        let shouldStopInput = didStart && !stopped
         let wasStopped = stopped
         stopped = true
-        didStart = false
         levelTask?.cancel()
         levelTask = nil
         streamTask?.cancel()
@@ -103,9 +109,7 @@ actor MicrophoneTestCapture {
         let endedCallback = onEnded
         onLevel = nil
         onEnded = nil
-        if shouldStopInput {
-            await input.stop()
-        }
+        await close()
         if notifyEnded, !wasStopped {
             levelCallback?(0)
             await endedCallback?(false)
@@ -117,6 +121,8 @@ actor SpokenTestCapture {
     private let pipeline: VoicePipeline
     private let onPreempted: @Sendable () -> Void
     private var readerTask: Task<Void, Never>?
+    private var starting: Task<Void, Error>?
+    private(set) var isCancelled = false
     private var lastTranscript: Transcript?
     private var lastError: VersaillesError?
 
@@ -130,6 +136,7 @@ actor SpokenTestCapture {
         let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16)
         let events = await pipeline.events
         let errors = await pipeline.errors
+        guard !isCancelled else { return }
         readerTask = Task { [weak self, events, errors] in
             await withTaskGroup(of: Void.self) { group in
                 group.addTask { [weak self] in
@@ -151,11 +158,14 @@ actor SpokenTestCapture {
                 group.cancelAll()
             }
         }
+        let starting = Task { [pipeline] in try await pipeline.startListening(locale: locale, format: format) }
+        self.starting = starting
         do {
-            try await pipeline.startListening(locale: locale, format: format)
+            try await starting.value
         } catch {
             readerTask?.cancel()
             readerTask = nil
+            guard !isCancelled else { return }
             throw error
         }
     }
@@ -187,9 +197,13 @@ actor SpokenTestCapture {
     }
 
     func cancel(notifyPreempted: Bool = false) async {
+        isCancelled = true
         readerTask?.cancel()
         readerTask = nil
         await pipeline.stopListening()
+        // One still on its way closes the microphone it opens, and only then is it free for a request.
+        starting?.cancel()
+        _ = try? await starting?.value
         lastTranscript = nil
         lastError = nil
         if notifyPreempted { onPreempted() }
@@ -235,12 +249,11 @@ extension WindowsSessionAssembly {
         let claimed = stateLock.withLock { () -> (earlier: MicrophoneTestCapture?, generation: UInt64)? in
             guard voiceState.microphoneTestGeneration == entry else { return nil }
             voiceState.microphoneTestGeneration &+= 1
-            defer { voiceState.microphoneTestCapture = nil }
             return (voiceState.microphoneTestCapture, voiceState.microphoneTestGeneration)
         }
         guard let (earlier, generation) = claimed else { return .failed }
         if let earlier {
-            await earlier.stop(notifyEnded: false)
+            await close(earlier)
             await voiceTestListens(false)
         }
         if await isBusyForVoiceTest() { return .busy }
@@ -257,7 +270,7 @@ extension WindowsSessionAssembly {
         }
         guard stillBeforeStart else {
             await voiceTestListens(false)
-            return .failed
+            return await requests.isRunning ? .busy : .failed
         }
         do {
             try await capture.start(onLevel: onLevel) { [weak self] failed in
@@ -279,7 +292,7 @@ extension WindowsSessionAssembly {
                 await capture.stop()
                 await voiceTestListens(false)
                 onLevel(0)
-                return .failed
+                return await requests.isRunning ? .busy : .failed
             }
             return .started
         } catch {
@@ -295,13 +308,29 @@ extension WindowsSessionAssembly {
         }
     }
 
+    /// It keeps its place until it is closed: a request that begins meanwhile waits for the microphone too.
+    private func close(_ capture: MicrophoneTestCapture, notifyEnded: Bool = false) async {
+        await capture.stop(notifyEnded: notifyEnded)
+        stateLock.withLock {
+            if voiceState.microphoneTestCapture === capture { voiceState.microphoneTestCapture = nil }
+        }
+    }
+
+    private func close(_ capture: SpokenTestCapture, notifyPreempted: Bool = false) async {
+        await capture.cancel(notifyPreempted: notifyPreempted)
+        stateLock.withLock {
+            if voiceState.spokenTestCapture === capture { voiceState.spokenTestCapture = nil }
+        }
+    }
+
     func stopMicrophoneTest(forRequest: Bool = false) async {
         guard let capture = stateLock.withLock({ () -> MicrophoneTestCapture? in
             voiceState.microphoneTestGeneration &+= 1
-            defer { voiceState.microphoneTestCapture = nil }
             return voiceState.microphoneTestCapture
         }) else { return }
-        await capture.stop(notifyEnded: forRequest)
+        // One that is closing already is only waited for by a request.
+        if !forRequest, await capture.stopped { return }
+        await close(capture, notifyEnded: forRequest)
         if !forRequest {
             await voiceTestListens(false)
         }
@@ -320,12 +349,11 @@ extension WindowsSessionAssembly {
         let claimed = stateLock.withLock { () -> (earlier: SpokenTestCapture?, generation: UInt64)? in
             guard voiceState.spokenTestGeneration == entry else { return nil }
             voiceState.spokenTestGeneration &+= 1
-            defer { voiceState.spokenTestCapture = nil }
             return (voiceState.spokenTestCapture, voiceState.spokenTestGeneration)
         }
         guard let (earlier, generation) = claimed else { return nil }
         if let earlier {
-            await earlier.cancel()
+            await close(earlier)
             await voiceTestListens(false)
         }
         if await isBusyForVoiceTest() {
@@ -411,10 +439,10 @@ extension WindowsSessionAssembly {
     func cancelSpokenTestListening(forRequest: Bool = false) async {
         guard let capture = stateLock.withLock({ () -> SpokenTestCapture? in
             voiceState.spokenTestGeneration &+= 1
-            defer { voiceState.spokenTestCapture = nil }
             return voiceState.spokenTestCapture
         }) else { return }
-        await capture.cancel(notifyPreempted: forRequest)
+        if !forRequest, await capture.isCancelled { return }
+        await close(capture, notifyPreempted: forRequest)
         if !forRequest {
             await voiceTestListens(false)
         }

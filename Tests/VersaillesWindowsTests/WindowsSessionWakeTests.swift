@@ -519,6 +519,99 @@ struct WindowsSessionWakeTests {
         #expect(!assembly.input.hub.hookState.hasHook)
         #expect(assembly.input.secondsSinceLastKey == nil)
     }
+
+    @Test("saying stop listening in the follow-up window closes the window and microphone when wake name is off",
+          arguments: ["pare de ouvir", "para de ouvir", "parar de ouvir", "pode parar de ouvir", "stop listening", "Pare de ouvir."])
+    @MainActor func endConversationPhrasesCloseWindowAndMicrophoneWithNameOff(phrase: String) async throws {
+        let clock = SteppedClock()
+        let router = RecordingRouter()
+        let assembly = makeAssembly(AgentTestAudioInput(recording: AgentTestWAV(samples: [Int16](repeating: 0, count: 1_600))))
+        defer { assembly.stopWake() }
+        var hooks = WindowsSessionAssembly.TestHooks()
+        (hooks.router, hooks.observer, hooks.silent) = (router, NotepadInFront(), true)
+        hooks.recognizer = WindowsParakeetProvider(hear: { _ in "" }, reserve: nil)
+        hooks.wakeClock = clock
+        assembly.use(hooks)
+        assembly.stateLock.withLock { assembly.fastPath = assembly.makeFastPath(over: assembly.namedApplications()) }
+        assembly.applyWakeNow(WakeSettings(isEnabled: false, followUpEnabled: true, followUpSeconds: 60, preferredLanguages: ["pt-BR"]))
+        await assembly.start()
+
+        let wake = assembly.wakeOnMainForTest
+        wake.requestStarted(opensMicrophone: true)
+        await wake.controller?.settleForTesting()
+        await wake.requestEnded(goesOn: true)
+        await waitWhile { !wake.windowIsOpen || !wake.isLent || wake.controller?.listenerForTesting == nil }
+        assembly.recentRequest.note("scroll down", at: .now)
+
+        #expect(wake.controller?.isForTheAssistant(phrase, false) == true)
+        let opened = await assembly.openWakeCall(WakeActivation(source: .followUp, phrase: nil, request: phrase))
+        #expect(opened)
+        await waitWhile { wake.controller?.requestRunning == true }
+        await wake.controller?.settleForTesting()
+        #expect(!wake.windowIsOpen)
+        #expect(!wake.isLent)
+        #expect(wake.controller?.listenerForTesting == nil)
+        #expect(wake.controller?.isIdle == true)
+        #expect(router.heard == nil)
+        #expect(assembly.recentRequest.line() == nil)
+
+        clock.advance(by: .seconds(5))
+        await wake.controller?.settleForTesting()
+        #expect(!wake.windowIsOpen && wake.controller?.isIdle == true)
+        clock.advance(by: .seconds(61))
+        await wake.controller?.settleForTesting()
+        #expect(!wake.windowIsOpen && wake.controller?.isIdle == true)
+        await assembly.stop()
+    }
+
+    @Test("saying stop listening in the follow-up window closes the window and keeps wake-name listening on",
+          arguments: ["pare de ouvir", "stop listening"])
+    @MainActor func endConversationPhrasesCloseWindowAndKeepWakeNameListening(phrase: String) async throws {
+        let clock = SteppedClock()
+        let router = RecordingRouter()
+        let assembly = makeAssembly(AgentTestAudioInput(recording: AgentTestWAV(samples: [Int16](repeating: 0, count: 1_600))))
+        defer { assembly.stopWake() }
+        var hooks = WindowsSessionAssembly.TestHooks()
+        (hooks.router, hooks.observer, hooks.silent) = (router, NotepadInFront(), true)
+        hooks.recognizer = WindowsParakeetProvider(hear: { _ in "" }, reserve: nil)
+        hooks.wakeClock = clock
+        assembly.use(hooks)
+        assembly.stateLock.withLock { assembly.fastPath = assembly.makeFastPath(over: assembly.namedApplications()) }
+        assembly.applyWakeNow(WakeSettings(isEnabled: true, phrases: ["Versailles"], followUpEnabled: true, followUpSeconds: 60,
+                                           preferredLanguages: ["pt-BR"]))
+        await assembly.start()
+
+        let wake = assembly.wakeOnMainForTest
+        await waitWhile { wake.controller?.listenerForTesting == nil }
+        wake.requestStarted(opensMicrophone: false)
+        await wake.controller?.settleForTesting()
+        await wake.requestEnded(goesOn: true)
+        await waitWhile { !wake.windowIsOpen }
+        assembly.recentRequest.note("scroll down", at: .now)
+
+        #expect(wake.controller?.isForTheAssistant(phrase, false) == true)
+        let opened = await assembly.openWakeCall(WakeActivation(source: .followUp, phrase: nil, request: phrase))
+        #expect(opened)
+        await waitWhile { wake.controller?.requestRunning == true }
+        await wake.controller?.settleForTesting()
+        #expect(!wake.windowIsOpen)
+        #expect(wake.controller?.listenerForTesting != nil)
+        #expect(await wake.controller?.listenerForTesting?.state == .dormant)
+        #expect(router.heard == nil)
+        #expect(assembly.recentRequest.line() == nil)
+
+        clock.advance(by: .seconds(5))
+        await wake.controller?.settleForTesting()
+        #expect(!wake.windowIsOpen)
+        #expect(await wake.controller?.listenerForTesting?.state == .dormant)
+
+        wake.requestStarted(opensMicrophone: false)
+        await wake.controller?.settleForTesting()
+        await wake.requestEnded(goesOn: true)
+        await waitWhile { !wake.windowIsOpen }
+        #expect(wake.windowIsOpen)
+        await assembly.stop()
+    }
 }
 
 private actor PlannedRouter: TurnRouter {

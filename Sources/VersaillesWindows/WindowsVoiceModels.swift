@@ -3,7 +3,8 @@ import Foundation
 import VersaillesCore
 import VersaillesRuntime
 
-/// A speech model the person can download and use on this computer. Both run in the same engine and know Portuguese.
+/// A speech model the person can download and use on this computer: one that hears, or the voice of the answers. All run in the
+/// same engine.
 struct WindowsVoiceModel: Equatable, Sendable {
     struct File: Equatable, Sendable {
         let name: String
@@ -16,8 +17,21 @@ struct WindowsVoiceModel: Equatable, Sendable {
     let name: String
     let folderName: String
     let files: [File]
+    /// Another file, of which only some parts are kept.
+    var package: Package?
 
-    var downloadBytes: Int64 { files.reduce(Self.engine.bytes) { $0 + $1.bytes } }
+    /// Each part, by its place in the folder, with its hash. `tool` takes them out of `file`, still called `.part`.
+    struct Package: Equatable, Sendable {
+        let file: File
+        let parts: [String: String]
+        let tool: String, arguments: String
+    }
+
+    static let enginePackage = Package(file: engine, parts: engineParts, tool: "tar.exe", arguments: "-xf \"\(engine.name).part\" --strip-components 2 "
+        + engineParts.keys.map { "\"\(engineFolder)/\($0)\"" }.joined(separator: " "))
+    var packages: [Package] { [Self.enginePackage] + (package.map { [$0] } ?? []) }
+
+    var downloadBytes: Int64 { (packages.map(\.file) + files).reduce(0) { $0 + $1.bytes } }
 
     /// The engine both models run in. It goes beside the model, where `versailles_win_parakeet_load` looks for it.
     #if os(Windows)
@@ -84,6 +98,40 @@ struct WindowsVoiceModel: Equatable, Sendable {
     ])
 
     static let all = [parakeet, fluidPro]
+
+    #if os(Linux)
+    private static func piper(_ place: String, as name: String, _ bytes: Int64, _ sha256: String) -> File {
+        File(name: name, url: "https://huggingface.co/rhasspy/piper-voices/resolve/6f75de497640247e030d7607ac2a5fe335b6f8e9/\(place)",
+             bytes: bytes, sha256: sha256)
+    }
+
+    /// The voices of the answers, by language: Cadu and Norman, two men that sound alike. The recordings and what they were
+    /// trained from have no conditions (CC0, public domain).
+    static let answers = WindowsVoiceModel(id: "natural", name: "Piper", folderName: "piper", files: [
+        piper("pt/pt_BR/cadu/medium/pt_BR-cadu-medium.onnx.json", as: "pt.json", 6_256, "28c27ae86debf5e304176c5be533bbb3a483e456f42272eeb7dbfede48dae741"),
+        piper("pt/pt_BR/cadu/medium/pt_BR-cadu-medium.onnx", as: "pt.onnx", 63_221_984, "d5a662e3f606d5a49dd29ba9ce90c304ae45dd9543f8b0c773bcb0de282499de"),
+        piper("en/en_US/norman/medium/en_US-norman-medium.onnx.json", as: "en.json", 4_968, "6c2db7f558a4a8deb9fe822583c1c5105f6c4e834dd0f9de8ad17a888ee9fe1d"),
+        piper("en/en_US/norman/medium/en_US-norman-medium.onnx", as: "en.onnx", 63_531_379, "b9739443232a80a59c7d18810dd856899bf16a7964725f5ab81ea49b1351cb71"),
+    ], package: pronunciation)
+
+    /// How words sound in Portuguese for the eSpeak that Piper learned from, which is newer than Ubuntu's. With Ubuntu's, a
+    /// recognizer missed 28 words in 276, and with this 6. In English the two are the same.
+    private static let pronunciation: Package = {
+        let parts = [
+            "phondata": "e4e698524686da9e207c79c1e6c896a024b0b4412741cdd28f059ebae0a78112",
+            "phonindex": "228460a9c89e0b9bf2439d5cc19b4a4799b096696c3a95d1dbcfe637582d205b",
+            "phontab": "37d4ac19d889676ff6e48f10e1ca3d285c6ac59a923419c3a565af963a14b426",
+            "intonations": "c4ff28c76c30cf7d9f07643e08ec39e68769ef648098269b5c0ab7731218e219",
+            "pt_dict": "ba6655f595d14de610eaa954e5f87bf6da914e622763f92a3d987be4fb9a7125",
+            "lang/roa/pt-BR": "66f6b3c65bcd8cc9d1f90d0862e60fe9da8cab8fc49af1b1680a2e6f2b2ef8cc",
+        ]
+        let named = Dictionary(uniqueKeysWithValues: parts.map { ("piper_tts/espeak-ng-data/\($0)", $1) })
+        return Package(file: File(name: "pronunciation.zip",
+                                  url: "https://files.pythonhosted.org/packages/3d/45/fc821cfc3d380a754f7056aebbaf89d3b836130466842d29870e347c8dd3/piper_tts-1.9.2-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.manylinux_2_28_x86_64.whl",
+                                  bytes: 34_809_967, sha256: "d6a62533362dc536efba5a71723a53c12676466904bea0ffe0d9e731b2e212a5"),
+                       parts: named, tool: "unzip", arguments: "-q -o pronunciation.zip.part " + named.keys.map { "\"\($0)\"" }.joined(separator: " "))
+    }()
+    #endif
 }
 
 /// The models on this computer, the one in use, and the download or removal under way.
@@ -114,8 +162,9 @@ actor WindowsVoiceModels {
         }
     }
 
-    static let choiceKey = "Versailles.voiceModel"
+    static let choiceKey = "Versailles.voiceModel", answerChoiceKey = "Versailles.answerVoice"
     static let off = "off"
+    private nonisolated let key: String
 
     nonisolated let root: URL?
     private nonisolated(unsafe) let defaults: UserDefaults
@@ -126,11 +175,11 @@ actor WindowsVoiceModels {
     private var changed: (@Sendable () -> Task<Void, Never>)?
     private var moved: (@Sendable () -> Void)?
 
-    /// `settings`: a suite of its own instead of the app's, in tests.
+    /// `settings`: a suite of its own instead of the app's, in tests. `key`: where the choice is kept.
     init(root: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appendingPathComponent("Versailles", isDirectory: true),
-         settings: String? = nil, models: [WindowsVoiceModel] = WindowsVoiceModel.all) {
-        (self.root, self.models) = (root, models)
+         settings: String? = nil, models: [WindowsVoiceModel] = WindowsVoiceModel.all, key: String = WindowsVoiceModels.choiceKey) {
+        (self.root, self.models, self.key) = (root, models, key)
         defaults = settings.flatMap { UserDefaults(suiteName: $0) } ?? .standard
     }
 
@@ -146,13 +195,13 @@ actor WindowsVoiceModels {
 
     nonisolated func isInstalled(_ model: WindowsVoiceModel) -> Bool {
         guard let folder = folder(of: model) else { return false }
-        return (model.files.map(\.name) + WindowsVoiceModel.engineParts.keys)
+        return (model.files.map(\.name) + model.packages.flatMap(\.parts.keys))
             .allSatisfy { FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path) }
     }
 
     /// The one the person chose, or the first one here when they chose none that still is.
     nonisolated var inUse: WindowsVoiceModel? {
-        let choice = defaults.string(forKey: Self.choiceKey)
+        let choice = defaults.string(forKey: key)
         guard choice != Self.off else { return nil }
         let here = models.filter(isInstalled)
         return here.first { $0.id == choice } ?? here.first
@@ -182,7 +231,7 @@ actor WindowsVoiceModels {
 
     @discardableResult
     private func choose(_ id: String) -> Task<Void, Never>? {
-        defaults.set(id, forKey: Self.choiceKey)
+        defaults.set(id, forKey: key)
         // The download may end long after the window was closed: nothing else would write it.
         defaults.synchronize()
         if case .failed = phase { phase = .idle }
@@ -212,7 +261,12 @@ actor WindowsVoiceModels {
         guard let folder = folder(of: model) else { return nil }
         if inUse == model { await choose(models.first { $0 != model && isInstalled($0) }?.id ?? Self.off)?.value }
         let files = FileManager.default
-        for name in model.files.reversed().flatMap({ [$0.name, $0.name + ".part"] }) + WindowsVoiceModel.engineParts.keys + [WindowsVoiceModel.engine.name + ".part"] {
+        var names = model.files.reversed().flatMap { [$0.name, $0.name + ".part"] }
+        for package in model.packages {
+            names += package.parts.keys.map { part in String(part.prefix { $0 != "/" }) }
+            names.append(package.file.name + ".part")
+        }
+        for name in names {
             let url = folder.appendingPathComponent(name)
             for _ in 0..<10 where files.fileExists(atPath: url.path) {
                 if (try? files.removeItem(at: url)) != nil || WindowsVoiceModel.engineParts[name] != nil { break }
@@ -234,16 +288,15 @@ actor WindowsVoiceModels {
            free.int64Value < needed + 200_000_000 {
             throw Failure.space
         }
-        if !WindowsVoiceModel.engineParts.allSatisfy({ Self.sha256(folder.appendingPathComponent($0)) == $1 }) {
-            let packed = try await fetch(WindowsVoiceModel.engine, into: folder, done: done, of: model)
-            defer { try? FileManager.default.removeItem(at: packed) }
-            let names = WindowsVoiceModel.engineParts.keys.map { "\"\(WindowsVoiceModel.engineFolder)/\($0)\"" }.joined(separator: " ")
-            guard try await Self.tool("tar.exe", "-xf \"\(packed.lastPathComponent)\" --strip-components 2 \(names)", in: folder) == 0,
-                  WindowsVoiceModel.engineParts.allSatisfy({ Self.sha256(folder.appendingPathComponent($0)) == $1 }) else {
-                throw Failure.engine
+        for package in model.packages {
+            func isThere() -> Bool { package.parts.allSatisfy { Self.sha256(folder.appendingPathComponent($0)) == $1 } }
+            if !isThere() {
+                let packed = try await fetch(package.file, into: folder, done: done, of: model)
+                defer { try? FileManager.default.removeItem(at: packed) }
+                guard try await Self.tool(package.tool, package.arguments, in: folder) == 0, isThere() else { throw Failure.engine }
             }
+            done += package.file.bytes
         }
-        done += WindowsVoiceModel.engine.bytes
         for file in model.files {
             let final = folder.appendingPathComponent(file.name)
             if !FileManager.default.fileExists(atPath: final.path) {

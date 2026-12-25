@@ -16,8 +16,11 @@ extension WindowsVoiceModels {
     /// As if it had been downloaded: empty files under its names.
     nonisolated func pretendToHave(_ model: WindowsVoiceModel) throws {
         let folder = try #require(folder(of: model))
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        for file in model.files.map(\.name) + WindowsVoiceModel.engineParts.keys { try Data().write(to: folder.appendingPathComponent(file)) }
+        for file in model.files.map(\.name) + model.packages.flatMap(\.parts.keys) {
+            let url = folder.appendingPathComponent(file)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: url)
+        }
     }
 }
 
@@ -78,6 +81,17 @@ extension WindowsVoiceModels {
         #expect(models.inUse == nil)
     }
 
+    /// What came inside another file goes too, with its folders.
+    @Test func removingLeavesNothing() async throws {
+        let part = WindowsVoiceModel.Package(file: .init(name: "a.zip", url: "", bytes: 1, sha256: ""), parts: ["a/b/c": ""], tool: "", arguments: "")
+        let model = WindowsVoiceModel(id: "a", name: "A", folderName: "a", files: [], package: part), models = try models(of: [model])
+        try models.pretendToHave(model)
+        #expect(models.inUse == model)
+        await models.perform(.remove("a"))
+        await models.job?.value
+        #expect(!FileManager.default.fileExists(atPath: try #require(models.folder(of: model)).path))
+    }
+
     /// The engine reads the files of the model until the request under way ends.
     @Test func aRemovalWaitsForTheRequestAndNothingWaitsForIt() async throws {
         let models = try models(installed: [.parakeet, .fluidPro], choice: "parakeet-v3")
@@ -114,8 +128,15 @@ extension WindowsVoiceModels {
     @Test func everyFileIsPinnedAndTheEncoderIsLast() {
         for model in WindowsVoiceModel.all {
             #expect(model.files.last?.name == "encoder.int8.onnx")
-            #expect(model.files.allSatisfy { $0.sha256.count == 64 && $0.url.hasPrefix("https://") && !$0.url.contains("/main/") })
+            #expect(Self.isPinned(model))
         }
+        #if os(Linux)
+        #expect(Self.isPinned(.answers))
+        #endif
+    }
+
+    private static func isPinned(_ model: WindowsVoiceModel) -> Bool {
+        (model.files + model.packages.map(\.file)).allSatisfy { $0.sha256.count == 64 && $0.url.hasPrefix("https://") && !$0.url.contains("/main/") }
     }
 
     @Test func theHashIsSha256() throws {

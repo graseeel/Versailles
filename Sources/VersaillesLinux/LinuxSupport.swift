@@ -2,6 +2,7 @@ import CLinux
 import Foundation
 import VersaillesCore
 import VersaillesPlatform
+import VersaillesProviders
 
 extension Locale {
     /// See `windowsLanguages`.
@@ -30,6 +31,13 @@ public func listen(for seconds: Double) async throws {
     }
     await microphone.stop()
     print(try await engine.words(in: heard))
+}
+
+/// Says it as the answers are said.
+public func say(_ text: String) async throws {
+    let models = WindowsVoiceModels(models: [.answers], key: WindowsVoiceModels.answerChoiceKey)
+    let voice: any TextToSpeechProvider = models.inUse.flatMap(models.folder(of:)).map { LinuxAnswerVoice(folder: $0) } ?? WindowsSapiTextToSpeechProvider()
+    try await WindowsAudioOutput().play(voice.synthesize(text, voice: nil, locale: Locale.windowsLanguages[0]))
 }
 
 /// One Versailles for each session: the name on the bus belongs to the first, and leaves with it.

@@ -48,7 +48,7 @@ Version: $VERSION
 Architecture: $ARCH
 Maintainer: The Versailles Authors <noreply@github.com>
 Installed-Size: $(du -sk "$STAGE/usr" | cut -f1)
-Depends: $LIBRARIES, gnome-shell (>= 50~), gnome-shell (<< 51~), gjs, gir1.2-gtk-4.0, gir1.2-adw-1, at-spi2-core, espeak-ng, curl, tar, bzip2, ca-certificates
+Depends: $LIBRARIES, gnome-shell (>= 50~), gnome-shell (<< 51~), gjs, gir1.2-gtk-4.0, gir1.2-adw-1, at-spi2-core, espeak-ng, curl, tar, bzip2, unzip, ca-certificates
 Recommends: gnome-keyring
 Section: utils
 Priority: optional

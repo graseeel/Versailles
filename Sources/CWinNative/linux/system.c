@@ -126,8 +126,33 @@ static uint32_t number_at(const uint8_t *bytes) {
     return (uint32_t)bytes[0] | (uint32_t)bytes[1] << 8 | (uint32_t)bytes[2] << 16 | (uint32_t)bytes[3] << 24;
 }
 
-// eSpeak NG, the voice of Ubuntu's own screen reader, as a program of its own. The text goes through a pipe: every program of
-// the computer may read the arguments of another.
+// What eSpeak NG, the voice of Ubuntu's own screen reader, writes about a text. It is a program of its own, and the text goes
+// through a pipe: every program of the computer may read the arguments of another.
+static GBytes *espeak(const char *const *arguments, const char *text) {
+    GSubprocess *program = g_subprocess_newv(arguments, G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL);
+    if (!program) return NULL;
+    GBytes *said = g_bytes_new(text, strlen(text)), *answer = NULL;
+    const int done = g_subprocess_communicate(program, said, NULL, &answer, NULL, NULL) && g_subprocess_get_successful(program);
+    g_bytes_unref(said);
+    g_object_unref(program);
+    if (done || !answer) return answer;
+    g_bytes_unref(answer);
+    return NULL;
+}
+
+char *versailles_linux_sounds(const char *text, const char *voice, const char *data) {
+    if (!text || !voice) return NULL;
+    char *path = data ? g_strconcat("--path=", data, NULL) : NULL;
+    GBytes *sounds = espeak((const char *const[]){"espeak-ng", "-q", "--ipa", "-v", voice, path, NULL}, text);
+    g_free(path);
+    if (!sounds) return NULL;
+    gsize size = 0;
+    const char *bytes = g_bytes_get_data(sounds, &size);
+    char *answer = size ? strndup(bytes, size) : NULL;
+    g_bytes_unref(sounds);
+    return answer;
+}
+
 int versailles_win_sapi_synthesize(const char *text, const char *locale, int16_t **out_samples, size_t *out_count, int *out_rate) {
     if (!text || !*text || !out_samples || !out_count || !out_rate) return 1;
     *out_samples = NULL;
@@ -139,18 +164,12 @@ int versailles_win_sapi_synthesize(const char *text, const char *locale, int16_t
     if (g_str_equal(voice, "pt")) { g_free(voice); voice = g_strdup("pt-br"); }
     else if (!g_strv_contains(regions, voice)) voice[strcspn(voice, "-_")] = 0;
 
-    GSubprocess *program = g_subprocess_new(G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
-                                            NULL, "espeak-ng", "-v", voice, "-s", "165", "--stdin", "--stdout", NULL);
+    GBytes *sound = espeak((const char *const[]){"espeak-ng", "-v", voice, "-s", "165", "--stdin", "--stdout", NULL}, text);
     g_free(voice);
-    if (!program) return 2;
-    GBytes *said = g_bytes_new(text, strlen(text)), *sound = NULL;
-    const int done = g_subprocess_communicate(program, said, NULL, &sound, NULL, NULL) && g_subprocess_get_successful(program);
-    g_bytes_unref(said);
-    g_object_unref(program);
 
     int result = 3;
     gsize size = 0;
-    const uint8_t *bytes = done && sound ? g_bytes_get_data(sound, &size) : NULL;
+    const uint8_t *bytes = sound ? g_bytes_get_data(sound, &size) : NULL;
     // Its header, always the same 44 bytes, says no real length: it did not know it yet.
     if (bytes && size > 46 && memcmp(bytes, "RIFF", 4) == 0 && bytes[22] == 1 && bytes[34] == 16) {
         const size_t count = (size - 44) / 2;

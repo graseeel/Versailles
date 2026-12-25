@@ -308,6 +308,13 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     private(set) var names: NameListening?
     /// Another folder in the tests that start it: the person's model would take seconds to load, and be cut in the middle.
     var voiceModels = WindowsVoiceModels()
+    #if os(Linux)
+    let answerVoices: WindowsVoiceModels? = WindowsVoiceModels(models: [.answers], key: WindowsVoiceModels.answerChoiceKey)
+    private var answerVoice: LinuxAnswerVoice?
+    #else
+    /// Windows has good voices of its own.
+    let answerVoices: WindowsVoiceModels? = nil
+    #endif
     private var fastPath: FastPathEngine?
     private var readingApplications: Task<Void, Never>?
     private var lastReading: ContinuousClock.Instant?
@@ -470,7 +477,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         listeningTask = Task {
             for await event in events {
                 await conversation?.handle(event)
-                if case let .stateChanged(state) = event { await names?.changed(to: state) }
+                if case let .stateChanged(state) = event {
+                    if state != .idle { prepareAnswer() }
+                    await names?.changed(to: state)
+                }
             }
             await conversation?.end()
         }
@@ -537,7 +547,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         )
         let reserve = await registry.speechToTextProvider(), parakeet = parakeetInUse()
         let speechToText = parakeet.map { WindowsParakeetProvider(hear: $0.read, reserve: reserve, prepare: $0.prepare) } ?? reserve ?? UnavailableSpeechToTextProvider()
-        let textToSpeech = await registry.textToSpeechProvider() ?? WindowsSapiTextToSpeechProvider()
+        let textToSpeech = await registry.textToSpeechProvider() ?? systemVoice()
         let voice = CalledVoiceIO(VoicePipeline(dependencies: .init(
             audioInput: listening.requests,
             speechToText: speechToText,
@@ -630,6 +640,26 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             if parakeet?.folder != folder { parakeet = folder.map { WindowsParakeet(folder: $0) } }
             return parakeet
         }
+    }
+
+    /// Says the answers when no provider does.
+    private func systemVoice() -> any TextToSpeechProvider {
+        #if os(Linux)
+        let folder = answerVoices.flatMap { voices in voices.inUse.flatMap(voices.folder(of:)) }
+        let natural = stateLock.withLock {
+            if answerVoice?.folder != folder { answerVoice = folder.map { LinuxAnswerVoice(folder: $0) } }
+            return answerVoice
+        }
+        if let natural { return natural }
+        #endif
+        return WindowsSapiTextToSpeechProvider()
+    }
+
+    /// A request began, and its answer may be spoken.
+    private func prepareAnswer() {
+        #if os(Linux)
+        stateLock.withLock { silentMode ? nil : answerVoice }?.prepare(Self.speechLocale())
+        #endif
     }
 
     /// The installed applications, with what only the system knows of them.

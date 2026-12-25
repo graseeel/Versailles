@@ -47,17 +47,18 @@ struct Bench {
     let asked = Asked()
     let store: ConfigurationStore
     let secrets: any SecretStore
-    let voice: WindowsVoiceModels
+    let voice: WindowsVoiceModels, answers: WindowsVoiceModels
     let settings: WindowsSettings
     var defaults: UserDefaults { UserDefaults(suiteName: suite)! }
 
     init(languages: [String] = ["pt-BR"], saved: [ConfiguredProvider]? = nil, secrets: any SecretStore = InMemorySecretStore(),
-         voices: [WindowsVoiceModel] = WindowsVoiceModel.all, _ change: (inout WindowsSettings.Outside) -> Void = { _ in }) throws {
+         voices: [WindowsVoiceModel] = WindowsVoiceModel.all, answers: [WindowsVoiceModel] = [], _ change: (inout WindowsSettings.Outside) -> Void = { _ in }) throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         store = ConfigurationStore(fileURL: folder.appendingPathComponent("providers.json"))
         self.secrets = secrets
         voice = WindowsVoiceModels(root: folder.appendingPathComponent("voz", isDirectory: true), settings: suite, models: voices)
+        self.answers = WindowsVoiceModels(root: voice.root, settings: suite, models: answers, key: WindowsVoiceModels.answerChoiceKey)
         if let saved { try store.save(ProvidersConfiguration(providers: saved)) }
         var outside = WindowsSettings.Outside(test: { ProviderConnectionReport(providerID: $0.id, isSuccess: true, messagePtBR: "Funciona") })
         outside.open = { [asked] description, section in asked.note("open \(section?.rawValue ?? "-") \(description.contains("\nnote\tBoas-vindas"))") }
@@ -69,7 +70,7 @@ struct Bench {
         outside.setSilent = { [asked] in asked.note("silent \($0)") }
         outside.voiceSettingsChanged = { [asked] in asked.note("voice") }
         change(&outside)
-        settings = WindowsSettings(store: store, secrets: secrets, voice: voice, outside: outside, settings: suite, languages: languages)
+        settings = WindowsSettings(store: store, secrets: secrets, voice: voice, answers: self.answers, outside: outside, settings: suite, languages: languages)
     }
 
     func end() {
@@ -271,7 +272,7 @@ private extension SettingsLine {
         defer { bench.end() }
         try bench.voice.pretendToHave(.parakeet)
         func model(_ name: String, _ phase: WindowsVoiceModels.Phase) async -> [SettingsLine] {
-            let lines = await bench.settings.modelLines(phase), first = lines.firstIndex { if case .row(name, _) = $0 { true } else { false } }!
+            let lines = await bench.settings.modelLines(phase, of: bench.voice), first = lines.firstIndex { if case .row(name, _) = $0 { true } else { false } }!
             return Array(lines[first...].dropFirst().prefix { if case .row = $0 { false } else { true } })
         }
         let get = SettingsLine.button("voice.get:fluid-speech-pro", "Baixar"), used = [SettingsLine.status(.ok, "Em uso"), .button("voice.off", "Não usar")]
@@ -284,9 +285,24 @@ private extension SettingsLine {
         await bench.take("voice.off")
         #expect(await model("Parakeet v3", .idle) == [.button("voice.use:parakeet-v3", "Usar"), .button("voice.remove:parakeet-v3", "Remover")])
         #expect(bench.asked.take() == ["session"])
-        let lines = await bench.settings.modelLines(.downloading("fluid-speech-pro", percent: 42))
+        let lines = await bench.settings.modelLines(.downloading("fluid-speech-pro", percent: 42), of: bench.voice)
         #expect(lines.contains(.row("Fluid Speech Pro", "Mais preciso, mais lento. Baixando 42% de \(downloads.fluid) MB.")))
         #expect(lines.contains(.row("Parakeet v3", "Rápido. \(downloads.parakeet) MB. O áudio não sai deste computador.")))
+    }
+
+    @Test func theVoiceOfTheAnswersIsChosenApart() async throws {
+        let answers = WindowsVoiceModel(id: "natural", name: "Piper", folderName: "piper", files: [.init(name: "pt.onnx", url: "", bytes: 1_000_000, sha256: "")])
+        let bench = try Bench(answers: [answers])
+        defer { bench.end() }
+        #expect(await bench.settings.lines.contains(.button("answers.get:natural", "Baixar")))
+        try bench.voice.pretendToHave(.parakeet)
+        try bench.answers.pretendToHave(answers)
+        await bench.take("answers.off")
+        #expect(bench.answers.inUse == nil && bench.voice.inUse == .parakeet)
+        #expect(await bench.settings.lines.contains(.button("answers.use:natural", "Usar")))
+        await bench.take("answers.use:natural", "voice.off")
+        #expect(bench.answers.inUse == answers && bench.voice.inUse == nil)
+        #expect(bench.asked.take() == ["session", "session", "session"], "the next answer is said by it")
     }
 
     /// What is said to nobody is heard only on this computer, so without a model here there is nothing to turn on.

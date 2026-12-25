@@ -37,6 +37,8 @@ public actor WindowsSettings {
     let languages: [String]
     let outside: Outside
     private let voice: WindowsVoiceModels
+    /// The voices that say the answers, where they are not the system's.
+    private let answers: WindowsVoiceModels?
     private let store: ConfigurationStore
     private let secrets: any SecretStore
     private let events: AsyncStream<Event>.Continuation
@@ -53,7 +55,7 @@ public actor WindowsSettings {
     private(set) var test: Task<Void, Never>?
 
     /// The download or removal of a voice, as last heard of.
-    private var voicePhase = WindowsVoiceModels.Phase.idle
+    private var voicePhase = WindowsVoiceModels.Phase.idle, answersPhase = WindowsVoiceModels.Phase.idle
     /// The voice over the internet as it is saved, and what was refused about it.
     private var speech: ConfiguredProvider?, refusedSpeech: (model: String?, why: String)?
     private var leftWordsOut = false
@@ -62,9 +64,9 @@ public actor WindowsSettings {
     private var shortcut: WindowsShortcut?, shortcutProblem: String?
 
     /// `settings`: a suite of its own instead of the app's, in tests.
-    init(store: ConfigurationStore, secrets: any SecretStore, voice: WindowsVoiceModels, outside: Outside, settings: String? = nil,
+    init(store: ConfigurationStore, secrets: any SecretStore, voice: WindowsVoiceModels, answers: WindowsVoiceModels? = nil, outside: Outside, settings: String? = nil,
          languages: [String] = Locale.preferredLanguages) {
-        (self.store, self.secrets, self.voice, self.outside, self.languages) = (store, secrets, voice, outside, languages)
+        (self.store, self.secrets, self.voice, self.answers, self.outside, self.languages) = (store, secrets, voice, answers, outside, languages)
         defaults = settings.flatMap { UserDefaults(suiteName: $0) } ?? .standard
         let (events, event) = AsyncStream<Event>.makeStream()
         self.events = event
@@ -82,7 +84,7 @@ public actor WindowsSettings {
 
     public init(assembly: WindowsSessionAssembly, host: WindowsUIHost) {
         let permissions = WindowsPermissionsProvider()
-        self.init(store: assembly.configurationStore, secrets: assembly.secrets, voice: assembly.voiceModels, outside: Outside(
+        self.init(store: assembly.configurationStore, secrets: assembly.secrets, voice: assembly.voiceModels, answers: assembly.answerVoices, outside: Outside(
             open: { host.openSettings($0, section: $1) },
             update: { host.updateSettings($0) },
             setTheme: { host.setTheme($0) },
@@ -178,11 +180,12 @@ public actor WindowsSettings {
         case "replies.silent":
             defaults.set(on, forKey: WindowsSessionAssembly.silentModeDefaultsKey)
             await outside.setSilent(on)
-        case let id where id.hasPrefix("voice."):
-            guard let command = WindowsVoiceModels.Command(String(id.dropFirst("voice.".count))) else { return }
-            await voice.connect(changed: outside.sessionPartsChanged, moved: { [events] in events.yield(.voice) })
-            await voice.perform(command)
-            voicePhase = await voice.phase
+        case let id where id.hasPrefix("voice.") || id.hasPrefix("answers."):
+            guard let models = id.hasPrefix("voice.") ? voice : answers,
+                  let command = WindowsVoiceModels.Command(String(id.drop { $0 != "." }.dropFirst())) else { return }
+            await models.connect(changed: outside.sessionPartsChanged, moved: { [events] in events.yield(.voice) })
+            await models.perform(command)
+            await readPhases()
         case "shortcut.record": record(value)
         case "shortcut.restore":
             shortcutProblem = nil
@@ -370,8 +373,10 @@ extension WindowsSettings {
 // MARK: - The voice
 
 extension WindowsSettings {
+    private func readPhases() async { (voicePhase, answersPhase) = (await voice.phase, await answers?.phase ?? .idle) }
+
     private func lookAtVoice() async {
-        voicePhase = await voice.phase
+        await readPhases()
         outside.update(SettingsLine.encode(lines))
     }
 
@@ -441,7 +446,7 @@ extension WindowsSettings {
     private var voicePage: [SettingsLine] {
         let wake = WakeSettings.load(from: defaults)
         var lines: [SettingsLine] = [.page(.voice, title: text("Voz", "Voice")), .group(text("Voz neste computador", "Voice on this computer"))]
-        lines += modelLines(voicePhase) + wakeLines(wake) + [.group(text("Voz pela internet", "Voice over the internet"))] + speechLines
+        lines += modelLines(voicePhase, of: voice) + wakeLines(wake) + [.group(text("Voz pela internet", "Voice over the internet"))] + speechLines
         lines += [
             .group(text("Enquanto você fala", "While you speak")),
             .row(SpeechLanguage.settingTitle(preferredLanguages: languages)),
@@ -466,6 +471,7 @@ extension WindowsSettings {
         }
         return lines + [
             .group(text("Respostas", "Replies")),
+        ] + (answers.map { modelLines(answersPhase, of: $0, "answers") } ?? []) + [
             .row(text("Modo silencioso", "Silent mode"), text("Desativa as respostas faladas.", "Turns off spoken replies.")),
             .toggle("replies.silent", defaults.bool(forKey: WindowsSessionAssembly.silentModeDefaultsKey)),
         ]
@@ -480,27 +486,30 @@ extension WindowsSettings {
     }
 
     /// One download or removal at a time: until it ends, the other models only go in and out of use.
-    func modelLines(_ phase: WindowsVoiceModels.Phase) -> [SettingsLine] {
+    func modelLines(_ phase: WindowsVoiceModels.Phase, of voice: WindowsVoiceModels, _ page: String = "voice") -> [SettingsLine] {
         voice.models.flatMap { model -> [SettingsLine] in
-            let speed = model == .fluidPro ? text("Mais preciso, mais lento.", "More accurate, slower.") : text("Rápido.", "Fast.")
+            let isAnswers = page == "answers"
+            let name = isAnswers ? text("Voz natural", "Natural voice") : model.name
+            let speed = isAnswers ? text("Em português e inglês. Sem ela, a voz é a do sistema.", "In Portuguese and English. Without it, the voice is the system's.")
+                : model == .fluidPro ? text("Mais preciso, mais lento.", "More accurate, slower.") : text("Rápido.", "Fast.")
             let size = "\(model.downloadBytes / 1_000_000) MB"
             if case .downloading(model.id, let percent) = phase {
-                return [.row(model.name, "\(speed) \(text("Baixando \(percent)% de \(size).", "Downloading \(percent)% of \(size)."))"), .progress(percent),
-                        .button("voice.cancel", text("Cancelar", "Cancel"))]
+                return [.row(name, "\(speed) \(text("Baixando \(percent)% de \(size).", "Downloading \(percent)% of \(size)."))"), .progress(percent),
+                        .button("\(page).cancel", text("Cancelar", "Cancel"))]
             }
-            var lines: [SettingsLine] = [.row(model.name, "\(speed) \(size). \(text("O áudio não sai deste computador.", "The audio does not leave this computer."))")]
+            var lines: [SettingsLine] = [.row(name, "\(speed) \(size). \(isAnswers ? text("O texto não sai deste computador.", "The text does not leave this computer.") : text("O áudio não sai deste computador.", "The audio does not leave this computer."))")]
             if phase == .removing(model.id) { return lines + [.status(.plain, text("Removendo…", "Removing…"))] }
             if case .failed(model.id, let failure) = phase { lines.append(.status(.bad, failure.text(preferredLanguages: languages))) }
             let isFree = phase.model == nil
             guard voice.isInstalled(model) else {
-                return isFree ? lines + [.button("voice.get:\(model.id)", text("Baixar", "Download"))] : lines
+                return isFree ? lines + [.button("\(page).get:\(model.id)", text("Baixar", "Download"))] : lines
             }
             if voice.inUse == model {
-                lines += [.status(.ok, text("Em uso", "In use")), .button("voice.off", text("Não usar", "Do not use"))]
+                lines += [.status(.ok, text("Em uso", "In use")), .button("\(page).off", text("Não usar", "Do not use"))]
             } else {
-                lines.append(.button("voice.use:\(model.id)", text("Usar", "Use")))
+                lines.append(.button("\(page).use:\(model.id)", text("Usar", "Use")))
             }
-            return isFree ? lines + [.button("voice.remove:\(model.id)", text("Remover", "Remove"))] : lines
+            return isFree ? lines + [.button("\(page).remove:\(model.id)", text("Remover", "Remove"))] : lines
         }
     }
 

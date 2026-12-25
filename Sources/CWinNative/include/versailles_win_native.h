@@ -112,6 +112,20 @@ void* versailles_win_parakeet_load(const char* folder_utf8, int threads);
 char* versailles_win_parakeet_transcribe(void* handle, const float* samples, int count, int sample_rate);
 void versailles_win_parakeet_unload(void* handle);
 
+#ifndef _WIN32
+// --- The voice of the answers -----------------------------------------------
+// How a text sounds in one of eSpeak's voices, in the letters of phonetics and one line for each pause. `data`: the folder with
+// another espeak-ng-data, or NULL for its own. Release with versailles_win_free; NULL when it failed.
+char* versailles_linux_sounds(const char* text, const char* voice, const char* data);
+// A Piper model, with the onnxruntime in `folder`. NULL when it cannot be loaded.
+void* versailles_linux_voice_load(const char* folder, const char* model);
+// The sound of those numbers, each a sound of the model. 1 when it worked; release the samples with versailles_win_free. One
+// call at a time for each voice.
+int versailles_linux_voice_say(void* handle, const int64_t* sounds, size_t count, float noise, float length, float noise_width,
+                               int16_t** out_samples, size_t* out_count);
+void versailles_linux_voice_unload(void* handle);
+#endif
+
 // --- Downloads --------------------------------------------------------------
 // Runs a program of Windows' own System32 (curl.exe, tar.exe) in folder_utf8, with no window. It ends with this
 // process. NULL when it did not start; release with versailles_win_tool_end, which stops it if it still runs.

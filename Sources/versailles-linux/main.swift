@@ -87,7 +87,7 @@ func main() async throws {
         let app = try await LinuxApplicationController().open(application: arguments.joined(separator: " "))
         print("\(app.pid)\t\(app.bundleID ?? "-")\t\(app.name)")
     case "say":
-        try await WindowsAudioOutput().play(WindowsSapiTextToSpeechProvider().synthesize(arguments.joined(separator: " "), voice: nil, locale: Locale.windowsLanguages[0]))
+        try await say(arguments.joined(separator: " "))
     case "listen":
         try await listen(for: arguments.first.flatMap(Double.init) ?? 5)
     case "permissions":

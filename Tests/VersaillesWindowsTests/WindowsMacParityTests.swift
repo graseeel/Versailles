@@ -257,6 +257,63 @@ import VersaillesPlatform
         #expect(absent == nil, "in the folder without Microsoft's signature is not the system's own")
     }
 
+    /// Many programs of Windows carry no signature in the file: the system's catalog names them by their hash.
+    /// The function must answer for those too, and fast enough not to hold up a request; the reader remembers
+    /// the answer by file and date, so the second reading does not walk the catalogs again.
+    @Test func systemProgramsSignedThroughTheCatalog() async throws {
+        let system32 = #"C:\Windows\System32"#
+        let programs = [
+            #"C:\Windows\explorer.exe"#, system32 + #"\\notepad.exe"#, system32 + #"\\taskmgr.exe"#,
+            system32 + #"\\cmd.exe"#, system32 + #"\\mmc.exe"#,
+            #"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"#,
+        ]
+        for path in programs {
+            let started = ContinuousClock.now
+            let signed = versailles_win_is_microsoft_signed(path)
+            let took = started.duration(to: .now)
+            #expect(signed == 1, "\(path): \(took)")
+            #expect(took < .seconds(10), "\(path) took \(took)")
+        }
+        // The new Notepad and Calculator of the Store count as the system's own where this machine has them.
+        let windowsApps = #"C:\Program Files\WindowsApps"#
+        func storeProgram(_ prefix: String, _ exe: String) -> String? {
+            let folders = (try? FileManager.default.contentsOfDirectory(atPath: windowsApps)) ?? []
+            guard let folder = folders.first(where: { $0.hasPrefix(prefix) }) else { return nil }
+            let path = windowsApps + "\\" + folder + "\\" + exe
+            return FileManager.default.fileExists(atPath: path) ? path : nil
+        }
+        let storePrograms = [storeProgram("Microsoft.WindowsNotepad_", "Notepad.exe"),
+                             storeProgram("Microsoft.WindowsCalculator_", "CalculatorApp.exe")].compactMap { $0 }
+        for path in storePrograms {
+            #expect(versailles_win_is_microsoft_signed(path) == 1, "\(path)")
+            let declared = await ApplicationDeclaration.installed(AppRef(bundleID: path, name: "App", pid: 1))
+            #expect(declared?.isSystemProgram == true, "\(path): \(String(describing: declared))")
+        }
+        let notepad = system32 + #"\\notepad.exe"#
+        let first = ContinuousClock.now
+        _ = await ApplicationDeclaration.installed(AppRef(bundleID: notepad, name: "Notepad", pid: 1))
+        let firstTook = first.duration(to: .now)
+        let second = ContinuousClock.now
+        _ = await ApplicationDeclaration.installed(AppRef(bundleID: notepad, name: "Notepad", pid: 1))
+        let secondTook = second.duration(to: .now)
+        #expect(firstTook < .seconds(10), "first reading took \(firstTook)")
+        #expect(secondTook < .seconds(2), "cached reading took \(secondTook)")
+    }
+
+    /// A Store app that talks stays a conversation: WindowsApps is not the system's folder, and only the
+    /// closed list of system packages may be declared the system's own.
+    @Test func storeConversationsAreStillConversations() async {
+        for (path, name) in [
+            (#"C:\Program Files\WindowsApps\5319275A.WhatsApp_2.0_x64__8wekyb3d8bbwe\WhatsApp.exe"#, "WhatsApp"),
+            (#"C:\Program Files\WindowsApps\MSTeams_1.0_x64__8wekyb3d8bbwe\ms-teams.exe"#, "MSTeams"),
+            (#"C:\Program Files\WindowsApps\Microsoft.OutlookForWindows_1.0_x64__8wekyb3d8bbwe\olk.exe"#, "Outlook"),
+        ] {
+            let declared = await ApplicationDeclaration.installed(AppRef(bundleID: path, name: name, pid: 1))
+            #expect(declared?.isSystemProgram != true, "\(path)")
+            #expect(declared?.isSocial == true, "\(path): \(String(describing: declared))")
+        }
+    }
+
     /// With the declaration that says "system program", the gate learns no conversation; without one it still asks.
     @Test func aSystemProgramIsNotCountedAsConversation() async {
         func enriched(_ declared: ApplicationDeclaration?) async -> StepGateContextEnrichment {

@@ -104,9 +104,26 @@ public enum KnownApplications {
         return path.dropFirst().hasPrefix(#":\windows\"#) || path.hasPrefix(#"%systemroot%\"#) || path.hasPrefix(#"%windir%\"#)
     }
 
+    /// The Store packages that are the system's own programs, by their folder segment with Microsoft's publisher
+    /// suffix. Closed on purpose: WindowsApps holds every Store app (WhatsApp, Teams, Outlook), and those are
+    /// conversations, not system programs. Only the declaration reader may treat these as the system's own.
+    public static let systemStorePackagePrefixes: [String] = [
+        "microsoft.windowscalculator_", "microsoft.windowsnotepad_",
+    ]
+
+    /// Whether `identifier` lives in one of `systemStorePackagePrefixes` with the `__8wekyb3d8bbwe` publisher suffix.
+    public static func isSystemStoreProgram(_ identifier: String?) -> Bool {
+        guard let id = identifier?.lowercased() else { return false }
+        return id.split(separator: "\\").contains { segment in
+            segment.hasSuffix("__8wekyb3d8bbwe")
+                && systemStorePackagePrefixes.contains(where: { segment.hasPrefix($0) })
+        }
+    }
+
     /// Whether `identifier` is of one of the system's own applications: Apple's there, a program of the Windows
-    /// folder here. By where the program lives, never by its name: a copy of `calc.exe` in Downloads is not one.
-    /// (On Windows the gate also asks who signed it before trusting this; see `ApplicationDeclaration`.)
+    /// folder here. By where the program lives, never by its name: a copy of `calc.exe` in Downloads is not one,
+    /// and neither is a Store app in WindowsApps. (On Windows the gate also asks who signed it before trusting
+    /// this; see `ApplicationDeclaration`.)
     public static func isSystemApp(_ identifier: String?) -> Bool {
         guard let id = identifier?.lowercased() else { return false }
         return id.hasPrefix("com.apple.") || comesWithWindows(id)

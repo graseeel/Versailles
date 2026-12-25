@@ -21,13 +21,16 @@ extension UpdateModel {
     /// The one of the app. `arguments` may bring a local feed, and a public key, to try an update before publishing it.
     public static func live(arguments: [String] = CommandLine.arguments) -> UpdateModel {
         var source: UpdateSource? = .gitHub
+        #if DEBUG
         if let index = arguments.firstIndex(of: "--update-feed") {
             source = arguments.indices.contains(index + 1) ? UpdateSource(localFeed: arguments[index + 1]) : nil
         }
+        #endif
         var key = UpdateReleaseSignature.publicKey
         guard let folder = try? WindowsUpdateFolder.standard() else {
             return UpdateModel(current: nil, canReplace: false, settings: UpdateSettings(), work: .unavailable)
         }
+        #if DEBUG
         if source?.isLocal == true, let index = arguments.firstIndex(of: "--update-key"),
            arguments.indices.contains(index + 1),
            let text = try? String(contentsOfFile: arguments[index + 1], encoding: .utf8),
@@ -38,6 +41,7 @@ extension UpdateModel {
         } else if source?.isLocal == true, let read = folder.publicKey() {
             key = read
         }
+        #endif
         let current = source == nil ? nil : WindowsSettings.installedVersion().flatMap(AppVersionNumber.init)
         let app = Bundle.main.executableURL?.deletingLastPathComponent()
             ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)

@@ -229,6 +229,7 @@ Task {
         updates.start()
         showUpdate()
         // A local list is a try before publishing: look now, not in three minutes.
+        #if DEBUG
         if CommandLine.arguments.contains("--update-feed") {
             Task {
                 await updates.look(asked: true)
@@ -239,6 +240,7 @@ Task {
                 }
             }
         }
+        #endif
     }
 }
 

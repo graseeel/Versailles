@@ -95,7 +95,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             self.uiOverlay = overlay as? WindowsOverlay
         } else {
             let native = WindowsOverlay(host: uiHost)
-            self.overlay = native
+            self.overlay = HumanOverlay(base: native)
             self.uiOverlay = native
         }
         self.pointerGuide = pointerGuide ?? WindowsPointerGuide(host: uiHost)

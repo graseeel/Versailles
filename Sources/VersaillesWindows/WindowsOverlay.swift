@@ -258,7 +258,7 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
     // MARK: - Overlay protocol
 
     public func show(state: AgentState, detail: String?) async {
-        host?.overlayShow(stateCode: Self.stateCode(for: state), detail: detail)
+        host?.overlayShow(stateCode: Self.stateCode(for: state), detail: detail.map(Self.drawn))
     }
 
     public func highlight(_ rect: Rect, style: HighlightStyle) async {
@@ -290,7 +290,7 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
         if !headless {
             host?.overlayConfirm(
                 requestID: requestID,
-                summary: request.summary,
+                summary: Self.drawn(request.onScreen),
                 risk: Self.riskLabel(request.risk),
                 timeoutSeconds: max(1, Int(remaining.rounded(.up)))
             )
@@ -401,6 +401,12 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
     }
 
     // MARK: - Mapping helpers
+
+    /// Words as they may be on the screen: with no key, password, card or identity number.
+    static func drawn(_ text: String) -> String {
+        PlainPassword.hidden(in: PrivacyRedactor().redactText(Redactor.redact(text)).text)
+            .replacingOccurrences(of: "<redacted[a-z:-]*>", with: PlainPassword.mask, options: .regularExpression)
+    }
 
     static func stateCode(for state: AgentState) -> Int {
         switch state {

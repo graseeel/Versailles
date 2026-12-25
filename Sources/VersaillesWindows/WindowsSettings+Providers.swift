@@ -95,6 +95,7 @@ extension WindowsSettings {
         case "provider.back":
             cancelProviderTask()
             provider.mode = .list
+            await readChatGPT()
         case "provider.geminiWrite":
             await enableGeminiForWriting()
         case "provider.localOnly":
@@ -182,7 +183,9 @@ extension WindowsSettings {
         case "provider.new.testKey":
             await testOpenCodeKeyForNew()
         default:
-            if let suffix = id.dropPrefix("provider.edit:") {
+            if let action = id.dropPrefix("provider.chatgpt.") {
+                await takeChatGPT(action)
+            } else if let suffix = id.dropPrefix("provider.edit:") {
                 await openProviderEditor(ProviderID(rawValue: suffix))
             } else if let suffix = id.dropPrefix("provider.up:") {
                 await moveProvider(ProviderID(rawValue: suffix), by: -1)
@@ -254,6 +257,7 @@ extension WindowsSettings {
         if provider.claudeState == nil, provider.configuration.providers.contains(where: { $0.type == .claudeCodeSubscription }) {
             provider.claudeState = await outside.claudeState()
         }
+        await loadChatGPT()
         if case var .edit(state) = provider.mode,
            let fresh = provider.configuration.providers.first(where: { $0.id == state.original.id && $0.effectiveKind == state.original.effectiveKind }) {
             let unchanged = !state.hasUnsavedChanges
@@ -264,7 +268,7 @@ extension WindowsSettings {
         }
     }
 
-    private func inspectProviders() async {
+    func inspectProviders() async {
         let factory = ProviderFactory(
             secretStore: secrets,
             transport: transport,
@@ -355,7 +359,7 @@ extension WindowsSettings {
         provider.connectionStatuses = statuses
     }
 
-    private func updateConnectionRecords(_ mutate: (inout [ProviderConnectionRecord]) -> Void) {
+    func updateConnectionRecords(_ mutate: (inout [ProviderConnectionRecord]) -> Void) {
         // Never overwrite an unreadable onboarding.json.
         let existing: OnboardingState
         do {
@@ -416,6 +420,7 @@ extension WindowsSettings {
         let saved = await hasSavedKey(for: entry)
         provider.mode = .edit(.init(original: entry, entry: entry, hasSavedKey: saved))
         if entry.type == .claudeCodeSubscription { provider.claudeState = await outside.claudeState() }
+        await loadChatGPT()
         next = entry.secretRef != nil && entry.type != .chatGPTSubscription && entry.type != .claudeCodeSubscription
             ? "provider.edit.key" : "provider.edit.model"
     }
@@ -488,6 +493,7 @@ extension WindowsSettings {
             model: preset?.model ?? ""
         ))
         if kind == .claudeCode { provider.claudeState = await outside.claudeState() }
+        await loadChatGPT()
     }
 
     private func enableGeminiForWriting() async {
@@ -645,6 +651,7 @@ extension WindowsSettings {
         case .save:
             provider.notice = .init(tone: .ok, message: text("Configurações do provedor salvas.", "Provider settings saved."))
             provider.mode = .list
+            await readChatGPT()
         case .test:
             if savedEntry.type == .jev && savedEntry.sharedKeyService == nil {
                 let report = await localCheck(savedEntry)
@@ -1228,6 +1235,9 @@ extension WindowsSettings {
             lines.append(badge(for: entry))
         }
         lines.append(.toggle("provider.edit.enabled", entry.enabled))
+        if entry.type == .chatGPTSubscription { lines += chatGPTLines(main: false) }
+        // Without the account there is nothing to list or to test.
+        let canConnect = entry.type != .chatGPTSubscription || chatGPT.isConnected
 
         if entry.type == .claudeCodeSubscription {
             lines += claudeStateLines(active: entry.enabled && provider.claudeState != .riskNotAccepted, noticeID: "provider.edit.claudeNotice")
@@ -1311,7 +1321,7 @@ extension WindowsSettings {
         if canList {
             lines.append(.button("provider.edit.models",
                                  state.loadingModels ? text("Carregando…", "Loading…") : text("Listar modelos", "List Models"),
-                                 enabled: !state.loadingModels && !state.testing))
+                                 enabled: canConnect && !state.loadingModels && !state.testing))
         }
         if let catalog = state.modelCatalog {
             lines += [
@@ -1344,7 +1354,7 @@ extension WindowsSettings {
             lines.append(.button(
                 "provider.edit.test",
                 entry.needsPaidTest ? text("Testar localmente", "Test Locally") : text("Testar conexão", "Test connection"),
-                enabled: entry.enabled && !state.testing
+                enabled: canConnect && entry.enabled && !state.testing
             ))
         }
         lines.append(.button("provider.edit.save", text("Salvar", "Save"), .main, enabled: !state.testing))
@@ -1378,8 +1388,7 @@ extension WindowsSettings {
                        "Choose a provider to add to your list. The providers you already have stay saved.")),
         ]
 
-        // ChatGPT sign-in arrives in part 4.
-        for kind in editing.newProviderChoices where kind != .chatGPT {
+        for kind in editing.newProviderChoices {
             lines += [
                 .row(kind.title(preferredLanguages: languages), description(for: kind)),
                 .button("provider.addKind:\(kind.rawValue)", text("Adicionar", "Add")),
@@ -1485,11 +1494,13 @@ extension WindowsSettings {
                 .row(text("Endereço da API", "API address")),
                 .text("provider.new.address", value: state.address, width: 318, hint: "https://"),
             ]
-        } else if let endpoint = state.kind.preset?.baseURL?.absoluteString {
+        } else if state.kind != .chatGPT, let endpoint = state.kind.preset?.baseURL?.absoluteString {
             lines.append(.row(text("Endereço da API", "API address"), endpoint))
         }
 
-        if state.kind != .claudeCode {
+        if state.kind == .chatGPT {
+            lines += chatGPTLines(main: true)
+        } else if state.kind != .claudeCode {
             lines += [
                 .row(text("Chave de API", "API key"),
                      text("Ao listar modelos, a chave é enviada ao endereço acima. Confira o endereço antes de continuar.",
@@ -1518,7 +1529,7 @@ extension WindowsSettings {
             ]
             lines.append(.button("provider.new.models",
                                  state.loadingModels ? text("Carregando…", "Loading…") : text("Listar modelos", "List Models"),
-                                 enabled: !state.loadingModels))
+                                 enabled: !state.loadingModels && (state.kind != .chatGPT || chatGPT.isConnected)))
         }
         if let catalog = state.modelCatalog {
             lines += [
@@ -1539,7 +1550,8 @@ extension WindowsSettings {
 
         lines.append(.row(""))
         if let feedback = state.feedback { lines.append(.status(feedback.tone, feedback.message)) }
-        lines.append(.button("provider.new.save", text("Salvar provedor", "Save Provider"), .main, enabled: !state.saving))
+        lines.append(.button("provider.new.save", text("Salvar provedor", "Save Provider"),
+                             state.kind != .chatGPT || chatGPT.isConnected ? .main : .plain, enabled: !state.saving))
         return lines
     }
 
@@ -1569,6 +1581,9 @@ extension WindowsSettings {
             }
             return .status(.plain, ClaudeCodeLabels.status(nil, preferredLanguages: languages))
         }
+        if entry.type == .chatGPTSubscription, chatGPT.phase == .waiting {
+            return .status(.plain, text("Aguardando login…", "Waiting for sign-in…"))
+        }
         if let issue = provider.issues.first(where: { $0.providerID == entry.id }) {
             if let problem = issue.secretAccessProblem {
                 return .status(.bad, problem.shortLabel(preferredLanguages: languages, on: .windows))
@@ -1581,6 +1596,11 @@ extension WindowsSettings {
             }
             return .status(.bad, text("Indisponível", "Unavailable"))
         }
+        if entry.type == .chatGPTSubscription, !chatGPT.isConnected {
+            return .status(.plain, chatGPT.phase == .loading
+                ? text("Verificando conta…", "Checking account…")
+                : text("Entre com o ChatGPT", "Sign In with ChatGPT"))
+        }
         let status = provider.connectionStatuses[entry.id] ?? ProviderConnectionStatus(providerID: entry.id, state: .keySaved)
         switch status.state {
         case .verified:
@@ -1590,6 +1610,9 @@ extension WindowsSettings {
         case .keySaved:
             if entry.secretRef == nil {
                 return .status(.plain, text("Ainda não testado", "Not tested yet"))
+            }
+            if entry.type == .chatGPTSubscription, case let .connected(email) = chatGPT.phase {
+                return .status(.ok, status.labelPtBR(for: entry, account: .connected(email: email), preferredLanguages: languages))
             }
             return .status(.plain, status.label(preferredLanguages: languages))
         }

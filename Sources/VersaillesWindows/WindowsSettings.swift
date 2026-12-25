@@ -54,7 +54,7 @@ public actor WindowsSettings {
         }
         /// One short real request through the person's Claude Code; counts toward the plan's usage limit.
         var testClaude: @Sendable (String) async -> ClaudeCodeSubscriptionModel.TestResult = { model in
-            await ClaudeCodeSubscriptionModel(consent: ClaudeCodeRiskConsent()).testConnection(model: model)
+            await ClaudeCodeSubscriptionModel(consent: ClaudeCodeRiskConsent()).testConnection(model: model, on: .windows)
         }
         var setSilent: @Sendable (Bool) async -> Void = { _ in }
         /// Called after "Keep voice always ready" changes so a loaded engine arms or cancels its idle unload.
@@ -270,7 +270,7 @@ public actor WindowsSettings {
     private static func askAboutClaudeRisk() -> Bool {
         let consent = ClaudeCodeRiskConsent()
         if consent.isAccepted { return true }
-        let text = ClaudeCodeRiskNotice.body() + "\n\n" + ClaudeCodeRiskNotice.acceptButton() + "?"
+        let text = ClaudeCodeRiskNotice.body() + "\n\n" + ClaudeCodeRiskNotice.question()
         let answer = MessageBoxW(nil, wideString(text), wideString(ClaudeCodeRiskNotice.title()),
                                  UINT(MB_YESNO) | UINT(MB_ICONWARNING) | UINT(MB_DEFBUTTON2) | UINT(MB_SETFOREGROUND) | UINT(MB_TOPMOST))
         guard answer == IDYES else { return false }

@@ -101,6 +101,38 @@ struct WindowsChatGPTSettingsTests {
         #expect(browser.query["client_id"] == "dynamic_agent_client")
     }
 
+    @Test(arguments: ["pt-BR", "en-US"]) func wrongAccountWithoutSavedEmailOffersAnotherAccountOnScreen(_ language: String) async throws {
+        let portuguese = language == "pt-BR"
+        func say(_ pt: String, _ en: String) -> String { portuguese ? pt : en }
+        let openAI = try await FakeOpenAI()
+        let store = InMemorySecretStore()
+        try await ChatGPTSession(secretStore: store, transport: openAI.transport)
+            .save(ChatGPTRegistration(hostID: "urn:uuid:saved", clientID: "oaiapp_new", subject: "someone-else"))
+        let browser = FakeBrowser()
+        let bench = try Bench(languages: [language], saved: [.chatGPTSubscription()], secrets: store, web: openAI.transport) {
+            $0.openSignIn = { url in
+                openAI.remember(url)
+                return browser.visit(url) { $0 + "&code=c1&client_id=oaiapp_new" }
+            }
+        }
+        defer { bench.end() }
+        await bench.take("window.activated\t", "provider.edit:\(provider)\t", "provider.chatgpt.signIn\t")
+        await settled(bench)
+        let lines = await bench.settings.lines
+        #expect(lines.button("provider.chatgpt.signOut") == nil)
+        #expect(lines.button("provider.chatgpt.otherAccount")?.title == say("Usar outra conta", "Use Another Account"))
+        let shown = lines.compactMap { line -> String? in
+            if case let .status(.bad, text) = line { return text }
+            return nil
+        }.joined(separator: "\n")
+        #expect(shown.contains(say("Usar outra conta", "Use Another Account")))
+        #expect(!shown.lowercased().contains("saia") && !shown.lowercased().contains("sign out"))
+
+        await bench.take("provider.chatgpt.otherAccount\t")
+        await settled(bench)
+        #expect(browser.query["client_id"] == "dynamic_agent_client")
+    }
+
     @Test(arguments: ["pt-BR", "en-US"]) func aSignInThatWaitsCanBeCancelled(_ language: String) async throws {
         let portuguese = language == "pt-BR"
         let openAI = try await FakeOpenAI()

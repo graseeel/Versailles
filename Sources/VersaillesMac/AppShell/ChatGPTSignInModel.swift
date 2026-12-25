@@ -36,6 +36,12 @@ final class ChatGPTSignInModel {
     private let onChange: @MainActor (ChatGPTAccountState) -> Void
     private var work: Task<Void, Never>?
     private(set) var retryNewAccount = false
+    private var wrongAccountShown = false
+
+    var showsAnotherAccount: Bool {
+        if case let .signedOut(lastEmail) = phase { return lastEmail != nil || wrongAccountShown }
+        return false
+    }
 
     /// `onChange` fires after a sign-in or sign-out, so the settings can refresh the provider.
     init(
@@ -60,9 +66,11 @@ final class ChatGPTSignInModel {
             let account = try await session.account()
             guard work == nil else { return }
             if case .connected = account { message = nil }
+            wrongAccountShown = false
             show(account)
         } catch {
             guard work == nil else { return }
+            wrongAccountShown = false
             phase = .signedOut(lastEmail: nil)
             message = Self.text(for: error)
         }
@@ -104,6 +112,7 @@ final class ChatGPTSignInModel {
         guard work == nil else { return }
         self.phase = phase
         message = nil
+        wrongAccountShown = false
         work = Task {
             var changed: ChatGPTAccountState?
             do {
@@ -111,6 +120,7 @@ final class ChatGPTSignInModel {
                 show(account)
                 changed = account
             } catch {
+                wrongAccountShown = (error as? ChatGPTSignInError) == .wrongAccount
                 message = Self.text(for: error)
                 // The attempt failed, but an earlier session may still be there.
                 if let account = try? await session.account() { show(account) } else { self.phase = .signedOut(lastEmail: nil) }

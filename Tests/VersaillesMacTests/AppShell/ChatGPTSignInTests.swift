@@ -369,6 +369,71 @@ struct ChatGPTSignInFlowTests {
         #expect(model.message == appText("Login cancelado.", "Sign-in canceled."))
     }
 
+    @Test func wrongAccountKeepsAnotherAccountOfferedEvenWithoutASavedEmail() async throws {
+        let openAI = try await FakeOpenAI()
+        let browser = FakeBrowser()
+        let session = ChatGPTSession(secretStore: secrets, transport: openAI.transport, gate: gate)
+        try await session.save(ChatGPTRegistration(hostID: "urn:uuid:saved", clientID: "oaiapp_new", subject: "someone-else"))
+        let model = ChatGPTSignInModel(
+            secretStore: secrets, transport: openAI.transport, gate: gate,
+            openBrowser: { url in
+                openAI.remember(url)
+                return browser.visit(url) { $0 + "&code=c1&client_id=oaiapp_new" }
+            }
+        )
+        await model.load()
+        #expect(model.phase == .signedOut(lastEmail: nil))
+        #expect(!model.showsAnotherAccount)
+
+        model.signIn(newAccount: false)
+        await model.settle()
+        #expect(model.phase == .signedOut(lastEmail: nil))
+        #expect(model.showsAnotherAccount)
+        let shown = model.message ?? ""
+        #expect(shown.contains("Usar outra conta") || shown.contains("Use Another Account"))
+        #expect(!shown.lowercased().contains("saia") && !shown.lowercased().contains("sign out"))
+
+        let clock = ManualClock()
+        let cancelling = ChatGPTSignInModel(
+            secretStore: InMemorySecretStore(), transport: openAI.transport, gate: ChatGPTSessionGate(),
+            openBrowser: { _ in true }, clock: clock
+        )
+        await cancelling.load()
+        cancelling.signIn()
+        await pollWhile { await clock.pendingCount == 0 }
+        cancelling.cancel()
+        await cancelling.settle()
+        #expect(!cancelling.showsAnotherAccount)
+
+        model.signIn(newAccount: true)
+        await model.settle()
+        #expect(model.phase == .connected(email: "ana@example.com"))
+        #expect(!model.showsAnotherAccount)
+    }
+
+    @Test func wrongAccountWithASavedEmailAlsoNamesTheVisibleButton() async throws {
+        let openAI = try await FakeOpenAI()
+        let browser = FakeBrowser()
+        let session = ChatGPTSession(secretStore: secrets, transport: openAI.transport, gate: gate)
+        try await session.save(ChatGPTRegistration(hostID: "urn:uuid:saved", clientID: "oaiapp_new", subject: "someone-else", email: "old@example.com"))
+        let model = ChatGPTSignInModel(
+            secretStore: secrets, transport: openAI.transport, gate: gate,
+            openBrowser: { url in
+                openAI.remember(url)
+                return browser.visit(url) { $0 + "&code=c1&client_id=oaiapp_new" }
+            }
+        )
+        await model.load()
+        #expect(model.showsAnotherAccount)
+        model.signIn(newAccount: false)
+        await model.settle()
+        #expect(model.phase == .signedOut(lastEmail: "old@example.com"))
+        #expect(model.showsAnotherAccount)
+        let shown = model.message ?? ""
+        #expect(shown.contains("Usar outra conta") || shown.contains("Use Another Account"))
+        #expect(!shown.lowercased().contains("saia") && !shown.lowercased().contains("sign out"))
+    }
+
     private func makeFlow(
         _ openAI: FakeOpenAI, timeout: Duration = .seconds(20), open: @escaping @MainActor (URL) -> Bool
     ) -> ChatGPTSignInFlow {

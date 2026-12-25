@@ -99,7 +99,7 @@ extension WindowsSettings {
         switch chatGPT.phase {
         case .loading:
             lines.append(.row(title, text("Verificando conta…", "Checking account…")))
-        case let .signedOut(lastEmail):
+        case .signedOut:
             lines += [
                 .row(title, text("O login abre no navegador. Use seu plano para gerar texto sem chave de API.",
                                  "Sign-in opens in your browser. Use your plan to generate text without an API key.")),
@@ -107,7 +107,7 @@ extension WindowsSettings {
                         chatGPT.message == nil ? text("Entrar com ChatGPT", "Sign In with ChatGPT") : text("Tente de novo", "Try Again"),
                         main ? .main : .plain),
             ]
-            if lastEmail != nil {
+            if chatGPT.showsAnotherAccount {
                 lines.append(.button("provider.chatgpt.otherAccount",
                                      chatGPT.retryNewAccount ? text("Usar conta anterior", "Use Previous Account")
                                          : text("Usar outra conta", "Use Another Account")))

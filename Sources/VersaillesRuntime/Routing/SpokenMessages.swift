@@ -178,9 +178,14 @@ public enum SpokenMessages: Sendable {
     }
 
     public static func localModeOnly(preferredLanguages: [String] = Locale.preferredLanguages, on system: HostSystem = .current) -> String {
-        appText("O modo local só faz comandos simples. Desligue-o em \(providersPage(system)) › Decisão.",
-                "Local mode only runs simple commands. Turn it off in Settings › Providers › Decision.",
-                preferredLanguages: preferredLanguages)
+        if system == .windows {
+            return appText("O modo local só faz comandos simples. Desligue-o em \(providersPage(system)).",
+                           "Local mode only runs simple commands. Turn it off in Settings › Providers.",
+                           preferredLanguages: preferredLanguages)
+        }
+        return appText("O modo local só faz comandos simples. Desligue-o em \(providersPage(system)) › Decisão.",
+                       "Local mode only runs simple commands. Turn it off in Settings › Providers › Decision.",
+                       preferredLanguages: preferredLanguages)
     }
 
     /// The first step of a compound request ran; the rest needs a text model that is not connected.

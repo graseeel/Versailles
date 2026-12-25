@@ -5609,7 +5609,7 @@ public actor SessionCoordinator {
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return }
                 // With no model to tell, they are for nobody here, as they were.
                 if isUnaddressed { return await endUnaddressed(refused: false, generation: generation) }
-                var message = SpokenMessages.textModelFailure(error)
+                var message = SpokenMessages.textModelFailure(error, on: system)
                 if TextModelRetry.isLate(error) {
                     if lateRetryRound == replyRound {
                         diagnose("planner round=\(replyRound) first text late attempt=2; no new try")
@@ -6084,7 +6084,7 @@ public actor SessionCoordinator {
                 guard canContinueGeneration(generation) else { return }
                 await publishFailure(
                     error, detail: appText("Não consegui continuar o pedido.", "I couldn't continue the request."),
-                    message: SpokenMessages.textModelFailure(error), expectedGeneration: generation
+                    message: SpokenMessages.textModelFailure(error, on: system), expectedGeneration: generation
                 )
                 await emitTiming(stage: .turnFinished, detail: "error")
                 return
@@ -9011,13 +9011,13 @@ public actor SessionCoordinator {
                     // the plain sentence; late once with no new try possible: the model's own reason.
                     await publishFailure(
                         error, detail: appText("Não consegui escrever o texto.", "I couldn't write the text."),
-                        message: lateRetryUsed ? TextModelRetry.lateAgainMessage() : SpokenMessages.textModelFailure(error),
+                        message: lateRetryUsed ? TextModelRetry.lateAgainMessage() : SpokenMessages.textModelFailure(error, on: system),
                         expectedGeneration: generation
                     )
                 } else if typedCharacters == 0 {
                     await publishFailure(
                         error, detail: appText("Não consegui escrever o texto.", "I couldn't write the text."),
-                        message: SpokenMessages.textModelFailure(error), expectedGeneration: generation
+                        message: SpokenMessages.textModelFailure(error, on: system), expectedGeneration: generation
                     )
                 } else {
                     await presentFailure(SpokenMessages.directWriteStopped(), generation: generation)

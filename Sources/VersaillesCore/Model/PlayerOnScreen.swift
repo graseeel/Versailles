@@ -92,7 +92,7 @@ public enum PlayerOnScreen {
     /// The bar of a video lies over its foot or right under it.
     private static let barBelow: Double = 60
 
-    private static func isProgressBar(_ element: ScreenElement) -> Bool {
+    public static func isProgressBar(_ element: ScreenElement) -> Bool {
         element.role == .slider && ControlName.mentions(progressWords, in: ControlName.all(of: element))
             && !ControlName.mentions(volumeWords, in: ControlName.all(of: element))
     }

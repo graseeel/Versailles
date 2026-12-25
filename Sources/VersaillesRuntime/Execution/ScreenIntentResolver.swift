@@ -87,7 +87,7 @@ public struct ScreenIntentResolver: Sendable {
         }
         switch intent {
         case let .fullScreen(enter):
-            return fullScreen(enter: enter, elements: elements)
+            return fullScreen(enter: enter, elements: elements, on: snapshot)
         case let .captions(on):
             return captions(on: on, elements: elements)
         case let .media(command):
@@ -163,10 +163,14 @@ public struct ScreenIntentResolver: Sendable {
 
     // MARK: - Intents
 
-    private func fullScreen(enter: Bool, elements: [ScreenElement]) -> ScreenIntentResolution {
+    private func fullScreen(enter: Bool, elements: [ScreenElement], on snapshot: AccessibilitySnapshot?) -> ScreenIntentResolution {
         let wanted = Self.buttons(in: elements, named: enter ? ScreenControlVocabulary.enterFullScreen : ScreenControlVocabulary.exitFullScreen)
         if wanted.count == 1 { return .actions([Self.press(wanted[0])]) }
-        if wanted.count > 1 { return .needsDecision(candidates: wanted.map(\.id)) }
+        if wanted.count > 1 {
+            // Of more than one player, the one that is looked at.
+            if let button = snapshot.flatMap({ VideosOnScreen($0).inFront(of: wanted) }) { return .actions([Self.press(button)]) }
+            return .needsDecision(candidates: wanted.map(\.id))
+        }
         // The player offers only the way out: the video is already full screen.
         if enter, !Self.buttons(in: elements, named: ScreenControlVocabulary.exitFullScreen).isEmpty { return .alreadyDone }
         let fallback: Action = enter ? Self.fullScreenKey : Self.escape

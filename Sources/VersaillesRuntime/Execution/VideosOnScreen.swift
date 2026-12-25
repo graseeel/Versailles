@@ -14,8 +14,17 @@ struct VideosOnScreen {
         var item: ItemButtonFinder.Item?
         /// The buttons drawn on it, which most players show only with the pointer over them.
         var controls: [ScreenElement]
+        /// Its bar says that some of it has been seen.
+        var isUnderWay = false
 
-        var isPlaying: Bool { !controls.filter { VideosOnScreen.does($0, .pause) }.isEmpty }
+        /// It offers to stop. With no button to tell, one whose bar is past the start, for a stopped one shows the button to go on.
+        var isPlaying: Bool { has(.pause) || !tells && isUnderWay }
+        /// It shows whether it plays.
+        var tells: Bool { has(.pause) || has(.play) }
+        /// The page tells of no picture: where it is drawn is its row of controls, by one of them.
+        var isOnlyItsControls: Bool { controls.contains { $0.id == surface.id } }
+
+        func has(_ control: Control) -> Bool { controls.contains { VideosOnScreen.does($0, control) } }
     }
 
     enum Move: Hashable {
@@ -28,8 +37,16 @@ struct VideosOnScreen {
         case hidden
     }
 
+    /// What settled which one it is, or why it is none of them. For the log: no word of the screen goes there.
+    enum Why: String {
+        case playing, hiding, pointer, sight, place, name
+        case noScreen, noVideo, lonePlayer, pagePlayer, noSuchPlace, noSuchName, noControl
+    }
+
     /// Those in sight, from the top down.
     let videos: [Video]
+    /// What the page itself is about, in none of its items: closed as it always was, and still what "esse vídeo" may mean.
+    let pagePlayers: [Video]
     private let finder: ItemButtonFinder
     private let page: Rect?
 
@@ -38,12 +55,16 @@ struct VideosOnScreen {
         page = finder.area
         let page = page, finder = finder
         let inSight = Self.surfaces(among: snapshot.elements).compactMap { surface -> Video? in
-            guard let frame = surface.frame, let seen = page.map({ frame.intersection($0) }) ?? frame, seen.size.height >= Self.leastInSight else { return nil }
+            guard let frame = surface.frame, let seen = page.map({ frame.intersection($0) }) ?? frame,
+                  seen.size.height >= min(Self.leastInSight, frame.size.height) else { return nil }
             let item = finder.item(holding: surface.id)
-            let around = item.map(finder.inside(of:)) ?? snapshot.elements
-            return Video(surface: surface, item: item, controls: around.filter { PlayerControls.isOnThePlayer($0, frame) && Self.isAControl($0) })
+            let around = (item.map(finder.inside(of:)) ?? snapshot.elements).filter { PlayerControls.isOnThePlayer($0, frame) }
+            return Video(surface: surface, item: item, controls: around.filter(Self.isAControl), isUnderWay: around.contains(where: Self.isPastTheStart))
         }
         let inItems = inSight.filter { $0.item != nil }
+        // Beside the items, a picture that only has a button to stop it may be anything that moves.
+        pagePlayers = inItems.isEmpty ? (inSight.count == 1 ? inSight : [])
+            : inSight.filter { $0.item == nil && (PlayerOnScreen.isNamedLikeOne($0.surface) || $0.has(.fullScreen) || $0.has(.leavingFullScreen)) }
         videos = (inItems.isEmpty && inSight.count > 1 ? inSight : inItems).sorted { one, other in
             guard let first = one.surface.frame, let second = other.surface.frame, abs(first.minY - second.minY) > 12 else {
                 return (one.surface.frame?.minX ?? 0) < (other.surface.frame?.minX ?? 0)
@@ -64,27 +85,61 @@ struct VideosOnScreen {
 
     /// The one `request` is about. Nil when no post in sight has such a video, and the words mean what they always did. A name is of who
     /// posted it or of what it shows: it chooses, and is never opened.
-    func find(_ request: VideoRequest, pointer: Point? = nil) -> Video? {
-        guard !videos.isEmpty else { return nil }
+    func find(_ request: VideoRequest, pointer: Point? = nil) -> Video? { choose(request, pointer: pointer).video }
+
+    /// The same, with what settled it, or why it is none. `looks`: the pointer can still be brought to one, to see whether it plays.
+    func choose(_ request: VideoRequest, pointer: Point? = nil, looks: Bool = false) -> (video: Video?, why: Why) {
+        guard !videos.isEmpty else { return (nil, pagePlayers.isEmpty ? .noVideo : .lonePlayer) }
+        func placed(_ video: Video?) -> (video: Video?, why: Why) { (video, video == nil ? .noSuchPlace : .place) }
         switch request.which {
         case .this:
-            if !request.isUnpointed, let pointer, let under = videos.first(where: { isUnder(pointer, $0, wholePost: request.isOfThePost) }) { return under }
-            // What plays is what is looked at, when only one tells that it does.
-            let playing = videos.filter(\.isPlaying)
-            return playing.count == 1 && request.act != .play ? playing[0] : mostInSight(videos)
+            guard let one = inFront(among: videos + pagePlayers, for: request, pointer: pointer, looks: looks) else { return (nil, .noVideo) }
+            return pagePlayers.contains(one.video) ? (nil, .pagePlayer) : (one.video, one.why)
         case .of, .about:
             let items = finder.fitting(request.which, among: videos.compactMap(\.item))
-            return mostInSight(videos.filter { video in items.contains { $0 == video.item } })
-        case .position(ItemRequest.last), .place(.bottom): return counted(request) { $0.last ?? nil }
-        case let .position(position): return counted(request) { $0.indices.contains(position - 1) ? $0[position - 1] : nil }
-        case .place(.top): return counted(request) { $0.first ?? nil }
-        case .place(.middle): return counted(request) { $0.count % 2 == 1 ? $0[$0.count / 2] : nil } ?? nearestTheMiddle()
+            let named = mostInSight(videos.filter { video in items.contains { $0 == video.item } })
+            return (named, named == nil ? .noSuchName : .name)
+        case .position(ItemRequest.last), .place(.bottom): return placed(counted(request) { $0.last ?? nil })
+        case let .position(position): return placed(counted(request) { $0.indices.contains(position - 1) ? $0[position - 1] : nil })
+        case .place(.top): return placed(counted(request) { $0.first ?? nil })
+        case .place(.middle): return placed(counted(request) { $0.count % 2 == 1 ? $0[$0.count / 2] : nil } ?? nearestTheMiddle())
         case .place(.other):
-            let playing = videos.filter(\.isPlaying)
-            let own = pointer.flatMap { pointer in videos.first { isUnder(pointer, $0, wholePost: false) } } ?? (playing.count == 1 ? playing[0] : mostInSight(videos))
-            return mostInSight(videos.filter { $0.surface.id != own?.surface.id })
+            let own = inFront(among: videos, for: VideoRequest(.pause), pointer: pointer, looks: true)?.video
+            return placed(mostInSight(videos.filter { $0.surface.id != own?.surface.id }))
         }
     }
+
+    /// The one "esse vídeo" is about: what plays is what is looked at, wherever the mouse was left, and never one that is stopped beside it.
+    /// With none, the one pointed at, or the most in sight. To start one, or to click on it, the pointer says more.
+    private func inFront(among all: [Video], for request: VideoRequest, pointer: Point?, looks: Bool) -> (video: Video, why: Why)? {
+        let largest = all.map(Self.longestSide).max() ?? 0
+        let own = all.filter { video in
+            // A page plays a small one by itself while the pointer is over it, with no way to stop it nor to fill the screen: it is not the
+            // one that was opened.
+            guard let pointer, Self.longestSide(video) < Self.ofAPreview * largest, isUnder(pointer, video, wholePost: true) else { return true }
+            return video.has(.pause) && (video.has(.fullScreen) || video.has(.leavingFullScreen))
+        }
+        let under = request.isUnpointed ? nil : pointer.flatMap { pointer in own.first { isUnder(pointer, $0, wholePost: request.isOfThePost) } }
+        if let under, [.play, .click].contains(request.act) { return (under, .pointer) }
+        let playing = request.act == .play ? [] : own.filter(\.isPlaying)
+        if let one = playing.first(where: { $0 == under }) ?? mostInSight(playing) { return (one, .playing) }
+        // Players put their buttons away only while they play: beside one that shows Play, one that shows neither is looked at first.
+        if looks, request.act != .play, request.act != .click, own.contains(where: { $0.has(.play) }) {
+            let hiding = own.filter { !$0.tells }
+            if let one = hiding.first(where: { $0 == under }) ?? mostInSight(hiding) { return (one, .hiding) }
+        }
+        return under.map { ($0, .pointer) } ?? mostInSight(own).map { ($0, .sight) }
+    }
+
+    /// Of `buttons` that do the same on more than one player, the one of the player in front. Nil when they are on none, and when the one in
+    /// front hides its own: those of the others are not it.
+    func inFront(of buttons: [ScreenElement]) -> ScreenElement? {
+        func its(_ video: Video) -> ScreenElement? { buttons.first { PlayerControls.isOnThePlayer($0, video.surface.frame) } }
+        return inFront(among: videos + pagePlayers, for: VideoRequest(.fullScreen, isUnpointed: true), pointer: nil, looks: true).flatMap { its($0.video) }
+    }
+
+    private static func longestSide(_ video: Video) -> Double { video.surface.frame.map { max($0.size.width, $0.size.height) } ?? 0 }
+    private static let ofAPreview = 0.6
 
     /// The one that `pick` takes among the videos. "O vídeo do post de baixo" counts the posts in sight; when the one there has none, the
     /// videos are counted all the same.
@@ -112,13 +167,15 @@ struct VideosOnScreen {
     /// What does `act` on `video`, as it is on this reading.
     func move(_ act: VideoRequest.Act, on video: Video) -> Move {
         func control(_ kind: Control) -> ScreenElement? { video.controls.first { Self.does($0, kind) } }
-        func either(_ wanted: Control, or done: Control) -> Move { control(wanted).map(Move.press) ?? (control(done) == nil ? .hidden : .alreadySo) }
+        func either(_ wanted: Control, or done: Control) -> Move { control(wanted).map(Move.press) ?? (video.has(done) ? .alreadySo : .hidden) }
         switch act {
         case .play: return either(.play, or: .pause)
         case .pause: return either(.pause, or: .play)
         case .fullScreen: return either(.fullScreen, or: .leavingFullScreen)
         case .mute: return either(.mute, or: .unmute)
         case .unmute: return either(.unmute, or: .mute)
+        // Its own button does what a click on the picture would.
+        case .click where video.isOnlyItsControls: return (control(.play) ?? control(.pause)).map(Move.press) ?? .hidden
         case .click: return middle(of: video).map(Move.click) ?? .hidden
         }
     }
@@ -133,9 +190,10 @@ struct VideosOnScreen {
 
     static func isAControl(_ element: ScreenElement) -> Bool { Control.allCases.contains { does(element, $0) } }
 
-    /// By its name, which may go on with what it is of: "Reproduzir este vídeo", "Play this video".
-    static func does(_ element: ScreenElement, _ control: Control) -> Bool {
-        guard element.role == .button || element.role == .checkbox, element.isEnabled,
+    /// By its name, which may go on with what it is of: "Reproduzir este vídeo", "Play this video". `evenOff`: only its name counts, as the
+    /// sound button of a video that has none.
+    static func does(_ element: ScreenElement, _ control: Control, evenOff: Bool = false) -> Bool {
+        guard element.role == .button || element.role == .checkbox, element.isEnabled || evenOff,
               !PlayerOnScreen.windowButtonSubroles.contains(element.subrole ?? "") else { return false }
         let names = switch control {
         case .play: PlayerOnScreen.play
@@ -157,15 +215,36 @@ struct VideosOnScreen {
 
     // MARK: - Where they are
 
-    /// What has the shape of a video and says it is one, or holds a play or a pause button. The picture and the box around it are one.
+    /// What has the shape of a video and says it is one, or holds a play or a pause button; and whatever holds the controls of a player,
+    /// which are a video even with nothing around them. The picture and the box around it are one.
     static func surfaces(among elements: [ScreenElement]) -> [ScreenElement] {
-        let shaped = elements.filter(isShaped)
-        guard !shaped.isEmpty else { return [] }
-        var found = shaped.filter { PlayerOnScreen.isNamedLikeOne($0) }
-        for button in elements where does(button, .play) || does(button, .pause) {
-            guard let center = button.frame?.center, !found.contains(where: { PlayerControls.isOnThePlayer(button, $0.frame) }) else { continue }
-            if let around = shaped.filter({ $0.frame?.contains(center) == true }).min(by: { size($0) < size($1) }) { found.append(around) }
+        let panels = panels(among: elements), boxes = elements.filter(hasTheSizeOfOne)
+        /// Those with something in them: browsers put an empty group in a video.
+        let filled = Set(elements.filter { $0.subrole != "AXEmptyGroup" }.compactMap(\.parent))
+        /// A part of the page about videos holds the controls of several, and is none of them.
+        func isOfOne(_ box: ScreenElement) -> Bool { panels.count { box.frame?.contains($0.frame.center) == true } <= 1 }
+        // What says it is a video and holds nothing is the picture itself, whatever its shape.
+        var found = boxes.filter { PlayerOnScreen.isNamedLikeOne($0) && (isShaped($0) || !filled.contains($0.id)) && isOfOne($0) }
+        func isTaken(_ button: ScreenElement) -> Bool { found.contains { PlayerControls.isOnThePlayer(button, $0.frame) } }
+        for panel in panels where !isTaken(panel.button) {
+            let around = boxes.filter { box in
+                guard let frame = box.frame, panel.centers.allSatisfy(frame.contains), isOfOne(box) else { return false }
+                // A column with one video in it is taller, and the post itself is no picture.
+                return frame.size.width >= frame.size.height / 2 && panel.post.map { size(box) < $0.size.width * $0.size.height } != false
+            }
+            found.append(around.min { size($0) < size($1) } ?? panel.alone)
         }
+        for button in elements where (does(button, .play) || does(button, .pause)) && !isTaken(button) {
+            guard let center = button.frame?.center else { continue }
+            if let around = boxes.filter({ isShaped($0) && isOfOne($0) && $0.frame?.contains(center) == true }).min(by: { size($0) < size($1) }) { found.append(around) }
+        }
+        // One with no name that put its controls away is an empty box, of the very size of the others of its page.
+        let alike = boxes.filter { box in
+            guard let frame = box.frame, box.role != .image, !filled.contains(box.id), ControlName.all(of: box).isEmpty else { return false }
+            return !found.contains { $0.frame?.contains(frame.center) == true || $0.frame.map { frame.contains($0.center) } == true }
+                && found.contains { $0.frame.map { abs($0.size.width - frame.size.width) < 3 && abs($0.size.height - frame.size.height) < 3 } == true }
+        }
+        found += alike.filter { one in !alike.contains { $0.id == one.parent } }
         var own: [ScreenElement] = []
         for surface in found.sorted(by: { size($0) < size($1) }) {
             // One around another already there is its box, or the whole post.
@@ -174,33 +253,99 @@ struct VideosOnScreen {
         return own
     }
 
-    private static func isShaped(_ element: ScreenElement) -> Bool {
-        guard [.group, .image, .other].contains(element.role), element.rawRole != "AXWebArea", element.subrole != "AXDocumentArticle",
-              element.subrole?.hasPrefix("AXLandmark") != true, let size = element.frame?.size, size.width >= 200, size.height >= 110 else { return false }
-        // One made with the telephone upright is taller than it is wide.
-        return (0.5...2.6).contains(size.width / size.height)
+    /// The controls of one player, drawn together.
+    private struct Panel {
+        /// Play or pause, or, when neither is there, the one for full screen.
+        var button: ScreenElement
+        var frame: Rect
+        /// Of each control.
+        var centers: [Point]
+        /// Where the post they are in is.
+        var post: Rect?
+
+        /// A video of which the page tells nothing else.
+        var alone: ScreenElement { ScreenElement(id: button.id, role: .group, rawRole: "AXGroup", frame: frame, app: button.app) }
     }
+
+    /// Full screen, and two more of play or pause, the time and the sound, in the same row. A gallery has neither time nor sound, and what
+    /// only plays sound has nothing to fill the screen with.
+    private static func panels(among elements: [ScreenElement]) -> [Panel] {
+        let last = elements.filter { does($0, .fullScreen, evenOff: true) || does($0, .leavingFullScreen, evenOff: true) }
+        guard !last.isEmpty else { return [] }
+        let others = [elements.filter { does($0, .play) || does($0, .pause) }, elements.filter(PlayerOnScreen.isProgressBar), elements.filter(isItsSound)]
+        let posts = elements.filter { $0.subrole == "AXDocumentArticle" }.compactMap(\.frame)
+        return last.compactMap { button -> Panel? in
+            guard let end = button.frame else { return nil }
+            let post = posts.filter { $0.contains(end.center) }.min { $0.size.height < $1.size.height }
+            /// How far it is, what is on the same line first. On the right of the button begins the player beside this one.
+            func away(_ element: ScreenElement) -> Double? {
+                guard let frame = element.frame, abs(frame.center.y - end.center.y) <= inOneRow, frame.minX <= end.minX, post?.contains(frame.center) != false else { return nil }
+                return abs(frame.center.y - end.center.y) * 4 + end.minX - frame.minX
+            }
+            let its = others.map { kind in kind.compactMap { one in away(one).map { (one: one, away: $0) } }.min { $0.away < $1.away }?.one }
+            let row = (its + [button]).compactMap { $0?.frame }
+            guard row.count > 2, let left = row.map(\.minX).min(), let top = row.map(\.minY).min(), let right = row.map(\.maxX).max(), let foot = row.map(\.maxY).max()
+            else { return nil }
+            return Panel(button: its[0] ?? button, frame: Rect(x: left, y: top, width: right - left, height: foot - top), centers: row.map(\.center), post: post)
+        }
+    }
+
+    private static func isItsSound(_ element: ScreenElement) -> Bool {
+        does(element, .mute, evenOff: true) || does(element, .unmute, evenOff: true)
+            || element.role == .slider && ControlName.mentions(PlayerOnScreen.volumeWords, in: ControlName.all(of: element))
+    }
+
+    /// "0:07", "12%", "0.35", "7 segundos de 4 minutos": past the start.
+    private static func isPastTheStart(_ element: ScreenElement) -> Bool {
+        guard PlayerOnScreen.isProgressBar(element) else { return false }
+        for text in [element.valueDescription, element.value].compactMap({ $0 }) {
+            if let time = ScreenIntentResolver.timePair(text) { return time.current > 0 }
+        }
+        guard let value = element.value else { return false }
+        return Double(value).map { $0 > element.minValue ?? 0 } ?? value.contains { ("1"..."9").contains($0) }
+    }
+
+    private static func hasTheSizeOfOne(_ element: ScreenElement) -> Bool {
+        guard [.group, .image, .other].contains(element.role), element.rawRole != "AXWebArea", element.subrole != "AXDocumentArticle",
+              element.subrole?.hasPrefix("AXLandmark") != true, let size = element.frame?.size else { return false }
+        return size.width >= 200 && size.height >= 110
+    }
+
+    /// One made with the telephone upright is taller than it is wide.
+    private static func isShaped(_ element: ScreenElement) -> Bool { element.frame.map { (0.5...2.6).contains($0.size.width / $0.size.height) } == true }
 
     private static func size(_ element: ScreenElement) -> Double { element.frame.map { $0.size.width * $0.size.height } ?? 0 }
 
     /// Less than this and the pointer has nowhere to go on it.
     private static let leastInSight: Double = 40
+    /// How far above or below the full-screen button the others of the same player are.
+    private static let inOneRow: Double = 100
 }
 
 extension TurnRouterEngine {
     /// Presses the control of the video that was meant, or clicks on it. Nil when no post in sight has one, and when its controls did not
-    /// show up: the request goes the way it always went. The pointer was already over it (`SessionCoordinator`).
+    /// show up: the request goes the way it always went. The pointer was already over it (`SessionCoordinator`). However it ends, the log
+    /// says how many there were, which was chosen by what, or why none was.
     func videoDecision(
         _ transcript: Transcript, snapshot: AccessibilitySnapshot?, context: RouterSessionContext, metrics initial: RoutingMetrics, started: ContinuousClock.Instant
     ) -> RouteDecision? {
-        guard let snapshot, let request = VideosOnScreen.request(in: transcript) else { return nil }
-        let screen = VideosOnScreen(snapshot)
-        guard let video = screen.find(request, pointer: context.pointer) else { return nil }
+        guard let request = VideosOnScreen.request(in: transcript) else { return nil }
         var metrics = initial
-        func report(_ outcome: ScreenIntentReport.Outcome) {
+        func report(_ outcome: ScreenIntentReport.Outcome, _ candidates: Int, _ detail: String) {
             metrics.totalDuration = started.duration(to: ContinuousClock().now)
-            onScreenIntent?(ScreenIntentReport(kind: "video.\(request.act.rawValue)", outcome: outcome, candidates: screen.videos.count, duration: metrics.totalDuration))
+            onScreenIntent?(ScreenIntentReport(
+                kind: "video.\(request.act.rawValue)", outcome: outcome, candidates: candidates, duration: metrics.totalDuration, detail: detail))
         }
+        guard let snapshot else {
+            report(.left, 0, "why=\(VideosOnScreen.Why.noScreen)")
+            return nil
+        }
+        let screen = VideosOnScreen(snapshot), all = screen.videos.count + screen.pagePlayers.count, (chosen, why) = screen.choose(request, pointer: context.pointer)
+        guard let video = chosen else {
+            report(.left, all, "why=\(why)")
+            return nil
+        }
+        let which = "chosen=\((screen.videos.firstIndex(of: video) ?? 0) + 1) by=\(why)"
         func step(_ action: Action) -> RouteDecision {
             var step = ActionStep(
                 id: UUID(), action: action, origin: .fastPath,
@@ -210,19 +355,22 @@ extension TurnRouterEngine {
         }
         switch screen.move(request.act, on: video) {
         case let .press(button):
-            report(.button)
+            report(.button, all, which)
             return step(ItemFlow.press(button))
         case let .click(point):
-            report(.button)
+            report(.button, all, which)
             return step(.click(target: .point(point), button: .left, count: 1))
         case .alreadySo:
-            report(.alreadyDone)
+            report(.alreadyDone, all, which)
             let said = PlannerAnswer(text: request.act == .play ? SpokenMessages.alreadyPlaying() : SpokenMessages.alreadySo(), readsScreen: false)
             return .planned(Self.stream(of: [.control(.answer(said))]), metrics: metrics)
         case .hidden:
             // It shows no controls even so: a click plays what is stopped, and only what says it is a video is clicked.
-            guard request.act == .play, PlayerOnScreen.isNamedLikeOne(video.surface), let point = screen.middle(of: video) else { return nil }
-            report(.button)
+            guard request.act == .play, PlayerOnScreen.isNamedLikeOne(video.surface), let point = screen.middle(of: video) else {
+                report(.left, all, "\(which) why=\(VideosOnScreen.Why.noControl)")
+                return nil
+            }
+            report(.button, all, which)
             return step(.click(target: .point(point), button: .left, count: 1))
         }
     }

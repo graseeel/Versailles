@@ -270,7 +270,8 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         case .press(var combo):
             if combo.key.hasPrefix("volume-") { await beforeVolumeKey() }
             try Self.refuseIfOutOfReach()
-            if combo.key == "return", combo.modifiers.isEmpty, try Self.insert("\r", into: focusedWindow()) { return }
+            if combo.key == "return", combo.modifiers.isEmpty, let field = focusedWindow(), Self.hasManyLines(field),
+               try Self.insert("\r", into: field) { return }
             if combo.key == "w", combo.modifiers == [.command], let front = foregroundWindow() {
                 let program = executableStem(ofPath: processExecutablePath(pid: front.pid) ?? "")
                 guard let keys = Self.closingKeys(of: program, windowClass: windowClass(front.handle)) else {
@@ -453,6 +454,11 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         // It may still arrive: sending it again as keys could write it twice.
         guard answered != 0 else { throw VersaillesError.system(operation: "input.insertText", code: lastWin32Error()) }
         return true
+    }
+
+    /// Where Enter begins a line. In a field of one line it confirms: the Run box, a name to save with, a new name of a file.
+    static func hasManyLines(_ window: HWND) -> Bool {
+        windowClass(window) == "RichEditD2DPT" || GetWindowLongPtrW(window, GWL_STYLE) & LONG_PTR(ES_MULTILINE) != 0
     }
 
     @Sendable private static func inject(_ inputs: [INPUT]) throws {

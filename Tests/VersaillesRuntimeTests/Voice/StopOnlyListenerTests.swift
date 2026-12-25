@@ -86,14 +86,19 @@ extension FakeAudioInput {
                               staysOpen: true)
     }
 
-    /// Audio goes on, with nothing in it, until what `listener` heard is decided.
-    func goOn(until listener: StopOnlyListener) async {
+    /// Audio goes on, with nothing in it, until what `listener` heard is decided and the final text it asked `session`
+    /// for is read. Words said before that would take the late text for their own: time would then move before they were
+    /// read, and the listener would wait for a moment that never comes.
+    func goOn(until listener: StopOnlyListener, reading session: ScriptedStopSession?) async {
         let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16)
+        let asked = session?.finalsAsked ?? 0, weighed = await listener.weighedForTesting
         #expect(await SignalWait.poll(every: .milliseconds(1)) {
             guard await listener.isWaitingForTesting else { return true }
             self.deliver(AudioChunk(format: format, data: Data(count: 320), hostTimeNanos: 0))
             return false
         })
+        guard let session, session.finalsAsked > asked else { return }
+        #expect(await SignalWait.poll { await listener.weighedForTesting > weighed })
     }
 }
 

@@ -121,10 +121,8 @@ struct AnswerListeningTests {
 
         /// Time enough for the last words to be the last ones, and for what they are to come out.
         func settle(expecting count: Int) async {
-            let asked = session.finalsAsked, weighed = await listener.weighedForTesting
             time.advance(by: StopOnlyListener.unfinishedStopDelay)
-            await audio.goOn(until: listener)
-            if session.finalsAsked > asked { await expect { await $0.listener.weighedForTesting > weighed } }
+            await audio.goOn(until: listener, reading: session)
             await expect { $0.heard.values.count >= count }
             for _ in 0..<200 { await Task.yield() }
             #expect(heard.values.count == count)

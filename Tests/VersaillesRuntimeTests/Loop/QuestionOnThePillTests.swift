@@ -75,7 +75,7 @@ struct QuestionOnThePillTests {
             session.say(words, wordTimes: nil)
             #expect(await waitUntil { await listener.weighedForTesting > before })
             time.advance(by: StopOnlyListener.unfinishedStopDelay)
-            await audio.goOn(until: listener)
+            await audio.goOn(until: listener, reading: session)
         }
 
         func end(_ turn: Task<Void, Never>) async {

@@ -1,7 +1,17 @@
+#if canImport(AVFoundation)
 import AVFoundation
+#endif
 import Foundation
 import VersaillesCore
 import VersaillesProviders
+
+/// What was read in an utterance. `wordMarks`: the samples where each word starts and then where the last one ends, or
+/// none when nobody says.
+struct ParakeetReading: Sendable {
+    var text: String
+    var confidence: Double?
+    var wordMarks: [Int] = []
+}
 
 /// What a press that did not become speech left of the voice model (logged as `voice model not needed … action=`).
 public enum ParakeetListeningRelease: String, Sendable {
@@ -12,6 +22,8 @@ public enum ParakeetListeningRelease: String, Sendable {
     /// No model was loaded or loading: nothing to give back (the log said "kept" here before round 7c).
     case nothing
 }
+
+#if canImport(CoreML)
 
 /// Offline Parakeet Ultra speech recognition through direct CoreML inference.
 ///
@@ -118,6 +130,7 @@ public final class ParakeetSpeechToTextProvider: SpeechToTextProvider, SpeechPre
                                      partials: partials, words: personalWords())
     }
 }
+#endif
 
 /// When the session re-transcribes the audio so far to publish a partial.
 struct ParakeetPartialPolicy: Sendable {
@@ -164,7 +177,9 @@ extension ParakeetTranscribing {
         return ParakeetReading(text: text, confidence: confidence)
     }
 }
+#if canImport(CoreML)
 extension ParakeetCoreMLInference: ParakeetTranscribing {}
+#endif
 
 actor ParakeetSpeechSession: SpeechToTextSession {
     private let locale: String
@@ -423,6 +438,7 @@ actor ParakeetSpeechSession: SpeechToTextSession {
     }
 
     fileprivate static func convert(_ chunk: AudioChunk) throws -> [Float] {
+#if canImport(AVFoundation)
         let sourceFormat: AVAudioCommonFormat = chunk.format.encoding == .pcmInt16 ? .pcmFormatInt16 : .pcmFormatFloat32
         let bytesPerSample = chunk.format.encoding == .pcmInt16 ? 2 : 4
         let frames = chunk.data.count / (bytesPerSample * chunk.format.channelCount)
@@ -450,9 +466,48 @@ actor ParakeetSpeechSession: SpeechToTextSession {
         if let error { throw VersaillesError.invalidInput("Parakeet audio conversion failed: \(error.localizedDescription)") }
         guard let data = output.floatChannelData else { return [] }
         return Array(UnsafeBufferPointer(start: data[0], count: Int(output.frameLength)))
+#else
+        let channels = chunk.format.channelCount
+        let rate = chunk.format.sampleRate
+        guard channels > 0, rate.isFinite, rate >= 1 else {
+            throw VersaillesError.invalidInput("Invalid Parakeet audio format")
+        }
+        let bytesPerSample = chunk.format.encoding == .pcmInt16 ? 2 : 4
+        let frames = chunk.data.count / (bytesPerSample * channels)
+        guard frames > 0 else { return [] }
+        var mono = [Float](repeating: 0, count: frames)
+        chunk.data.withUnsafeBytes { raw in
+            for frame in 0..<frames {
+                var sum: Float = 0
+                for channel in 0..<channels {
+                    let offset = (frame * channels + channel) * bytesPerSample
+                    if chunk.format.encoding == .pcmInt16 {
+                        let value = Int16(littleEndian: raw.loadUnaligned(fromByteOffset: offset, as: Int16.self))
+                        sum += Float(value) / 32_768
+                    } else {
+                        sum += Float(bitPattern: UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: offset, as: UInt32.self)))
+                    }
+                }
+                mono[frame] = sum / Float(channels)
+            }
+        }
+        if rate == 16_000 { return mono }
+        let ratio = rate / 16_000
+        let outputFrames = max(1, Int((Double(frames) / ratio).rounded(.down)))
+        var resampled = [Float](repeating: 0, count: outputFrames)
+        for index in 0..<outputFrames {
+            let position = Double(index) * ratio
+            let lower = min(frames - 1, Int(position))
+            let upper = min(frames - 1, lower + 1)
+            let fraction = Float(position - Double(lower))
+            resampled[index] = mono[lower] + (mono[upper] - mono[lower]) * fraction
+        }
+        return resampled
+#endif
     }
 }
 
+#if canImport(AVFoundation)
 /// `@unchecked Sendable` justification: every access to `consumed` happens inside `lock`, and the
 /// class has no other state. It is only handed to the synchronous `AVAudioConverter` callback.
 private final class LockedFlag: @unchecked Sendable {
@@ -465,3 +520,4 @@ private final class LockedFlag: @unchecked Sendable {
         return false
     }
 }
+#endif

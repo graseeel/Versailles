@@ -52,7 +52,10 @@ let sharedVoice: [String] = [
     "VersaillesMac/AppShell/TurnCompletion.swift",
     "VersaillesMac/Audio/ListeningVolume.swift",
     "VersaillesMac/Audio/SoundOfTheName.swift",
+    "VersaillesMac/Speech/Parakeet/ParakeetSpeechLevels.swift",
+    "VersaillesMac/Speech/Parakeet/ParakeetSpeechProvider.swift",
     "VersaillesMac/Speech/PersonalWords.swift",
+    "VersaillesMac/Speech/UtteranceClock.swift",
 ]
 let sharedScreen: [String] = [
     "VersaillesMac/AppShell/SessionGateEnrichment.swift",
@@ -69,6 +72,12 @@ let shared = sharedVoice + sharedScreen + sharedShell
 let sharedTests: [String] = [
     "VersaillesMacTests/AppShell/HoldToTalkTests.swift",
     "VersaillesMacTests/Audio/SoundOfTheNameTests.swift",
+    "VersaillesMacTests/Speech/Parakeet/LowLastWordTests.swift",
+    "VersaillesMacTests/Speech/Parakeet/ParakeetPartialTests.swift",
+    "VersaillesMacTests/Speech/Parakeet/ParakeetPauseTests.swift",
+    "VersaillesMacTests/Speech/UtteranceClockTests.swift",
+    "VersaillesMacTests/Support/SignalPolling.swift",
+    "VersaillesMacTests/Support/TestEnvironment.swift",
 ]
 // Everything else under Sources or Tests, folder by folder, so that SwiftPM does not warn about each file.
 func allBut(_ own: String, _ files: [String], in root: String) -> [String] {

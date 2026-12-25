@@ -123,6 +123,18 @@ int versailles_win_sapi_synthesize(
 void* versailles_win_parakeet_load(const char* folder_utf8, int threads);
 // The words in mono samples from -1 to 1, or NULL when it failed. One call at a time. Release with versailles_win_free.
 char* versailles_win_parakeet_transcribe(void* handle, const float* samples, int count, int sample_rate);
+// Same as transcribe, plus mean token confidence (0..1, or -1 when unknown) and word marks in seconds (start of each
+// word, then end of the last word). Release *out_text and *out_word_marks with versailles_win_free. 1 = ok, 0 = failed.
+int versailles_win_parakeet_read(
+    void* handle,
+    const float* samples,
+    int count,
+    int sample_rate,
+    char** out_text,
+    double* out_confidence,
+    float** out_word_marks,
+    int* out_mark_count
+);
 void versailles_win_parakeet_unload(void* handle);
 
 // --- Downloads --------------------------------------------------------------

@@ -102,6 +102,25 @@ import WinSDK
         #expect(bench.recordedVersion == "0.0.2")
     }
 
+    @Test func aFolderThatSomeoneIsStillReadingMovesWhenTheyEnd() throws {
+        let bench = try Bench(running: "0.0.3", kept: "0.0.2")
+        defer { bench.end() }
+        let place = bench.root.appending(path: "place"), previous = bench.folder.previous
+        let reader = CreateFileW(wideString(previous.appending(path: "Versailles.exe").path), DWORD(GENERIC_READ),
+                                 DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil, DWORD(OPEN_EXISTING), 0, nil)
+        try #require(reader != INVALID_HANDLE_VALUE)
+        var pauses = 0
+        #expect(throws: (any Error).self) { try WindowsUpdateInstall.move(previous, to: place) { pauses += 1 } }
+        #expect(pauses == 40 && FileManager.default.fileExists(atPath: previous.path), "it gives up in the end, and all is where it was")
+        pauses = 0
+        try WindowsUpdateInstall.move(previous, to: place) {
+            pauses += 1
+            if pauses == 3 { CloseHandle(reader) }
+        }
+        #expect(pauses == 3)
+        #expect(try bench.version(in: place) == "0.0.2")
+    }
+
     // MARK: - Put in on leaving
 
     struct Leaving: Sendable, CustomTestStringConvertible {
@@ -221,6 +240,28 @@ import WinSDK
         #expect(bench.isWhole(other))
     }
 
+    /// Its folder moves away, but Windows does not delete a program that runs.
+    @Test(.enabled(if: hasProgram), .timeLimit(.minutes(1)))
+    func aBrokenVersionStillRunningDoesNotKeepTheOldOneAway() async throws {
+        let bench = try Bench(running: "0.0.2", kept: "0.0.2", program: Self.program)
+        defer { bench.end() }
+        try bench.record(bench.app)
+        let exchange = WindowsUpdateFolder.Exchange(from: "0.0.2", to: "0.0.3", app: bench.app, folder: bench.folder.previous)
+        try bench.folder.write(exchange)
+        try Data().write(to: bench.app.appending(path: "new.txt"))
+        let running = try #require(bench.start(from: bench.app, after: GetCurrentProcessId(), in: bench.root))
+        defer {
+            TerminateProcess(running, 1)
+            WaitForSingleObject(running, 10_000)
+            CloseHandle(running)
+        }
+        try await Task.sleep(for: .seconds(1))
+        #expect(try bench.install(running: "0.0.2").undo(exchange))
+        #expect(WaitForSingleObject(running, 0) == DWORD(WAIT_TIMEOUT))
+        #expect(!FileManager.default.fileExists(atPath: bench.app.appending(path: "new.txt").path))
+        #expect(bench.folder.refused == AppVersionNumber("0.0.3") && bench.folder.exchange == nil)
+    }
+
     /// With the folder of the app held, a broken version could not be taken away.
     @Test(.enabled(if: hasProgram), .timeLimit(.minutes(1)))
     func theCopyThatFollowsLetsGoOfTheFolderOfTheApp() async throws {
@@ -229,7 +270,7 @@ import WinSDK
         try bench.record(bench.app)
         try bench.folder.write(.init(from: "0.0.2", to: "0.0.3", app: bench.app, folder: bench.folder.previous))
         // This process is the old version, still open: the copy waits.
-        let running = try #require(bench.start(after: GetCurrentProcessId(), in: bench.app))
+        let running = try #require(bench.start(from: bench.folder.previous, after: GetCurrentProcessId(), in: bench.app))
         defer {
             TerminateProcess(running, 1)
             WaitForSingleObject(running, 10_000)
@@ -332,15 +373,14 @@ import WinSDK
             return String(decoding: value.prefix { $0 != 0 }, as: UTF16.self)
         }
 
-        private var copy: URL { folder.previous.appending(path: "Versailles.exe") }
         private var place: [String: String] { ["LOCALAPPDATA": root.path, "VERSAILLES_INSTALL_RECORD": record] }
 
         /// Starts the copy as the old version does when it leaves.
-        func start(after parent: DWORD, in current: URL) -> HANDLE? {
-            launch(copy, [WindowsUpdateHandoff.follow, String(parent)], place, in: current)
+        func start(from folder: URL, after parent: DWORD, in current: URL) -> HANDLE? {
+            launch(folder.appending(path: "Versailles.exe"), [WindowsUpdateHandoff.follow, String(parent)], place, in: current)
         }
 
         /// The same, to its end. No process has the number 1: the old version already left.
-        func follow() async -> DWORD? { await exitCode(of: copy, [WindowsUpdateHandoff.follow, "1"], place) }
+        func follow() async -> DWORD? { await exitCode(of: folder.previous.appending(path: "Versailles.exe"), [WindowsUpdateHandoff.follow, "1"], place) }
     }
 }

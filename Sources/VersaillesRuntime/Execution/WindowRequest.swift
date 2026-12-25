@@ -9,11 +9,6 @@ import VersaillesCore
 enum WindowRequest {
     /// Each application comes to the front, and there macOS's own keys do the rest. Nil for any other request.
     static func actions(for request: String, front: AppRef?, applications: CitedApplicationFinder) -> [Action]? {
-        #if os(Windows)
-        // PORT: Windows has these on its own key (Win+Left, Win+Right), which `KeyCombo` cannot say. Control, fn and an arrow would only
-        // move the cursor in a text, and Cmd+H open the history of a browser. The request stays the model's until they can be typed.
-        return nil
-        #else
         let words = Reader(request)
         guard words.mayBeAboutWindows,
               let orders = words.hides(applications) ?? words.standsSideBySide(applications) ?? words.places(applications) else { return nil }
@@ -23,7 +18,6 @@ enum WindowRequest {
             front = application.bundleID
             return [.openApplication(name: application.displayName), .press(order.keys)]
         }
-        #endif
     }
 
     private struct Order {

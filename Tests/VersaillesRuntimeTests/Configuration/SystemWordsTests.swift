@@ -157,6 +157,75 @@ struct SystemWordsTests {
         expectNoMacWords(shown)
     }
 
+
+    @Test func windowsWelcomePermissionsStepAsksOnlyForTheMicrophone() {
+        let pt = OnboardingStrings.stepBody(.permissions, locale: .ptBR, on: .windows)
+        let en = OnboardingStrings.stepBody(.permissions, locale: .en, on: .windows)
+        #expect(pt == "O Versailles já pode ler a tela, clicar e digitar. Só o microfone depende de você, e só para usar a voz.")
+        #expect(en == "Versailles can already read the screen, click and type. Only the microphone depends on you, and only to use your voice.")
+        #expect(OnboardingStrings.stepBody(.permissions, locale: .ptBR, on: .mac)
+            == "Ative as permissões nos Ajustes do Sistema. O Versailles nunca aprova nada sozinho e revalida quando você volta ao app.")
+        #expect(OnboardingStrings.stepBody(.permissions, locale: .en, on: .mac)
+            == "Enable permissions in System Settings. Versailles never approves anything on its own and rechecks when you return to the app.")
+    }
+
+    @Test func windowsRiskNotAcceptedPointsToTurningClaudeOnAndAcceptingTheNotice() {
+        let pt = ClaudeCodeError.riskNotAccepted.message(preferredLanguages: ["pt-BR"], on: .windows)
+        let en = ClaudeCodeError.riskNotAccepted.message(preferredLanguages: ["en-US"], on: .windows)
+        #expect(pt == "Para usar a sua assinatura do Claude, ligue o Claude em Configurações › Provedores e aceite o aviso.")
+        #expect(en == "To use your Claude subscription, turn on Claude in Settings › Providers and accept the notice.")
+        #expect(ClaudeCodeError.riskNotAccepted.message(preferredLanguages: ["pt-BR"], on: .mac)
+            == "Para usar a sua assinatura do Claude, aceite antes o aviso em Ajustes › Provedores.")
+    }
+
+    @Test func windowsLocalModeOnlyDoesNotSendToTheDecisionGroup() {
+        let pt = SpokenMessages.localModeOnly(preferredLanguages: ["pt-BR"], on: .windows)
+        let en = SpokenMessages.localModeOnly(preferredLanguages: ["en-US"], on: .windows)
+        #expect(pt == "O modo local só faz comandos simples. Desligue-o em Configurações › Provedores.")
+        #expect(en == "Local mode only runs simple commands. Turn it off in Settings › Providers.")
+        #expect(SpokenMessages.localModeOnly(preferredLanguages: ["pt-BR"], on: .mac)
+            == "O modo local só faz comandos simples. Desligue-o em Ajustes › Provedores › Decisão.")
+        #expect(SpokenMessages.localModeOnly(preferredLanguages: ["en-US"], on: .mac)
+            == "Local mode only runs simple commands. Turn it off in Settings › Providers › Decision.")
+    }
+
+    @Test func microphonePermissionNamesTheMicrophonePageAndLowercaseWordInBothSystems() {
+        #expect(VoiceProblem.permissionMissing(.microphone).message(preferredLanguages: ["pt-BR"], on: .windows)
+            == "Falta a permissão de microfone. Ative em Configurações do Windows › Privacidade e segurança › Microfone.")
+        #expect(VoiceProblem.permissionMissing(.microphone).message(preferredLanguages: ["en-US"], on: .windows)
+            == "Microphone permission is off. Turn it on in Windows Settings › Privacy & security › Microphone.")
+        #expect(VoiceProblem.permissionMissing(.microphone).message(preferredLanguages: ["pt-BR"], on: .mac)
+            == "Falta a permissão de microfone. Ative em Ajustes do Sistema › Privacidade e Segurança › Microfone.")
+        #expect(VoiceProblem.permissionMissing(.microphone).message(preferredLanguages: ["en-US"], on: .mac)
+            == "Microphone permission is off. Turn it on in System Settings › Privacy & Security › Microphone.")
+        #expect(VoiceProblem.permissionMissing(.inputMonitoring).message(preferredLanguages: ["pt-BR"], on: .mac)
+            == "Falta a permissão de Monitoração de Entrada. Ative em Ajustes do Sistema › Privacidade e Segurança.")
+    }
+
+    @Test func windowsClaudeSignInRequiredOffersTerminalOrPowerShell() {
+        let pt = ClaudeCodeError.signInRequired.message(preferredLanguages: ["pt-BR"], on: .windows)
+        let en = ClaudeCodeError.signInRequired.message(preferredLanguages: ["en-US"], on: .windows)
+        #expect(pt.contains("Terminal") && pt.contains("PowerShell"))
+        #expect(en.contains("Terminal") && en.contains("PowerShell"))
+        #expect(ClaudeCodeError.signInRequired.message(preferredLanguages: ["pt-BR"], on: .mac).contains("PowerShell") == false)
+        #expect(ClaudeCodeError.signInRequired.message(preferredLanguages: ["en-US"], on: .mac)
+            == "Claude Code is not signed in. Open Terminal, run claude once and sign in to your account.")
+    }
+
+    @Test func windowsClaudeRiskDialogAsksAQuestionForYesAndNo() {
+        #expect(ClaudeCodeRiskNotice.question(preferredLanguages: ["pt-BR"]) == "Quer usar assim mesmo?")
+        #expect(ClaudeCodeRiskNotice.question(preferredLanguages: ["en-US"]) == "Do you want to use it anyway?")
+    }
+
+    @Test func windowsClaudeStateLineUsesTheWindowsRiskInstruction() {
+        #expect(ClaudeCodeSubscriptionModel.message(for: .riskNotAccepted, preferredLanguages: ["pt-BR"], on: .windows)
+            == "Para usar a sua assinatura do Claude, ligue o Claude em Configurações › Provedores e aceite o aviso.")
+        #expect(ClaudeCodeSubscriptionModel.message(for: .riskNotAccepted, preferredLanguages: ["en-US"], on: .windows)
+            == "To use your Claude subscription, turn on Claude in Settings › Providers and accept the notice.")
+        #expect(ClaudeCodeSubscriptionModel.message(for: .riskNotAccepted, preferredLanguages: ["pt-BR"], on: .mac)
+            == "Para usar a sua assinatura do Claude, aceite antes o aviso em Ajustes › Provedores.")
+    }
+
     private static func pc(memoryGB: UInt64) -> HardwareInfo {
         HardwareInfo(chip: "Processador de teste", architecture: "x86_64", physicalMemoryBytes: memoryGB << 30, hasNeuralEngine: false,
                      osName: "Windows", osVersion: OSVersion(major: 10, minor: 0, patch: 22631))

@@ -23,10 +23,10 @@ struct ChatGPTSignInControl: View {
             switch model.phase {
             case .loading:
                 progress(appText("Verificando conta…", "Checking account…"))
-            case let .signedOut(lastEmail):
+            case .signedOut:
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { signInButtons(hasAccount: lastEmail != nil) }
-                    VStack(alignment: .leading, spacing: 6) { signInButtons(hasAccount: lastEmail != nil) }
+                    HStack(spacing: 8) { signInButtons(hasAccount: model.showsAnotherAccount) }
+                    VStack(alignment: .leading, spacing: 6) { signInButtons(hasAccount: model.showsAnotherAccount) }
                 }
                 Text(appText("O login abre no navegador. Use seu plano para gerar texto sem chave de API.", "Sign-in opens in your browser. Use your plan to generate text without an API key."))
                     .font(.callout).fixedSize(horizontal: false, vertical: true)

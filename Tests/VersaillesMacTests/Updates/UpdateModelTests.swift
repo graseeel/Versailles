@@ -382,6 +382,28 @@ struct UpdateModelTests {
         }
     }
 
+    @Test func thePillNoticeNamesTheMenuEachSystemHas() throws {
+        let version = try #require(AppVersionNumber("0.3.0"))
+        let windowsPt = UpdateText(preferredLanguages: ["pt-BR"])
+        #expect(windowsPt.notice(.ready(version), on: .windows)
+            == "Versailles 0.3.0 está pronto. Atualize pelo menu do ícone perto do relógio")
+        #expect(windowsPt.notice(.available(version), on: .windows)
+            == "Versailles 0.3.0 disponível. Veja no menu do ícone perto do relógio")
+        #expect(UpdateText(preferredLanguages: ["en-US"]).notice(.ready(version), on: .windows)
+            == "Versailles 0.3.0 is ready. Update from the icon menu near the clock")
+        #expect(UpdateText(preferredLanguages: ["en-US"]).notice(.available(version), on: .windows)
+            == "Versailles 0.3.0 is available. See the icon menu near the clock")
+        #expect(windowsPt.notice(.idle, on: .windows).isEmpty)
+        #expect(windowsPt.notice(.ready(version), on: .mac)
+            == "Versailles 0.3.0 está pronto. Atualize pelo menu")
+        #expect(windowsPt.notice(.available(version), on: .mac)
+            == "Versailles 0.3.0 disponível. Veja no menu")
+        #expect(UpdateText(preferredLanguages: ["en-US"]).notice(.ready(version), on: .mac)
+            == "Versailles 0.3.0 is ready. Update from the menu")
+        #expect(UpdateText(preferredLanguages: ["en-US"]).notice(.available(version), on: .mac)
+            == "Versailles 0.3.0 is available. See the menu")
+    }
+
     // MARK: Pictures
 
     #if canImport(AppKit)

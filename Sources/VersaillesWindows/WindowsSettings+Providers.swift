@@ -1153,7 +1153,7 @@ extension WindowsSettings {
     /// Where the Claude subscription stands, and the notice again. `active` as on the Mac: turned on and risk accepted.
     private func claudeStateLines(active: Bool, noticeID: String) -> [SettingsLine] {
         var lines: [SettingsLine] = [.row("")]
-        if let message = provider.claudeState.flatMap({ ClaudeCodeSubscriptionModel.message(for: $0, preferredLanguages: languages) }) {
+        if let message = provider.claudeState.flatMap({ ClaudeCodeSubscriptionModel.message(for: $0, preferredLanguages: languages, on: .windows) }) {
             lines.append(.status(.bad, message))
         } else if provider.claudeState == .ready {
             lines.append(.status(.ok, ClaudeCodeLabels.status(.ready, preferredLanguages: languages)))

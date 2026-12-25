@@ -70,6 +70,11 @@ public enum VoiceProblem: Error, Hashable, Sendable {
             let privacy = system == .mac
                 ? (pt: "Privacidade e Segurança", en: "Privacy & Security")
                 : (pt: "Privacidade e segurança", en: "Privacy & security")
+            if permission == .microphone {
+                return portuguese
+                    ? "Falta a permissão de microfone. Ative em \(names.systemSettings) › \(privacy.pt) › \(name)."
+                    : "Microphone permission is off. Turn it on in \(names.englishSystemSettings) › \(privacy.en) › \(name)."
+            }
             return portuguese
                 ? "Falta a permissão de \(name). Ative em \(names.systemSettings) › \(privacy.pt)."
                 : "\(name) permission is off. Turn it on in \(names.englishSystemSettings) › \(privacy.en)."

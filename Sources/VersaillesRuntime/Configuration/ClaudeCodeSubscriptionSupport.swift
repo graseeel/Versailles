@@ -56,6 +56,10 @@ public enum ClaudeCodeRiskNotice {
             : "Using your Claude subscription inside other apps goes against Anthropic's current terms. Your Claude account may be limited or suspended. Versailles does not store or see your login: it uses the Claude Code you already have installed. If you prefer no risk, use an API key."
     }
 
+    public static func question(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        SpokenMessages.isPortuguese(preferredLanguages) ? "Quer usar assim mesmo?" : "Do you want to use it anyway?"
+    }
+
     public static func acceptButton(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         SpokenMessages.isPortuguese(preferredLanguages) ? "Entendo o risco e quero usar" : "I understand the risk and want to use it"
     }
@@ -215,11 +219,11 @@ public struct ClaudeCodeSubscriptionModel: Sendable {
     }
 
     /// Message for a state, in the system language (nil for `.ready`).
-    public static func message(for state: State, preferredLanguages: [String] = Locale.preferredLanguages) -> String? {
+    public static func message(for state: State, preferredLanguages: [String] = Locale.preferredLanguages, on system: HostSystem = .current) -> String? {
         switch state {
-        case .riskNotAccepted: return ClaudeCodeError.riskNotAccepted.message(preferredLanguages: preferredLanguages)
-        case .notInstalled: return ClaudeCodeError.notInstalled.message(preferredLanguages: preferredLanguages)
-        case .notSignedIn: return ClaudeCodeError.signInRequired.message(preferredLanguages: preferredLanguages)
+        case .riskNotAccepted: return ClaudeCodeError.riskNotAccepted.message(preferredLanguages: preferredLanguages, on: system)
+        case .notInstalled: return ClaudeCodeError.notInstalled.message(preferredLanguages: preferredLanguages, on: system)
+        case .notSignedIn: return ClaudeCodeError.signInRequired.message(preferredLanguages: preferredLanguages, on: system)
         case .ready: return nil
         }
     }
@@ -229,10 +233,11 @@ public struct ClaudeCodeSubscriptionModel: Sendable {
     public func testConnection(
         model: String = ClaudeCodeGenerator.Configuration.defaultModel,
         timeout: Duration = .seconds(30),
-        preferredLanguages: [String] = Locale.preferredLanguages
+        preferredLanguages: [String] = Locale.preferredLanguages,
+        on system: HostSystem = .current
     ) async -> TestResult {
         let current = await state()
-        if let message = Self.message(for: current, preferredLanguages: preferredLanguages) {
+        if let message = Self.message(for: current, preferredLanguages: preferredLanguages, on: system) {
             return TestResult(isSuccess: false, message: message)
         }
         let consent = self.consent
@@ -259,12 +264,12 @@ public struct ClaudeCodeSubscriptionModel: Sendable {
                 timeToFirstText: firstText
             )
         } catch let error as ClaudeCodeError {
-            return TestResult(isSuccess: false, message: error.message(preferredLanguages: preferredLanguages))
+            return TestResult(isSuccess: false, message: error.message(preferredLanguages: preferredLanguages, on: system))
         } catch {
             return TestResult(
                 isSuccess: false,
-                message: SpokenMessages.textModelFailure(error, preferredLanguages: preferredLanguages)
-                    ?? ClaudeCodeError.temporarilyUnavailable.message(preferredLanguages: preferredLanguages)
+                message: SpokenMessages.textModelFailure(error, preferredLanguages: preferredLanguages, on: system)
+                    ?? ClaudeCodeError.temporarilyUnavailable.message(preferredLanguages: preferredLanguages, on: system)
             )
         }
     }

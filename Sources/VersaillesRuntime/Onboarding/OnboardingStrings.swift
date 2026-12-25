@@ -60,8 +60,14 @@ public enum OnboardingStrings: Sendable {
         case (.welcome, .en):
             return "Versailles sees your screen and acts for you. Stop anytime with Esc×2, voice, or mouse. It asks before deleting anything permanently."
         case (.permissions, .ptBR):
+            if system == .windows {
+                return "O Versailles já pode ler a tela, clicar e digitar. Só o microfone depende de você, e só para usar a voz."
+            }
             return "Ative as permissões \(names.inSystemSettings). O Versailles nunca aprova nada sozinho e revalida quando você volta ao app."
         case (.permissions, .en):
+            if system == .windows {
+                return "Versailles can already read the screen, click and type. Only the microphone depends on you, and only to use your voice."
+            }
             return "Enable permissions in \(names.englishSystemSettings). Versailles never approves anything on its own and rechecks when you return to the app."
         case (.voice, .ptBR):
             return "Escolha como transformar sua fala em texto. Nenhuma opção vem marcada: veja a recomendação para o seu \(names.computer) ou pule e use só texto."

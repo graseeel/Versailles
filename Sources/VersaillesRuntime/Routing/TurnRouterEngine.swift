@@ -1209,7 +1209,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             metrics.usedPlannerFallback = false
             metrics.totalDuration = started.duration(to: clock.now)
             return .unableToDecide(
-                message: SpokenMessages.decisionUnavailable(reason),
+                message: SpokenMessages.decisionUnavailable(reason, on: plannerPromptBuilder.configuration.isWindows ? .windows : .mac),
                 metrics: metrics
             )
         }
@@ -1304,7 +1304,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         guard let generator else {
             metrics.totalDuration = started.duration(to: clock.now)
             return .unableToDecide(
-                message: decisionProvider == nil ? SpokenMessages.decisionUnavailable(missingDecision)
+                message: decisionProvider == nil ? SpokenMessages.decisionUnavailable(missingDecision, on: plannerPromptBuilder.configuration.isWindows ? .windows : .mac)
                     : SmallTalk.asksToTalk(transcript.text) ? SpokenMessages.talkNeedsTextModel() : SpokenMessages.needsTextModel(),
                 metrics: metrics
             )

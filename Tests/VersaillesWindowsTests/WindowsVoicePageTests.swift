@@ -143,7 +143,7 @@ import VersaillesTestSupport
 
     @Test func theFirstThingToFixIsSaid() {
         #expect(Self.known() == nil && Self.known(.notDetermined) == nil)
-        #expect(Self.known(.denied) == VoiceTrouble("Falta a permissão de Microfone. Ative em Configurações do Windows › Privacidade e segurança.", isTheMicrophone: true))
+        #expect(Self.known(.denied) == VoiceTrouble("Falta a permissão de microfone. Ative em Configurações do Windows › Privacidade e segurança › Microfone.", isTheMicrophone: true))
         #expect(Self.known(.unknown) == VoiceTrouble("Nenhum microfone encontrado. Conecte um e tente de novo.", isTheMicrophone: true))
         // Without a voice, the microphone comes later.
         #expect(Self.known(hasVoice: false, .denied) == VoiceTrouble("Nenhuma voz escolhida. Escolha uma em Configurações."))

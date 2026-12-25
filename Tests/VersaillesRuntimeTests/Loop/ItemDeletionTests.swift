@@ -56,6 +56,9 @@ private final class ListWindow: Observer, MenuCommandPressing, @unchecked Sendab
     var isCut = false
     /// Once something is pressed the reading comes cut, with no line in it.
     var losesTheLines = false
+    /// Only in so many readings: the next one has them all, with these chosen by then.
+    var readingsWithoutTheLines = Int.max
+    var chosenByThen: Set<String>?
     /// The list is in a page of a browser.
     var isAPage = false
     /// The place of deleted things shows up once something is in it.
@@ -74,6 +77,14 @@ private final class ListWindow: Observer, MenuCommandPressing, @unchecked Sendab
     var duringTheMenu: ((ListWindow) -> Void)?
     /// As the Finder in a list: the name is in a field, which the reading hides, and the line is called after the date beside it.
     var namesAreFields = false
+    /// As the Finder: every cell claims the focus, those of the places on the left first.
+    var everyCellClaimsTheFocus = false
+    /// As the Finder in icons: a picture called after its file for each line, in a list for its group, and the list around them all has the focus.
+    var isInIcons = false
+    /// As the Finder in columns: each line is only the field with its name.
+    var isInColumns = false
+    /// As the Finder in a gallery: the name of the one chosen first is over it, in a popover.
+    var showsItsName = false
     /// What the line of a conversation has besides its texts.
     var conversation: [(role: ElementRole, raw: String, label: String?, value: String?)] = []
 
@@ -111,13 +122,25 @@ private final class ListWindow: Observer, MenuCommandPressing, @unchecked Sendab
         for (index, name) in places.enumerated() where !(placeComesLater && deleted.isEmpty && AskedDeletion.isWhereDeletedThingsStay(name)) {
             let y = Double(60 + index * 30)
             add("place.\(name)", .row, "AXRow", in: "places", Rect(x: 0, y: y, width: 200, height: 28), isSelected: name == place)
+            if everyCellClaimsTheFocus { add("place.\(name).cell", .cell, "AXCell", in: "place.\(name)", Rect(x: 0, y: y, width: 200, height: 28)) }
             add("place.\(name).count", .staticText, "AXStaticText", in: "place.\(name)", Rect(x: 170, y: y, width: 20, height: 20), value: "\(index + 3)\(placesSayMore ? " notas" : "")")
             add("place.\(name).name", .staticText, "AXStaticText", in: "place.\(name)", Rect(x: 20, y: y, width: 140, height: 20), value: name)
         }
         if isAPage { add("page", .group, "AXWebArea", in: "window", Rect(x: 200, y: 40, width: 300, height: 760)) }
-        add("list", .list, "AXTable", in: isAPage ? "page" : "window", Rect(x: 200, y: 40, width: 300, height: 760))
+        add("list", .list, isInIcons || isInColumns ? "AXList" : "AXTable", in: isAPage ? "page" : "window", Rect(x: 200, y: 40, width: 300, height: 760))
+        for group in 0..<(isInIcons ? 2 : 0) { add("group.\(group)", .list, "AXList", in: "list", Rect(x: 200, y: Double(40 + group * 380), width: 300, height: 380)) }
         for (index, line) in (hasLostTheLines ? [] : lines).enumerated() {
             let y = Double(60 + index * 60), key = "line.\(reusesItsLines ? "#\(index)" : line.key)"
+            if isInColumns {
+                add(key, .textField, "AXTextField", in: "list", Rect(x: 200, y: y, width: 300, height: 56), value: line.title, isSelected: chosen.contains(line.key), actions: line.actions)
+                continue
+            }
+            if isInIcons {
+                let place = Rect(x: 220, y: Double(60 + index % 2 * 380 + index / 2 * 120), width: 100, height: 100)
+                add("\(key).holder", .group, "AXGroup", in: "group.\(index % 2)", place)
+                add(key, .image, "AXImage", in: "\(key).holder", place, label: line.title, isSelected: chosen.contains(line.key), actions: line.actions)
+                continue
+            }
             add(key, .row, "AXRow", in: "list", Rect(x: 200, y: y, width: 300, height: 56), label: namesAreFields ? line.more.first : nil,
                 isSelected: chosen.contains(line.key), actions: isOfferedByTheCell ? [] : line.actions)
             add("\(key).cell", .cell, "AXCell", in: key, Rect(x: 200, y: y, width: 300, height: 56), actions: isOfferedByTheCell ? line.actions : [])
@@ -131,6 +154,10 @@ private final class ListWindow: Observer, MenuCommandPressing, @unchecked Sendab
                 add("\(key).more.\(place)", part.role, part.raw, in: "\(key).cell", Rect(x: Double(460 + place * 16), y: y + 30, width: 14, height: 14), label: part.label, value: part.value)
             }
         }
+        if showsItsName, let first = lines.first(where: { chosen.contains($0.key) }) {
+            add("name", .group, "AXPopover", in: "group.0", Rect(x: 220, y: 40, width: 100, height: 18))
+            add("name.text", .staticText, "AXStaticText", in: "name", Rect(x: 220, y: 40, width: 100, height: 18), value: first.title)
+        }
         add("text", .textArea, "AXTextArea", in: "window", Rect(x: 500, y: 40, width: 700, height: 760), value: "\(chosen.first ?? "")\npão, leite")
         if isAsking {
             add("sheet", .group, "AXSheet", in: "window", Rect(x: 400, y: 200, width: 400, height: 200), label: "aviso")
@@ -139,11 +166,11 @@ private final class ListWindow: Observer, MenuCommandPressing, @unchecked Sendab
         reader.withState { state in
             state.nodes = nodes
             state.focusedKey = focusedOn ?? (isInTheText ? "text" : "list")
-            state.choices = chosenOutOfSight.map { ["list": .items(chosen.count + $0, first: lines.first { chosen.contains($0.key) }?.title)] } ?? [:]
+            state.choices = chosenOutOfSight.map { ["list": .items(chosen.count + $0, first: isInIcons ? nil : lines.first { chosen.contains($0.key) }?.title)] } ?? [:]
         }
     }
 
-    private var hasLostTheLines: Bool { losesTheLines && !ways.isEmpty }
+    private var hasLostTheLines: Bool { losesTheLines && !ways.isEmpty && readingsWithoutTheLines > 0 }
 
     // MARK: - What happens in it
 
@@ -225,7 +252,7 @@ private final class ListWindow: Observer, MenuCommandPressing, @unchecked Sendab
             (screen.windowTitle, screen.truncated) = (title, isCut || hasLostTheLines)
             // As in the notes: the cell of the chosen line claims the focus, wherever the application says that it is.
             let chosenRows = Set(screen.elements.filter { $0.role == .row && $0.isSelected }.map(\.id))
-            for index in screen.elements.indices where screen.elements[index].role == .cell && screen.elements[index].parent.map(chosenRows.contains) == true {
+            for index in screen.elements.indices where screen.elements[index].role == .cell && (everyCellClaimsTheFocus || screen.elements[index].parent.map(chosenRows.contains) == true) {
                 screen.elements[index].isFocused = true
             }
             // A field that nothing names keeps only its length.
@@ -239,6 +266,9 @@ private final class ListWindow: Observer, MenuCommandPressing, @unchecked Sendab
     private func next() -> ObservationUpdate {
         lock.withLock {
             generation += 1
+            defer {
+                if hasLostTheLines { (readingsWithoutTheLines, chosen) = (readingsWithoutTheLines - 1, chosenByThen ?? chosen) }
+            }
             return ObservationUpdate(snapshot: snapshot(), elementsInvalidated: true, generation: generation)
         }
     }
@@ -1234,6 +1264,81 @@ struct ItemDeletionTests {
         // Only drawn on this Mac: a voice may be a service.
         let kept = await session.overlay.confirmationRequests.map(\.summary) + session.voice.spokenTexts
         #expect(!kept.contains { $0.contains("IMG_0412") || $0.contains("10:32") || $0.contains("hidden") }, "\(kept)")
+    }
+
+    @Test("a file goes by a model's key, whatever else claims the focus", arguments: [true, false])
+    func everyCellClaimsTheFocus(_ clicksFirst: Bool) async throws {
+        let window = files(chosen: clicksFirst ? "IMG_0413.jpg" : "IMG_0412.jpg")
+        window.change { window in
+            window.everyCellClaimsTheFocus = true
+            for index in window.lines.indices { window.lines[index].actions = ["AXPress"] }
+        }
+        let row = try #require(window.snapshot().elements.first { $0.role == .row && $0.frame?.minX == 200 })
+        let key = LoopTestFixtures.step(.press(try KeyCombo(key: "delete", modifiers: [.command])))
+        let session = Session(window, sound: true, steps: (clicksFirst ? [LoopTestFixtures.step(.performElementAction(row.id, name: "AXPress"))] : []) + [key])
+        await session.say("apaga esse arquivo", byShortcut: false)
+        _ = window.snapshot()
+        #expect(await session.questions == [localizedText("Mover “IMG_0412.jpg” para o Lixo?", "Move “IMG_0412.jpg” to the Trash?")])
+        #expect(window.deleted == ["IMG_0412.jpg"])
+    }
+
+    @Test("of icons in groups, the yes is for the one of the question", arguments: [0, 1], [
+        ["IMG_0412.jpg"], ["IMG_0413.jpg"], ["IMG_0412.jpg", "IMG_0413.jpg"], ["IMG_0412.jpg", "IMG_0414.jpg"],
+    ] as [Set<String>])
+    func theYesForAnIcon(_ moment: Int, _ chosen: Set<String>) async throws {
+        let window = files(["IMG_0412.jpg", "IMG_0413.jpg", "IMG_0414.jpg"]), key = LoopTestFixtures.step(.press(try KeyCombo(key: "delete", modifiers: [.command])))
+        window.change { ($0.isInIcons, $0.namesAreFields) = (true, false) }
+        let session = Session(window, sound: true, steps: [key], meanwhile: [moment: { $0.chosen = chosen }]), isTheSame = chosen == ["IMG_0412.jpg"]
+        await session.say("apaga esse arquivo", byShortcut: false)
+        _ = window.snapshot()
+        #expect(await session.questions.count == 1)
+        #expect(window.deleted == (isTheSame ? ["IMG_0412.jpg"] : []) && window.ways.count == (isTheSame ? 1 : 0), "\(window.ways)")
+        #expect(await (session.said == SpokenMessages.targetChanged()) == !isTheSame)
+    }
+
+    @Test("a file in a column is asked about by its name, and the yes is for that one", arguments: [0, 1], [["IMG_0412.jpg"], ["IMG_0413.jpg"], ["IMG_0412.jpg", "IMG_0413.jpg"]] as [Set<String>])
+    func theYesInAColumn(_ moment: Int, _ chosen: Set<String>) async throws {
+        let window = files(), key = LoopTestFixtures.step(.press(try KeyCombo(key: "delete", modifiers: [.command])))
+        window.change { window in
+            window.isInColumns = true
+            for index in window.lines.indices { window.lines[index].actions = ["AXPress"] }
+        }
+        let line = try #require(window.snapshot().elements.first { $0.role == .textField && $0.frame?.minX == 200 })
+        let session = Session(window, sound: true, steps: [LoopTestFixtures.step(.performElementAction(line.id, name: "AXPress")), key], meanwhile: [moment + 1: { $0.chosen = chosen }])
+        let isTheSame = chosen == ["IMG_0412.jpg"]
+        await session.say("apaga esse arquivo", byShortcut: false)
+        _ = window.snapshot()
+        #expect(await session.questions == [localizedText("Mover “IMG_0412.jpg” para o Lixo?", "Move “IMG_0412.jpg” to the Trash?")])
+        #expect(window.deleted == (isTheSame ? ["IMG_0412.jpg"] : []) && window.ways.contains("tecla") == isTheSame, "\(window.ways)")
+        #expect(await (session.said == SpokenMessages.targetChanged()) == !isTheSame)
+    }
+
+    @Test("a reading that came with no time for the file is made once more before the key is refused", arguments: [(1, nil), (1, "IMG_0413.jpg"), (2, nil)] as [(Int, String?)])
+    func theFileIsLeftOutOfAReading(_ readings: Int, _ chosenByThen: String?) async throws {
+        let window = files(chosen: "IMG_0413.jpg"), goes = readings == 1 && chosenByThen == nil
+        window.change { window in
+            (window.losesTheLines, window.readingsWithoutTheLines, window.chosenByThen) = (true, readings, chosenByThen.map { [$0] })
+            for index in window.lines.indices { window.lines[index].actions = ["AXPress"] }
+        }
+        let row = try #require(window.snapshot().elements.first { $0.role == .row && $0.frame?.minX == 200 })
+        let key = LoopTestFixtures.step(.press(try KeyCombo(key: "delete", modifiers: [.command])))
+        let session = Session(window, sound: true, steps: [LoopTestFixtures.step(.performElementAction(row.id, name: "AXPress")), key])
+        await session.say("apaga esse arquivo", byShortcut: false)
+        _ = window.snapshot()
+        #expect(await session.questions == (goes ? [localizedText("Mover “IMG_0412.jpg” para o Lixo?", "Move “IMG_0412.jpg” to the Trash?")] : []))
+        #expect(window.deleted == (goes ? ["IMG_0412.jpg"] : []) && window.ways.contains("tecla") == goes, "\(window.ways)")
+    }
+
+    @Test("the name shown over the one chosen does not answer for one more", arguments: [["IMG_0412.jpg"], ["IMG_0413.jpg"], ["IMG_0412.jpg", "IMG_0413.jpg"]] as [Set<String>])
+    func theYesInAGallery(_ chosen: Set<String>) async throws {
+        let window = files(["IMG_0412.jpg", "IMG_0413.jpg", "IMG_0414.jpg"]), key = LoopTestFixtures.step(.press(try KeyCombo(key: "delete", modifiers: [.command])))
+        window.change { ($0.isInIcons, $0.showsItsName, $0.namesAreFields) = (true, true, false) }
+        let session = Session(window, sound: true, steps: [key], meanwhile: [0: { $0.chosen = chosen }]), isTheSame = chosen == ["IMG_0412.jpg"]
+        await session.say("apaga esse arquivo", byShortcut: false)
+        _ = window.snapshot()
+        #expect(await session.questions.count == 1)
+        #expect(window.deleted == (isTheSame ? ["IMG_0412.jpg"] : []) && window.ways.count == (isTheSame ? 1 : 0), "\(window.ways)")
+        #expect(await (session.said == SpokenMessages.targetChanged()) == !isTheSame)
     }
 
     @Test("another file of the same date, whose name is as long, is not the one of the question")

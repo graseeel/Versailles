@@ -83,6 +83,8 @@ Não-endereçado (conversa paralela, TV, terceiros), sinais que o corpus exercit
 
 Os verbos novos ficam em `CalledByName.pageOrders`, fora de `imperatives`, que o portão de segurança também lê.
 
+**Cortesia (24/12/2026, `Courtesy`).** "Por gentileza", "se puder" e "obrigado" saem do começo e do fim da frase só para reconhecer o que este Mac faz sozinho. O modelo e quem escreve recebem a frase como foi dita (`FastPathEngine.asAnOrder`): em "pede pra Ana me ligar quando puder", só eles podem saber se o fim é cortesia ou recado. Um comando local que leva texto ("anota…", "bota na lista…") perde só o que vem antes da ordem, e "me", "te" e "lhe" nunca são cortesia: "se puder me manda o link" pede "me manda o link".
+
 **Logo depois de uma troca (24/12/2026, `RecentConversation.mayGoOn`).** "Alinha à direita" e "que horas abre?" não dizem para quem são, e dependem do que acabou de ser feito. Por isso uma fala recusada acima ainda vai ao modelo, com a última troca e o que há na janela da frente, quando:
 
 - veio até 25 s depois do fim da última troca (ação, pergunta ou resposta) e tem até 10 palavras, ou até 25 quando uma das orações pede ou pergunta algo;
@@ -130,6 +132,7 @@ Notas:
 - **"Para de seguir a Ana Luz"** e "stop following this account" não param nada: pedem para deixar de seguir (§3.8), em qualquer origem. "Para de seguir" sozinho, "para de rolar" e "para de me seguir" param. Se o que está em andamento é seguir aquela mesma pessoa, a frase é a parada dele. O nome se reconhece pela maiúscula. Digitado sem ela ("para de seguir a ana luz"), só é pedido quando não há nada para parar: "para de seguir os links" se escreve igual.
 - A parada **fecha a sessão** (§1.2)? Não por padrão: parar o trabalho não é o mesmo que dispensar o agente. "para" interrompe a ação e mantém a sessão aberta (a pessoa pode dizer "continua" ou repetir); "chega" / "pode parar" / "stop" com o agente ocioso fecha a sessão. O match de parada emite `AgentEvent.interrupted(.voice)` (`contratos.md` §4) e o ciclo decide o destino da sessão.
 - **Falsos positivos a evitar** (o corpus inclui): "para onde fica o café?" (para = preposição), "espera ele responder" (espera = aguarda alguém, dirigido a terceiro), citação ("ele disse 'para!'") — nenhuma dessas é parada. A regra exige posição de verbo no início do enunciado (ou após o marcador de turno) e, idealmente, que o agente esteja trabalhando; com o agente ocioso e sem sessão, "para" só fecha a sessão se já houver sessão aberta.
+- **"Para baixo" e "para cima"** (24/12/2026) dizem para onde, e não param nada. Sozinhos, rolam a página (`FastPathEngine.wayAlone`): só no texto final, com o atalho, com o nome ou em silêncio, e nunca o que o próprio Mac pode ter dito. Com uma pergunta na tela, a página rola e a pergunta continua aberta. "Para trás" e "para frente" também não param nada, e não rolam.
 
 **"Pode cancelar" e o que vem depois de "chega" (24/12/2026, `StopPhrases`).** As mesmas palavras param um pedido ou pedem algo, conforme haja um pedido entregue, rodando ou na fila:
 
@@ -141,7 +144,8 @@ Notas:
 | "chega, já entendi", "enough, I got it" | para | nada |
 
 - Depois de "chega", só pede algo o que abre com verbo de ordem, "mais" com um lugar ou "de" com uma coisa. `LeadWords` só tira "chega" e "enough" antes de uma ordem: "chega de tela cheia" nunca vira "tela cheia".
-- "Cancela a reunião das três" diz o que cancelar: é um pedido, na vez dele.
+- "Cancela a reunião das três" diz o que cancelar: é um pedido, na vez dele. "Cancela meu pedido", "cancela o pedido 12" e "cancel my order" também são; "cancela o pedido" e "cancela a operação de apagar tudo" são sobre o que está rodando.
+- "Cancela isso", "interrompe tudo", "espera um pouco" e "para o que você está fazendo", ditos em silêncio na conversa com um pedido rodando, param na hora, sem esperar a vez, e encerram a pergunta que estiver na tela (`StopPhrases.onlyStopsTheWork`). "Pausa" é do player. Com som, só "pare", "para" e "stop" param o que roda (`stopsTheAssistant`).
 - O nome, antes ou depois, conta como chamada e não muda a tabela: "Versailles, pode cancelar" e "pode cancelar, Versailles" param o que está em andamento.
 - Na fala ao vivo (`LiveSpeechCoordinator`), a parada passa na frente da fila na pausa, no meio e no fim da fala, e o que vem depois dela é feito. Na conversa aberta cada frase é lida sozinha, e o painel diz que há algo em andamento (`hasRequestRunning`).
 

@@ -93,6 +93,18 @@ public struct FastPathDecision: Sendable, Hashable {
         self.textPlacement = textPlacement
     }
 
+    /// Whether it writes words of the request, or leaves some of them for the model.
+    var holdsTheirWords: Bool {
+        if remainder != nil || textPlacement != nil || directWriteTitle != nil { return true }
+        if case let .item(item) = intent, item.text != nil { return true }
+        return actions.contains { action in
+            switch action {
+            case .typeText, .setValue: true
+            default: false
+            }
+        }
+    }
+
     /// The canonical lines for `actions`, or empty when an action cannot serialize.
     public var actionLines: [String] {
         actions.compactMap { try? $0.line }

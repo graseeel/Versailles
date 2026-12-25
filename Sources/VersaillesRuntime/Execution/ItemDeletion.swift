@@ -422,7 +422,15 @@ struct ItemLists {
 
     /// The nearest list that is `element`, or holds it.
     func list(with element: ScreenElement) -> List? {
-        ([element] + tree.holders(of: element)).lazy.compactMap { holder in all.first { $0.element.id == holder.id } }.first
+        ([element] + tree.holders(of: element)).lazy.compactMap { holder in all.first { $0.element.id == holder.id } }.first ?? whole(element)
+    }
+
+    /// `element` with what is in the lists inside it: icons are in a list for each group, and the one around them all has the focus and says which are
+    /// chosen. Nil when it holds none.
+    private func whole(_ element: ScreenElement) -> List? {
+        guard element.role == .list else { return nil }
+        let items = all.filter { list in tree.holders(of: list.element).contains { $0.id == element.id } }.flatMap(\.items)
+        return items.isEmpty ? nil : List(element: element, items: items)
     }
 
     /// The line that a step on `element` is about: the one that holds it or, when it is the list, the one chosen in it.
@@ -543,7 +551,7 @@ struct ItemLists {
     /// The list that was `list`: the one that looks like it, or that has the focus once the window was moved.
     func list(like list: ScreenElement?) -> List? {
         guard let list else { return nil }
-        if let same = DeletingKeyGuard.same(list, in: screen) { return all.first { $0.element.id == same.id } }
+        if let same = DeletingKeyGuard.same(list, in: screen) { return all.first { $0.element.id == same.id } ?? whole(same) }
         return all.first(where: hasTheFocus)
     }
 

@@ -598,7 +598,9 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
     }
 
     private static func isCalculator(_ app: AppRef?) -> Bool {
-        app?.bundleID?.lowercased().contains("calculator") == true
+        // Where Windows has no Store, the program of its calculator does not spell the word out.
+        guard let program = app?.bundleID?.lowercased() else { return false }
+        return program.contains("calculator") || program.hasSuffix(#"\win32calc.exe"#)
     }
 
     /// The steps that place or hide a window (`WindowRequest`).

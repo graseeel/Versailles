@@ -122,7 +122,13 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
         await live?.released()
         await base.finishUtterance()
     }
-    func expectVoice(like level: Float?) async { await base.expectVoice(like: level) }
+    func expectVoice(like level: Float?) async {
+        if let pipeline = base as? VoicePipeline {
+            await pipeline.expectVoice(like: level)
+        } else {
+            await base.expectVoice(like: level)
+        }
+    }
     /// The next microphone to open goes on with the conversation.
     func goOn() { lock.withLock { opening = .anybody } }
     func endConversation() {

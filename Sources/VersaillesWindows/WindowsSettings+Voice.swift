@@ -4,6 +4,84 @@ import VersaillesPlatform
 import VersaillesProviders
 import VersaillesRuntime
 
+/// Per-row wake phrase editor for Windows, mirroring the Mac's `WakeSettingsEditor` rules.
+struct WindowsWakePhrasesEditor: Equatable, Sendable {
+    struct Row: Identifiable, Equatable, Sendable {
+        let id: Int
+        var text: String
+        var saved: String?
+    }
+
+    private(set) var rows: [Row]
+    private var nextID: Int
+
+    init(phrases: [String]) {
+        rows = phrases.enumerated().map { Row(id: $0.offset + 1, text: $0.element, saved: $0.element) }
+        nextID = rows.count + 1
+    }
+
+    var savedPhrases: [String] { rows.compactMap(\.saved) }
+
+    func problem(for id: Int) -> WakePhraseProblem? {
+        guard let row = rows.first(where: { $0.id == id }) else { return nil }
+        let others = rows.filter { $0.id != id }.compactMap(\.saved)
+        return WakeSettings.problem(with: row.text, in: others)
+    }
+
+    mutating func edit(_ id: Int, text: String) {
+        guard let index = rows.firstIndex(where: { $0.id == id }) else { return }
+        rows[index].text = text
+    }
+
+    @discardableResult
+    mutating func commitPhrases() -> [String] {
+        // Renaming or removing a phrase can also resolve a duplicate in another row.
+        while let index = rows.firstIndex(where: { $0.text != $0.saved && problem(for: $0.id) == nil }),
+              let cleaned = WakeSettings.sanitized([rows[index].text]).first {
+            rows[index].text = cleaned
+            rows[index].saved = cleaned
+        }
+        return savedPhrases
+    }
+
+    mutating func add() -> Int? {
+        guard rows.count < WakeSettings.maximumPhrases else { return nil }
+        let id = nextID
+        nextID += 1
+        rows.append(Row(id: id, text: "", saved: nil))
+        return id
+    }
+
+    @discardableResult
+    mutating func remove(_ id: Int) -> [String] {
+        rows.removeAll { $0.id == id }
+        return commitPhrases()
+    }
+
+    @discardableResult
+    mutating func restore(preferredLanguages: [String]) -> [String] {
+        let suggested = WakeSettings.suggestedPhrases(preferredLanguages: preferredLanguages)
+        self = WindowsWakePhrasesEditor(phrases: suggested)
+        return savedPhrases
+    }
+
+    mutating func sync(with saved: [String]) {
+        guard savedPhrases != saved else { return }
+        if saved.starts(with: savedPhrases) {
+            for phrase in saved.dropFirst(savedPhrases.count) {
+                if rows.count >= WakeSettings.maximumPhrases, let draft = rows.lastIndex(where: { $0.saved == nil }) {
+                    rows.remove(at: draft)
+                }
+                let id = nextID
+                nextID += 1
+                rows.append(Row(id: id, text: phrase, saved: phrase))
+            }
+        } else {
+            self = WindowsWakePhrasesEditor(phrases: saved)
+        }
+    }
+}
+
 /// What the Voice page remembers.
 struct VoicePageState {
     /// The download or removal of a voice, as last heard of.
@@ -19,6 +97,8 @@ struct VoicePageState {
     var leftWordsOut = false
     /// The last reason why the voice did not work that Settings opened at.
     var told: VoiceTrouble?
+    /// Local wake-phrase rows, including unsaved drafts while Settings is open.
+    var wakePhrases: WindowsWakePhrasesEditor?
     /// The test of whether the app hears its name, as last read from the wake controller.
     var wakeTest = WindowsWakeTestSnapshot()
     /// Follows the test and the listening for the name, only while the window is open.
@@ -64,8 +144,27 @@ extension WindowsSettings {
             guard let language = SpeechLanguage(rawValue: value) else { return .quiet }
             defaults.set(language.rawValue, forKey: SpeechLanguage.defaultsKey)
             _ = outside.sessionPartsChanged()
-        case "wake.enabled", "wake.phrases", "wake.sensitivity", "followUp.enabled", "followUp.seconds":
-            takeWake(id, value)
+        case "wake.enabled", "wake.sensitivity", "followUp.enabled", "followUp.seconds":
+            await takeWake(id, value)
+        case "wake.phrase.add":
+            await mutateWakePhrases { editor in
+                if let added = editor.add() { next = "wake.phrase:\(added)" }
+            }
+        case "wake.phrase.restore":
+            await mutateWakePhrases { editor in
+                editor.restore(preferredLanguages: languages)
+            }
+        case let id where id.hasPrefix("wake.phrase:"):
+            guard let rowID = Int(id.dropFirst("wake.phrase:".count)) else { return .quiet }
+            await mutateWakePhrases { editor in
+                editor.edit(rowID, text: value)
+                editor.commitPhrases()
+            }
+        case let id where id.hasPrefix("wake.phrase.remove:"):
+            guard let rowID = Int(id.dropFirst("wake.phrase.remove:".count)) else { return .quiet }
+            await mutateWakePhrases { editor in
+                editor.remove(rowID)
+            }
         case "wake.test":
             await outside.setWakeTesting(!hearing.wakeTest.isTesting)
             hearing.wakeTest = await outside.wakeTest()
@@ -76,6 +175,7 @@ extension WindowsSettings {
         case let id where id.hasPrefix("wake.test.accept:"):
             await outside.acceptWakeTestForm(String(id.dropFirst("wake.test.accept:".count)))
             hearing.wakeTest = await outside.wakeTest()
+            syncWakePhrases()
         case "wake.test.sound":
             await outside.openSoundSettings()
             return .quiet
@@ -97,14 +197,36 @@ extension WindowsSettings {
         return .shown
     }
 
-    private func takeWake(_ id: String, _ value: String) {
-        var wake = WakeSettings.load(from: defaults)
+    private func currentWakePhrases(_ saved: [String]) -> WindowsWakePhrasesEditor {
+        if var editor = hearing.wakePhrases {
+            editor.sync(with: saved)
+            return editor
+        }
+        return WindowsWakePhrasesEditor(phrases: saved)
+    }
+
+    private func syncWakePhrases() {
+        let saved = WakeSettings.load(from: defaults, preferredLanguages: languages).phrases
+        hearing.wakePhrases = currentWakePhrases(saved)
+    }
+
+    private func mutateWakePhrases(_ edit: (inout WindowsWakePhrasesEditor) -> Void) async {
+        var wake = WakeSettings.load(from: defaults, preferredLanguages: languages)
+        var editor = currentWakePhrases(wake.phrases)
+        edit(&editor)
+        hearing.wakePhrases = editor
+        let updated = editor.savedPhrases
+        guard updated != wake.phrases else { return }
+        wake.setPhrases(updated)
+        wake.save(to: defaults)
+        outside.wakeChanged(wake)
+        await settleWakeTest(for: wake)
+    }
+
+    private func takeWake(_ id: String, _ value: String) async {
+        var wake = WakeSettings.load(from: defaults, preferredLanguages: languages)
         switch id {
         case "wake.enabled": wake.isEnabled = value == "1"
-        case "wake.phrases":
-            let phrases = value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            guard phrases.allSatisfy({ WakeSettings.problem(with: $0) == nil }) else { return }
-            wake.setPhrases(phrases)
         case "wake.sensitivity":
             guard let sensitivity = WakeSensitivity(rawValue: value) else { return }
             wake.sensitivity = sensitivity
@@ -116,17 +238,24 @@ extension WindowsSettings {
         }
         wake.save(to: defaults)
         outside.wakeChanged(wake)
+        await settleWakeTest(for: wake)
+    }
+
+    private func settleWakeTest(for wake: WakeSettings) async {
         if !wake.isActive, hearing.wakeTest.isTesting {
             hearing.wakeTestTask?.cancel()
             hearing.wakeTestTask = nil
-            Task { await outside.setWakeTesting(false) }
+            hearing.wakeTest.isTesting = false
+            outside.showLevel(0)
+            await outside.setWakeTesting(false)
+            hearing.wakeTest = await outside.wakeTest()
         } else {
             followWake()
         }
     }
 
     func closeVoice() async {
-        (hearing.asked, hearing.refused, hearing.refusedReply, hearing.leftWordsOut) = (nil, nil, nil, false)
+        (hearing.asked, hearing.refused, hearing.refusedReply, hearing.leftWordsOut, hearing.wakePhrases) = (nil, nil, nil, false, nil)
         hearing.wakeTestTask?.cancel()
         hearing.wakeTestTask = nil
         if hearing.wakeTest.isTesting {
@@ -141,7 +270,7 @@ extension WindowsSettings {
     private func followWake() {
         hearing.wakeTestTask?.cancel()
         hearing.wakeTestTask = Task { [self] in
-            while hearing.wakeTest.isTesting || WakeSettings.load(from: defaults).isEnabled {
+            while hearing.wakeTest.isTesting || WakeSettings.load(from: defaults, preferredLanguages: languages).isEnabled {
                 let testing = hearing.wakeTest.isTesting
                 do { try await Task.sleep(for: .milliseconds(testing ? 100 : 500)) } catch { return }
                 let before = hearing.wakeTest
@@ -178,6 +307,7 @@ extension WindowsSettings {
         hearing.phase = await voice.phase
         hearing.damaged = await voice.damaged
         hearing.wakeTest = await outside.wakeTest()
+        syncWakePhrases()
         followWake()
     }
 
@@ -249,7 +379,8 @@ extension WindowsSettings {
     }
 
     var voicePage: [SettingsLine] {
-        let wake = WakeSettings.load(from: defaults)
+        let wake = WakeSettings.load(from: defaults, preferredLanguages: languages)
+        let wakePhrases = currentWakePhrases(wake.phrases)
         var lines: [SettingsLine] = [.page(.voice, title: text("Voz", "Voice"))]
         lines += troubleLines + [.group(text("Voz neste computador", "Voice on this computer"))]
         if let hardware = general.computer {
@@ -279,10 +410,7 @@ extension WindowsSettings {
             .row(WakeSettingsText.toggle(preferredLanguages: languages),
                  WakeSettingsText.explanation(preferredLanguages: languages, on: .windows)),
             .toggle("wake.enabled", wake.isEnabled),
-        ] + (wake.isEnabled ? wakeTroubleLines : []) + [
-            .row(WakeSettingsText.phrasesTitle(preferredLanguages: languages),
-                 WakeSettingsText.phrasesHint(preferredLanguages: languages)),
-            .text("wake.phrases", value: wake.phrases.joined(separator: ", "), width: 260, hint: ""),
+        ] + (wake.isEnabled ? wakeTroubleLines : []) + wakePhraseLines(wakePhrases) + [
             .row(WakeSettingsText.sensitivityTitle(preferredLanguages: languages)),
             .list("wake.sensitivity", value: wake.sensitivity.rawValue, width: 320,
                   WakeSensitivity.allCases.map { .init(value: $0.rawValue, title: WakeSettingsText.sensitivity($0, preferredLanguages: languages)) }),
@@ -386,6 +514,28 @@ extension WindowsSettings {
                 .button("voice.remove:\(model.id)", text("Remover modelo", "Remove Model")), .button("voice.keep", text("Cancelar", "Cancel")),
             ]
         }
+    }
+
+    private func wakePhraseLines(_ editor: WindowsWakePhrasesEditor) -> [SettingsLine] {
+        var lines: [SettingsLine] = [
+            .row(WakeSettingsText.phrasesTitle(preferredLanguages: languages),
+                 WakeSettingsText.phrasesHint(preferredLanguages: languages)),
+            .button("wake.phrase.add", WakeSettingsText.addPhrase(preferredLanguages: languages),
+                    enabled: editor.rows.count < WakeSettings.maximumPhrases),
+            .button("wake.phrase.restore", WakeSettingsText.restoreSuggested(preferredLanguages: languages)),
+        ]
+        for (index, row) in editor.rows.enumerated() {
+            let number = index + 1
+            lines += [
+                .row(text("Frase \(number)", "Phrase \(number)")),
+                .text("wake.phrase:\(row.id)", value: row.text, width: 260, hint: text("Ex.: Versailles", "e.g., Versailles")),
+                .icon("wake.phrase.remove:\(row.id)", text("Remover frase \(number)", "Remove phrase \(number)"), .remove),
+            ]
+            if let problem = editor.problem(for: row.id) {
+                lines += [.row(""), .status(.bad, WakeSettingsText.problem(problem, preferredLanguages: languages))]
+            }
+        }
+        return lines
     }
 
     /// The model on its way, why it did not come, or whatever else keeps the listening from running: one of them, as on the Mac.

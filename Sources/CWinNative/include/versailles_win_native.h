@@ -27,6 +27,7 @@
 #include "versailles_win_settings.h"
 #include "versailles_win_speech.h"
 #include "versailles_win_tray.h"
+#include "versailles_win_update.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -216,6 +217,8 @@ int versailles_win_set_output_volume(const char* device_id_utf8, float level);
 //  17 = chosen from the icon by the clock or its menu (payload = id; versailles_win_tray.h)
 //  18 = the pointer on a whole answer (payload = "over", "away" or "scrolled")
 //  19 = retry requested from the error pill ("Tentar de novo" / "Try Again")
+//  20 = the session was unlocked
+//  21 = a second launch: show the app
 typedef void (*versailles_win_ui_action_callback)(
     int action_id,
     const char* payload_utf8,

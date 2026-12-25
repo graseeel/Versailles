@@ -196,6 +196,7 @@ LRESULT CALLBACK keysProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             break;
         case WTS_SESSION_UNLOCK:
             notifyPresence(VERSAILLES_WIN_PRESENCE_UNLOCKED);
+            ui::fire(20);
             break;
         case WTS_CONSOLE_DISCONNECT:
         case WTS_REMOTE_DISCONNECT:
@@ -205,6 +206,7 @@ LRESULT CALLBACK keysProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WTS_CONSOLE_CONNECT:
         case WTS_REMOTE_CONNECT:
             notifyPresence(VERSAILLES_WIN_PRESENCE_SESSION_ACTIVATED);
+            ui::fire(20);
             break;
         default:
             break;

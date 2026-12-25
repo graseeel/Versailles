@@ -2,6 +2,7 @@ import Foundation
 import WinSDK
 import VersaillesCore
 import VersaillesPlatform
+import VersaillesRuntime
 import CWinNative
 
 /// Broadcast hub over the `CWinNative` low-level keyboard/mouse hooks.
@@ -409,12 +410,13 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     }
 
     /// Why the window in front cannot be reached, or nil when it can. A window of our own elevation can be reached.
-    static func reachRefusal(program: String, frontElevated: Bool, selfElevated: Bool) -> String? {
+    static func reachRefusal(program: String, frontElevated: Bool, selfElevated: Bool,
+                             preferredLanguages: [String] = Locale.preferredLanguages) -> String? {
         if ["consent", "credentialuibroker", "logonui", "lockapp"].contains(program.lowercased()) {
-            return "Windows is asking for a password or a permission, and only the person can answer"
+            return InputFailureText.windowsAsksForPassword(preferredLanguages: preferredLanguages)
         }
         if frontElevated, !selfElevated {
-            return "That program was opened as administrator, and this one cannot reach it"
+            return InputFailureText.administratorWindow(preferredLanguages: preferredLanguages)
         }
         return nil
     }

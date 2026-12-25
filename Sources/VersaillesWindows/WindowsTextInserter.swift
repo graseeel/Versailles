@@ -2,6 +2,7 @@ import Foundation
 import WinSDK
 import VersaillesCore
 import VersaillesPlatform
+import VersaillesRuntime
 
 /// Decides when a UIA value write is unsafe on Windows, kept pure so tests
 /// can exercise it without UI Automation.
@@ -65,7 +66,7 @@ public final class WindowsTextInserter: TextInserter, @unchecked Sendable {
             if let now = await reader.focusedElement()?.value, now != before { return }
             try await Task.sleep(for: .milliseconds(20))
         }
-        throw VersaillesError.providerUnavailable("The text was sent but the field did not show it")
+        throw VersaillesError.providerUnavailable(InputFailureText.textDidNotAppear())
     }
 
     private static func focusedWindow() -> HWND? {

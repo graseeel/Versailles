@@ -3,6 +3,7 @@ import ApplicationServices
 import Foundation
 import VersaillesCore
 import VersaillesPlatform
+import VersaillesRuntime
 
 /// What may and may not be written through the accessibility selected-text attribute.
 ///
@@ -120,7 +121,7 @@ public final class AXTextInserter: TextInserter, Sendable {
         }
         // The call succeeded but the field did not change (some web views behave like this). Failing is safer
         // than writing the text again by keystrokes in case it only arrives late.
-        throw VersaillesError.providerUnavailable("The text was sent but the field did not show it")
+        throw VersaillesError.providerUnavailable(InputFailureText.textDidNotAppear())
     }
 
     private static func focusMismatchOrNil(_ approved: ScreenElement, _ live: ScreenElement, _ pid: pid_t) -> String? {

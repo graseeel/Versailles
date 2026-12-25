@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import VersaillesCore
+import VersaillesRuntime
 @testable import VersaillesWindows
 
 @Suite("WindowsInputDriver.virtualKey")
@@ -71,6 +72,10 @@ struct WindowsVirtualKeyTests {
         #expect(WindowsInputDriver.reachRefusal(program: "taskmgr", frontElevated: true, selfElevated: false) != nil)
         #expect(WindowsInputDriver.reachRefusal(program: "taskmgr", frontElevated: true, selfElevated: true) == nil)
         #expect(WindowsInputDriver.reachRefusal(program: "notepad", frontElevated: false, selfElevated: false) == nil)
+        #expect(WindowsInputDriver.reachRefusal(program: "consent", frontElevated: false, selfElevated: false,
+                                                preferredLanguages: ["pt-BR"]) == InputFailureText.windowsAsksForPassword(preferredLanguages: ["pt-BR"]))
+        #expect(WindowsInputDriver.reachRefusal(program: "taskmgr", frontElevated: true, selfElevated: false,
+                                                preferredLanguages: ["en-US"]) == InputFailureText.administratorWindow(preferredLanguages: ["en-US"]))
     }
 
     @Test("agentTag is non-zero so injected input is identifiable")

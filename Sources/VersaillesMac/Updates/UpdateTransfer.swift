@@ -26,8 +26,6 @@ enum UpdateTransferError: Error, Equatable {
 
 /// The digest of what was brought, on this computer.
 enum UpdateDigest {
-    private static let chunkBytes = 1 << 20
-
     static func sha256(_ data: Data) -> String {
         #if canImport(CryptoKit)
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
@@ -42,22 +40,15 @@ enum UpdateDigest {
         #endif
     }
 
+    #if !canImport(CryptoKit)
+    /// Of a file already written: where there is no digest to take as the bytes arrive, it is read back.
     static func sha256(of file: URL) throws -> String {
-        #if canImport(CryptoKit)
-        let handle = try FileHandle(forReadingFrom: file)
-        defer { try? handle.close() }
-        var hasher = SHA256()
-        while let chunk = try autoreleasepool(invoking: { try handle.read(upToCount: chunkBytes) }), !chunk.isEmpty {
-            hasher.update(data: chunk)
-        }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
-        #else
         var hex = [CChar](repeating: 0, count: 65)
         let ok = file.path.withCString { versailles_win_sha256($0, &hex) == 1 }
         guard ok else { throw CocoaError(.fileReadUnknown) }
         return String(decoding: hex.prefix(64).map { UInt8(bitPattern: $0) }, as: UTF8.self)
-        #endif
     }
+    #endif
 }
 
 /// Brings the feed and the image: no cookies, no cache, no credentials, nothing about the person, and never from

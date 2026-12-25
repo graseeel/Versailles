@@ -271,6 +271,9 @@ public struct OrdinalTargeting: Sendable {
         let headed = Self.readTitles(in: snapshot), timed = headed.filter { !$0.isGroup }
         // Videos among results or headlines, or behind a menu, are not what "o primeiro resultado" counts: nothing here tells what is.
         if [.result, .item].contains(reference.noun), Self.isOfAnotherList(on: snapshot) { return (.noCandidates, [], .competingLists) }
+        // One that may be a video, or may be an ad, before the asked one: the model reads the whole page.
+        if reference.noun == .video || [.result, .item].contains(reference.noun) && Self.playable(in: snapshot).count > 1,
+           Self.isInDoubt(reference.position, on: snapshot) { return (.noCandidates, [], .blockAbove) }
         if reference.noun == .video && !timed.isEmpty || [.result, .item].contains(reference.noun) && timed.count >= 2 {
             return (closeGrid(reference, headed, isTimed: true, on: snapshot, &cause)
                 ?? close(reference, timed, isStructured: true, isTimed: true, on: snapshot, &cause), timed, cause)
@@ -609,7 +612,7 @@ public struct OrdinalTargeting: Sendable {
     }
 
     /// Right under it, within its width.
-    private static func isUnder(_ title: Rect, _ picture: Rect) -> Bool {
+    static func isUnder(_ title: Rect, _ picture: Rect) -> Bool {
         title.minY - picture.maxY >= -8 && title.minY - picture.maxY <= 80 && title.center.x >= picture.minX && title.minX <= picture.maxX
     }
 
@@ -783,9 +786,7 @@ public struct OrdinalTargeting: Sendable {
         let byID = Dictionary(snapshot.elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var ads = Set<Int>()
         for (index, item) in list.enumerated() {
-            if PageText.of(item.text).words.prefix(3).contains(where: { adMarkers.contains($0) }) { ads.insert(index) }
-            // In a card with one text for all, the mark comes after whose it is.
-            if item.isInOneText, let last = item.shown.flatMap({ PageText.of($0).words.last }), adMarkers.contains(last) { ads.insert(index) }
+            if isOneText(item) ? isPlainlyAnAd(item) : PageText.of(item.text).words.prefix(3).contains(where: { adMarkers.contains($0) }) { ads.insert(index) }
             var parent = item.element.parent
             var depth = 0
             while let id = parent, depth < 6, let element = byID[id] {
@@ -799,6 +800,35 @@ public struct OrdinalTargeting: Sendable {
         }
         return ads
     }
+
+    /// A card that has all of its words in one name: the title, whose it is, how many saw it.
+    private static func isOneText(_ item: Candidate) -> Bool { item.picture != nil && item.title == nil }
+
+    /// The mark comes first, with no more than a length before it, or last, after whose it is.
+    private static func isPlainlyAnAd(_ card: Candidate) -> Bool {
+        let shown = card.shown ?? card.text
+        return PageText.of(card.text).words.first.map(adMarkers.contains) == true
+            || adMarks(in: card.text).first.map { separateWords(of: card.text)[..<$0].allSatisfy { $0.allSatisfy(\.isNumber) } } == true
+            || adMarks(in: shown).last == separateWords(of: shown).count - 1
+    }
+
+    private static func separateWords(of text: String) -> [Substring] { text.split { !$0.isLetter && !$0.isNumber } }
+
+    /// The mark is anywhere else among them. It may be a word of the title after all.
+    static func mayBeAnAd(_ card: Candidate) -> Bool {
+        guard isOneText(card), !isPlainlyAnAd(card) else { return false }
+        return !adMarks(in: card.text).isEmpty || card.shown.flatMap { PageText.of($0).words.last }.map(adMarkers.contains) == true
+    }
+
+    /// Which of the words are a mark: written as a label is, with a capital, and led by no word that makes it a thing spoken of ("um Anúncio").
+    private static func adMarks(in text: String) -> [Int] {
+        let raw = separateWords(of: text), words = raw.map { TextNormalizer.words(TextNormalizer.normalize(String($0))).joined() }
+        return raw.indices.filter { place in
+            guard raw[place].first?.isUppercase == true, place == 0 || !leadsAThing.contains(words[place - 1]) else { return false }
+            return adMarkers.contains(words[place]) || place + 1 < words.count && adPhrases.contains(words[place] + " " + words[place + 1])
+        }
+    }
+    private static let leadsAThing: Set<String> = ["o", "a", "os", "as", "um", "uma", "do", "de", "no", "em", "the", "an", "of"]
 
     /// A short text (four words at most) carrying an ad marker, or a longer line that starts with one
     /// ("Anúncio · loja.exemplo.com › formas").
@@ -1338,8 +1368,9 @@ public enum LocalScreenTargets {
         }
         if let reference = OrdinalReference.parse(utterance) {
             guard [.result, .item].contains(reference.noun), OrdinalTargeting.isOfAnotherList(on: snapshot) else { return reference }
-            // "A segunda música" says of what.
-            return PageText.of(utterance).words.contains(where: PlayByName.namesMedia) ? OrdinalReference(position: reference.position, noun: .video) : nil
+            // "A segunda música" says of what. With songs in rows of their own, it is one of those, and no clip.
+            guard PageText.of(utterance).words.contains(where: PlayByName.namesMedia), !OrdinalTargeting.hasTimedRows(in: snapshot) else { return nil }
+            return OrdinalReference(position: reference.position, noun: .video)
         }
         guard let position = OrdinalReference.position(inTheList: utterance), OrdinalTargeting.videosAreTheList(in: snapshot),
               OrdinalTargeting.playable(in: snapshot).allSatisfy(\.isSure) else { return nil }

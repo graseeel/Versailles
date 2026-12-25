@@ -3290,7 +3290,7 @@ int versailles_win_ui_stop(void* handle, uint32_t wait_ms) {
     }
     if (WaitForSingleObject(e->thread, wait_ms) != WAIT_OBJECT_0) return 0;
     CloseHandle(e->thread);
-    delete e;
+    // Never freed: a call from another thread may have taken it just before, and the app ends right after this.
     g_taken.store(false);
     return 1;
 }

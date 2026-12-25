@@ -311,6 +311,17 @@ extension WindowsPillTests {
         #expect(ownWindow(WindowsLaunch.window) == nil)
     }
 
+    /// The app quits with the microphone open: a call that had already taken the windows wrote where they had been freed.
+    @Test func whatACallAlreadyTookIsThereAfterTheWindowsLeave() throws {
+        let started = versailles_win_ui_start(0, 1, { _, _, _ in }, nil)
+        let windows = try #require(started)
+        #expect(versailles_win_ui_stop(windows, .max) == 1)
+        try #require(HeapValidate(GetProcessHeap(), 0, windows))
+        versailles_win_ui_overlay_set_audio_level(windows, 0.5)
+        versailles_win_ui_overlay_hide(windows)
+        #expect(versailles_win_ui_is_own_point(windows, 0, 0) == 0)
+    }
+
     /// Two at once wrote in the same list of buttons, each from its own thread, and the process fell.
     @Test func aSecondOneIsRefusedWhileTheWindowsAreOpen() throws {
         let bar = HiddenBar()

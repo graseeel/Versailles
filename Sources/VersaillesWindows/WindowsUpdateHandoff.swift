@@ -42,7 +42,10 @@ public enum WindowsUpdateHandoff {
         }
         guard arguments.count >= 3, arguments[1] == follow, let parent = DWORD(arguments[2]) else { return nil }
         // Only an update needs it. With no folder an ordinary start goes on, and `UpdateModel.live` turns the updates off.
-        guard let folder = try? standard(), let app = WindowsUpdateInstall.installedApp(),
+        guard let folder = try? standard() else { return 1 }
+        // An app opened by its icon has its own folder as the current one and passes it on: Windows would not let it be put back.
+        _ = FileManager.default.changeCurrentDirectoryPath(folder.root.path)
+        guard let app = WindowsUpdateInstall.installedApp(),
               let current = WindowsSettings.installedVersion().flatMap(AppVersionNumber.init) else { return 1 }
         let reopen = arguments.contains("--reopen") || FileManager.default.fileExists(atPath: folder.reopen.path)
         #if DEBUG

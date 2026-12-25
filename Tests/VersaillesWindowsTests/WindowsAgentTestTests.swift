@@ -339,16 +339,21 @@ struct WindowsAgentTestTests {
     }
 }
 
-/// Runs a program to its end, with no console and with `extra` in its environment. It gets no open file of the tests that run beside
-/// this one: Windows would not let them replace those files while it runs.
-func exitCode(of program: URL, _ arguments: [String], _ extra: [String: String]) async -> DWORD? {
+/// Starts a program with no console and with `extra` in its environment. It gets no open file of the tests that run beside this one:
+/// Windows would not let them replace those files while it runs.
+func launch(_ program: URL, _ arguments: [String], _ extra: [String: String], in current: URL? = nil) -> HANDLE? {
     let environment = ProcessInfo.processInfo.environment.merging(extra) { $1 }.map { "\($0)=\($1)\0" }.sorted().joined() + "\0"
     var block = Array(environment.utf16), line = Array(([program.path] + arguments).map { "\"\($0)\"" }.joined(separator: " ").utf16) + [0]
     var startup = STARTUPINFOW(), process = PROCESS_INFORMATION()
     startup.cb = DWORD(MemoryLayout<STARTUPINFOW>.size)
-    guard CreateProcessW(nil, &line, nil, nil, false, DWORD(DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT), &block, nil, &startup, &process),
-          let running = process.hProcess else { return nil }
+    guard CreateProcessW(nil, &line, nil, nil, false, DWORD(DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT), &block,
+                         current.map { wideString($0.path) }, &startup, &process) else { return nil }
     CloseHandle(process.hThread)
+    return process.hProcess
+}
+
+func exitCode(of program: URL, _ arguments: [String], _ extra: [String: String]) async -> DWORD? {
+    guard let running = launch(program, arguments, extra) else { return nil }
     defer { CloseHandle(running) }
     let address = UInt(bitPattern: running)
     let ended = await withCheckedContinuation { over in

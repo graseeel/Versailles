@@ -79,9 +79,10 @@ struct NativeMicrophone: Sendable {
     /// There is one to open.
     var isThere: @Sendable () -> Bool = { versailles_win_has_microphone() != 0 }
     /// `piece`: ``WindowsAudioInput/init(piece:)``, in milliseconds.
-    var start: @Sendable (_ rate: Int32, _ channels: Int32, _ piece: Int32, _ onChunk: versailles_win_audio_chunk_callback,
-                          _ onError: versailles_win_audio_error_callback, _ context: UnsafeMutableRawPointer) -> Handle? = {
-        versailles_win_audio_input_start($0, $1, $2, nil, nil, $3, $4, $5)
+    var start: @Sendable (_ rate: Int32, _ channels: Int32, _ piece: Int32, _ voiceProcessing: Bool,
+                          _ onChunk: versailles_win_audio_chunk_callback, _ onError: versailles_win_audio_error_callback,
+                          _ context: UnsafeMutableRawPointer) -> Handle? = {
+        versailles_win_audio_input_start($0, $1, $2, nil, nil, $4, $5, $6, $3 ? 1 : 0)
     }
     /// Waits for the capture thread to finish opening the device. Nil skips waiting (for simple test stubs).
     var waitOpen: (@Sendable (Handle, Int32) -> OpenResult)? = { handle, timeoutMs in
@@ -235,6 +236,7 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
                 Int32(config.format?.sampleRate ?? 16_000),
                 Int32(config.format?.channelCount ?? 1),
                 Int32(piece / .milliseconds(1)),
+                config.voiceProcessing,
                 Self.chunkCallback,
                 Self.errorCallback,
                 Unmanaged.passUnretained(capture).toOpaque()

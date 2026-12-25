@@ -102,6 +102,7 @@ typedef void* (*versailles_win_microphone_finder)(void* context);
 
 // piece_ms: 0 tells each piece as it comes, 10 ms from most devices. More, up to 100, tells so much together: a microphone
 // that stays open crosses into Swift less often. find: NULL opens the microphone that Windows has for calls.
+// voice_processing: 1 asks Windows for the capture processing of a communications stream, when the device offers it.
 void* versailles_win_audio_input_start(
     int target_sample_rate,
     int target_channels,
@@ -110,7 +111,8 @@ void* versailles_win_audio_input_start(
     void* find_context,
     versailles_win_audio_chunk_callback on_chunk,
     versailles_win_audio_error_callback on_error,
-    void* context
+    void* context,
+    int voice_processing
 );
 // Waits up to timeout_ms for the capture thread to open and start the microphone.
 // Returns 1 on success, 0 on failure (writing error code and HRESULT), or -1 on timeout.

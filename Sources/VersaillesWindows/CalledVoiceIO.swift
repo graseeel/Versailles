@@ -101,7 +101,7 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     }
     /// The same, with who opens the microphone. The session may refuse, with the screen locked: the next microphone, which nobody pressed
     /// for, is then not for a request.
-    func press(held: Bool = false, conversation: Bool = false, origin: RequestOrigin = .shortcut, open: () async -> Void) async {
+    func press(held: Bool = false, conversation: Bool = false, origin: RequestOrigin = .shortcut, open: @Sendable () async -> Void) async {
         let press = press(held: held, conversation: conversation, origin: origin)
         await open()
         lock.withLock {

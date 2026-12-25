@@ -22,6 +22,8 @@ public actor WindowsSettings {
         var openPage: @Sendable (URL) async -> Void = { _ in }
         /// Why the voice did not work the last time it was tried.
         var voiceTrouble: @Sendable () -> VoiceTrouble? = { nil }
+        /// The request that opens Calculator, as any other.
+        var openCalculator: @Sendable () async -> CalculatorDemoResult = { .actionDidNotRun }
         var computer: @Sendable () async -> HardwareInfo? = { nil }
         /// Of an installed app; a build made by hand has none.
         var version: String?
@@ -82,6 +84,7 @@ public actor WindowsSettings {
                 do { try await assembly.applications.open(url: page) } catch { WindowsTrace.log("settings: the page did not open: \(error)") }
             },
             voiceTrouble: { assembly.lastVoiceTrouble.trouble },
+            openCalculator: { await assembly.openCalculator() },
             computer: { await WindowsHardwareProfileProvider().current() },
             version: Self.installedVersion(),
             sessionPartsChanged: { assembly.sessionPartsChanged() },

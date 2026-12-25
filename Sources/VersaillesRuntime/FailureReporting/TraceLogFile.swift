@@ -2,13 +2,13 @@ import Foundation
 
 /// Bounded, single-line diagnostic trace written in the background to `trace.log`.
 ///
-/// Every line passes through `FailureReportRedaction.message` before it touches disk.
-/// Writes run on a utility serial queue and swallow I/O failures so logging never slows
-/// down or crashes a request.
+/// Redaction, formatting, stderr output and disk writes all run on a utility serial
+/// queue so audio, keyboard and UI callers never pay regex or I/O cost on their thread.
 public final class TraceLogFile: @unchecked Sendable {
     public static let defaultMaximumFileBytes = 512 * 1_024
     public static let activeFilename = "trace.log"
     public static let rotatedFilename = "trace.1.log"
+    public static let ownedFilenames = [activeFilename, rotatedFilename]
 
     public let directoryURL: URL
     public let maximumFileBytes: Int
@@ -30,23 +30,38 @@ public final class TraceLogFile: @unchecked Sendable {
     }
 
     /// Formats and redacts one line for both stderr and `trace.log`.
-    public func format(_ line: String) -> String {
-        let stamp = String(format: "%.3f", uptime())
+    public func format(_ line: String, at stamp: TimeInterval? = nil) -> String {
+        let time = String(format: "%.3f", stamp ?? uptime())
         let safe = FailureReportRedaction.message(line, homeDirectories: homeDirectories)
-        return "t=\(stamp) \(safe)"
+        return "t=\(time) \(safe)"
     }
 
-    /// Queues an already-formatted line (must come from `format(_:)`) without blocking the caller.
-    public func appendFormatted(_ formattedLine: String) {
-        let data = Data("\(formattedLine)\n".utf8)
+    /// Queues a raw line; redaction, formatting, optional stderr output and disk write all happen off the caller's thread.
+    public func append(_ line: String, alsoWrite: (@Sendable (String) -> Void)? = nil) {
+        let stamp = uptime()
         queue.async { [self] in
-            write(data)
+            let formatted = format(line, at: stamp)
+            alsoWrite?(formatted)
+            write(Data("\(formatted)\n".utf8))
         }
     }
 
-    /// Redacts, stamps and queues a diagnostic line without blocking the caller.
-    public func append(_ line: String) {
-        appendFormatted(format(line))
+    /// Waits for queued writes to finish and deletes `trace.log` and `trace.1.log`. Other files are untouched.
+    public func removeAllFiles() {
+        queue.sync {
+            Self.removeOwnedFiles(in: directoryURL)
+        }
+    }
+
+    /// Deletes `trace.log` and `trace.1.log` in `directoryURL`. Other files are untouched.
+    public static func removeOwnedFiles(in directoryURL: URL) {
+        let manager = FileManager.default
+        for name in ownedFilenames {
+            let url = directoryURL.appendingPathComponent(name)
+            if manager.fileExists(atPath: url.path) {
+                try? manager.removeItem(at: url)
+            }
+        }
     }
 
     /// Waits for queued writes to finish. Intended for tests only.

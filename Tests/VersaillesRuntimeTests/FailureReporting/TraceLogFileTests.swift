@@ -81,4 +81,41 @@ struct TraceLogFileTests {
         file.append("router: safe diagnostic")
         file.flush()
     }
+
+    @Test func removeAllFilesDeletesTraceFilesAndLeavesOthers() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = TraceLogFile(directoryURL: directory)
+        let keep = directory.appendingPathComponent("keep.txt")
+        try Data("keep".utf8).write(to: keep)
+        try Data("a".utf8).write(to: directory.appendingPathComponent(TraceLogFile.activeFilename))
+        try Data("b".utf8).write(to: directory.appendingPathComponent(TraceLogFile.rotatedFilename))
+
+        file.removeAllFiles()
+
+        #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent(TraceLogFile.activeFilename).path))
+        #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent(TraceLogFile.rotatedFilename).path))
+        #expect(FileManager.default.fileExists(atPath: keep.path))
+    }
+
+    @Test func appendRunsRedactionAndCallbackOffCallerThread() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = TraceLogFile(directoryURL: directory, uptime: { 7.5 })
+        final class Box: @unchecked Sendable {
+            private let lock = NSLock()
+            private var lines: [String] = []
+            func append(_ line: String) { lock.withLock { lines.append(line) } }
+            func all() -> [String] { lock.withLock { lines } }
+        }
+        let box = Box()
+        file.append("senha: secret-value ok") { formatted in
+            box.append(formatted)
+        }
+        file.flush()
+        let lines = box.all()
+        #expect(lines.count == 1)
+        #expect(lines[0].hasPrefix("t=7.500 "))
+        #expect(!lines[0].contains("secret-value"))
+    }
 }

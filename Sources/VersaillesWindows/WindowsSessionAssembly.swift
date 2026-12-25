@@ -29,6 +29,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     public let uiOverlay: WindowsOverlay?
     public let pointerGuide: WindowsPointerGuide
     public let uiHost: WindowsUIHost?
+    /// What the browsers remember of the sites the person goes to; it reads nothing until the welcome is over.
+    let historySites: BrowserHistorySites
     public let journal = ActionJournal()
     public let recentRequest = RecentRequest()
     public let eventBus = EventBus()
@@ -95,8 +97,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         microphone: any AudioInput = WindowsAudioInput(),
         voicesFolder: URL? = nil,
         failureLog: FailureLogStore? = nil,
-        presence: (@MainActor @Sendable () -> SessionPresence)? = nil
+        presence: (@MainActor @Sendable () -> SessionPresence)? = nil,
+        historySites: BrowserHistorySites = .shared
     ) {
+        self.historySites = historySites
         self.uiHost = uiHost
         self.includeConsoleHostsAsOwn = includeConsoleHostsAsOwn
         self.transport = transport

@@ -147,6 +147,55 @@ import WinSDK
         await checkCleanCopy("step 7")
     }
 
+    /// The switch of the browsers' history is in the welcome: nothing of it is read before the welcome is over.
+    @Test func theHistoryIsNotReadBeforeTheWelcomeIsOver() async throws {
+        let looked = LookCount()
+        let sites = BrowserHistorySites(sources: { looked.add(); return [] }, isAllowed: { true }, waitsForSetup: true)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let welcome = OnboardingStateStore(fileURL: folder.appendingPathComponent(OnboardingStateStore.defaultURL.lastPathComponent))
+        var state = OnboardingState()
+        state.currentStep = .providers
+        try welcome.save(state)
+        let assembly = WindowsSessionAssembly(
+            secrets: InMemorySecretStore(),
+            configurationStore: ConfigurationStore(fileURL: folder.appendingPathComponent("providers.json")), historySites: sites)
+
+        _ = assembly.namedApplications()
+        await sites.rebuild()
+        #expect(looked.value == 0)
+
+        state.currentStep = .completed
+        try welcome.save(state)
+        _ = assembly.namedApplications()
+        await sites.rebuild()
+        #expect(looked.value > 0)
+    }
+
+    @Test func theWelcomeSaysItIsOverOnlyAtItsEnd() async throws {
+        let told = LookCount()
+        let bench = try Bench {
+            $0.computer = { Self.pc(memoryGiB: 16) }
+            $0.setupFinished = { told.add() }
+        }
+        defer { bench.end() }
+        await bench.settings.start()
+        await bench.settings.show(welcome: true)
+        await bench.take("welcome.next\t", "welcome.next\t", "welcome.skip\t", "welcome.skip\t", "welcome.next\t")
+        #expect(setupHeader(in: await bench.settings.lines)?.step == 6)
+        #expect(told.value == 0)
+        await bench.take("welcome.skip\t")
+        #expect(setupHeader(in: await bench.settings.lines)?.step == 7)
+        #expect(told.value > 0)
+    }
+
+    private final class LookCount: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        var value: Int { lock.withLock { count } }
+        func add() { lock.withLock { count += 1 } }
+    }
+
     @Test func closingMidwayPersistsStepAndResumesThere() async throws {
         let bench = try Bench { $0.computer = { Self.pc(memoryGiB: 16) } }
         defer { bench.end() }

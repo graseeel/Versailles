@@ -302,6 +302,7 @@ extension WindowsSettings {
     private func persistWelcomeIfAllowed() async {
         guard let flow = welcomeState.flow else { return }
         var stateToSave = await flow.currentState()
+        if stateToSave.currentStep == .completed { outside.setupFinished() }
         if let diskRecords = (try? onboardingStore.loadIfPresent())?.providerConnectionRecords, !diskRecords.isEmpty {
             stateToSave.providerConnectionRecords = diskRecords
         }

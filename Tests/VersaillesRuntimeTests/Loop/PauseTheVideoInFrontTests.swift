@@ -116,6 +116,31 @@ struct PauseTheVideoInFrontTests {
         #expect(router.settles(transcript, on: Screens.snapshot([Screens.button("button", "Pausar")]), context: context), "\(said)")
     }
 
+    /// Of the controls alone, a button to stop with nothing beside it that says it is heard may be of a picture that moves in silence.
+    @Test(arguments: ["pausa o vídeo", "pausa esse vídeo", "pause the video"])
+    func theControlsAloneDoNotTellWhichIsHeard(said: String) {
+        let router = TurnRouterEngine(), transcript = LoopTestFixtures.transcript(said), pause = Screens.button("button", "Pausar")
+        func settles(_ buttons: [ScreenElement], sound: Bool?) -> Bool {
+            var context = RoutingContext(sessionOpen: true)
+            context.audioPlaying = sound
+            return router.settles(transcript, on: Screens.snapshot(buttons), context: context)
+        }
+        #expect(!settles([pause], sound: true) && !settles([pause, Screens.button("sound", "Ativar som")], sound: true), "\(said)")
+        #expect(settles([pause], sound: false) && settles([pause], sound: nil) && settles([pause, Screens.button("sound", "Desativar som")], sound: true), "\(said)")
+    }
+
+    /// Beside the player, which plays with its buttons away, a picture that moves offers to stop: the player stops, and the picture goes on.
+    @Test(arguments: ["pausa o vídeo", "pausa esse vídeo", "para o vídeo", "pausa", "pause the video"])
+    func aPictureThatMovesBesideThePlayerGoesOn(said: String) async {
+        var moving = Screens.button("moving", "Pausar")
+        moving.frame = Rect(x: 1_150, y: 860, width: 32, height: 32)
+        let did = await say(said, others: [moving])
+        #expect(!did.plays && !did.done.contains("moving"), "\(said) \(did)")
+        // Alone in silence, it is what there is to stop.
+        let silent = await say(said, plays: false, sound: false, others: [moving])
+        #expect(!silent.done.contains("key"), "\(said) \(silent)")
+    }
+
     /// Nothing is heard, or something else is: the key would do nothing, or stop that.
     @Test(arguments: [false, true])
     func withoutItsSoundItsOwnButtonComesFirst(isAnother: Bool) async {

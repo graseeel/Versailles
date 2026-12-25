@@ -91,12 +91,13 @@ struct VideosOnScreen {
     func find(_ request: VideoRequest, pointer: Point? = nil) -> Video? { choose(request, pointer: pointer).video }
 
     /// The same, with what settled it, or why it is none. `looks`: the pointer can still be brought to one, to see whether it plays.
-    func choose(_ request: VideoRequest, pointer: Point? = nil, looks: Bool = false) -> (video: Video?, why: Why) {
+    /// `heard`: the Mac is sending sound out.
+    func choose(_ request: VideoRequest, pointer: Point? = nil, looks: Bool = false, heard: Bool = false) -> (video: Video?, why: Why) {
         guard !videos.isEmpty else { return (nil, pagePlayers.isEmpty ? .noVideo : .lonePlayer) }
         func placed(_ video: Video?) -> (video: Video?, why: Why) { (video, video == nil ? .noSuchPlace : .place) }
         switch request.which {
         case .this:
-            guard let one = inFront(among: videos + pagePlayers, for: request, pointer: pointer, looks: looks) else { return (nil, .noVideo) }
+            guard let one = inFront(among: videos + pagePlayers, for: request, pointer: pointer, looks: looks, heard: heard) else { return (nil, .noVideo) }
             return pagePlayers.contains(one.video) ? (nil, .pagePlayer) : (one.video, one.why)
         case .of, .about:
             let items = finder.fitting(request.which, among: videos.compactMap(\.item))
@@ -114,7 +115,7 @@ struct VideosOnScreen {
 
     /// The one "esse vídeo" is about: what plays is what is looked at, wherever the mouse was left, and never one that is stopped beside it.
     /// With none, the one pointed at, or the most in sight. To start one, or to click on it, the pointer says more.
-    private func inFront(among all: [Video], for request: VideoRequest, pointer: Point?, looks: Bool) -> (video: Video, why: Why)? {
+    private func inFront(among all: [Video], for request: VideoRequest, pointer: Point?, looks: Bool, heard: Bool = false) -> (video: Video, why: Why)? {
         let largest = all.map(Self.longestSide).max() ?? 0
         let own = all.filter { video in
             // A page plays a small one by itself while the pointer is over it, with no way to stop it nor to fill the screen: it is not the
@@ -128,7 +129,14 @@ struct VideosOnScreen {
         // moves and always offers to stop.
         if looks, let under, !under.tells { return (under, .hiding) }
         // One that began when the pointer was brought to it, to see whether it played, did not play: the person did not put it there.
-        let playing = request.act == .play ? [] : own.filter { $0.isPlaying && (looks || !$0.isAtItsStart || $0 == under) }
+        var playing = request.act == .play ? [] : own.filter { $0.isPlaying && (looks || !$0.isAtItsStart || $0 == under) }
+        // What is heard is what is to stop, and a picture that moves in silence is not it: the one that offers to be silenced is, or one that
+        // has put its buttons away. Pointed at, the silent one is meant.
+        if heard, request.act == .pause, !playing.contains(where: { $0 == under }) {
+            let loud = playing.filter { $0.has(.mute) }
+            if loud.isEmpty, looks, let one = mostInSight(own.filter { !$0.tells }) { return (one, .hiding) }
+            if !loud.isEmpty { playing = loud }
+        }
         if let one = playing.first(where: { $0 == under }) ?? mostInSight(playing) { return (one, .playing) }
         // Players put their buttons away only while they play: beside one that shows Play, one that shows neither is looked at first.
         if looks, request.act != .play, request.act != .click, own.contains(where: { $0.has(.play) }) {
@@ -136,6 +144,14 @@ struct VideosOnScreen {
             if let one = hiding.first(where: { $0 == under }) ?? mostInSight(hiding) { return (one, .hiding) }
         }
         return under.map { ($0, .pointer) } ?? mostInSight(own).map { ($0, .sight) }
+    }
+
+    /// Whether what is heard may be of another than `video`, which plays in silence and is not pointed at: one that shows no button, also with
+    /// the pointer over it.
+    func leavesOneUntold(beside video: Video, for request: VideoRequest, pointer: Point?) -> Bool {
+        guard request.act == .pause, request.which == .this, !video.has(.mute),
+              request.isUnpointed || pointer.map({ isUnder($0, video, wholePost: request.isOfThePost) }) != true else { return false }
+        return (videos + pagePlayers).contains { !$0.tells && $0 != video }
     }
 
     /// Of `buttons` that do the same on more than one player, the one of the player in front. Nil when they are on none, and when the one in
@@ -359,7 +375,8 @@ extension TurnRouterEngine {
             report(.left, 0, "why=\(VideosOnScreen.Why.noScreen)")
             return nil
         }
-        let screen = VideosOnScreen(snapshot), all = screen.videos.count + screen.pagePlayers.count, (chosen, why) = screen.choose(request, pointer: context.pointer)
+        let screen = VideosOnScreen(snapshot), all = screen.videos.count + screen.pagePlayers.count, heard = context.audioPlaying == true
+        let (chosen, why) = screen.choose(request, pointer: context.pointer, heard: heard)
         guard let video = chosen else {
             report(.left, all, "why=\(why)")
             return nil
@@ -373,6 +390,11 @@ extension TurnRouterEngine {
             return .steps([step], metrics: metrics, route: .local)
         }
         switch screen.move(request.act, on: video) {
+        // The key reaches what sounds, unless that is a tab behind.
+        case .press where heard && screen.leavesOneUntold(beside: video, for: request, pointer: context.pointer)
+            && !ScreenIntentResolver.anotherMayTakeTheKey(on: snapshot):
+            report(.key, all, which)
+            return step(ScreenIntentResolver.mediaKey)
         case let .press(button):
             report(.button, all, which)
             return step(ItemFlow.press(button))

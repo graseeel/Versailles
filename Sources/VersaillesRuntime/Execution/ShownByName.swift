@@ -13,6 +13,8 @@ struct ShownByName {
         let lines: [String]
         /// False for a card among others alike of which only a few show that they are videos: it is taken when pointed at.
         var isSure = true
+        /// The page has the title and whose it is in one text: its last words may be the name of a channel.
+        var isInOneText = false
     }
 
     enum Finding: Equatable {
@@ -23,23 +25,28 @@ struct ShownByName {
     }
 
     let items: [Item]
+    /// Whether they are what the page lists: "o de baixo", with nothing named, is of something else where they are not.
+    private(set) var isTheList = true
 
     init(_ items: [Item]) { self.items = items }
 
     init(_ snapshot: AccessibilitySnapshot) {
-        let list = OrdinalTargeting.playable(in: snapshot)
-        let lines = OrdinalTargeting.lines(of: list, snapshot: snapshot)
-        items = zip(list, lines).compactMap { card, lines in
-            // "Arroz em 10 minutos" is all of the title where the page reads no length after it.
-            let title = card.isReadOut ? PlayByName.shownTitle(card.text) : PlayByName.onOneLine(card.text)
-            return title.isEmpty ? nil : Item(element: card.element, title: title, lines: lines, isSure: card.isSure)
+        items = ScreenLists.of(snapshot).once(.shown) {
+            let list = OrdinalTargeting.playable(in: snapshot)
+            let lines = OrdinalTargeting.lines(of: list, snapshot: snapshot)
+            return zip(list, lines).compactMap { card, lines in
+                // "Arroz em 10 minutos" is all of the title where the page reads no length after it.
+                let title = card.shown ?? (card.isReadOut ? PlayByName.shownTitle(card.text) : PlayByName.onOneLine(card.text))
+                return title.isEmpty ? nil : Item(element: card.element, title: title, lines: lines, isSure: card.isSure, isInOneText: card.isInOneText)
+            }
         }
+        isTheList = items.isEmpty || OrdinalTargeting.videosAreTheList(in: snapshot)
     }
 
     /// The one `play` names. A name heard wrong is found by its sound ("Came Kit" for "KamiKit"), never a short word, which a sound
     /// apart is another one ("gato", "rato").
     func find(_ play: PlayByName) -> Finding {
-        if let place = play.place { return Offer.found(at: place, among: items.filter(\.isSure)) }
+        if let place = play.place { return play.namesTheKind || isTheList ? Offer.found(at: place, among: items.filter(\.isSure)) : .none }
         let name = PlayByName.terms(play.query)
         guard !name.isEmpty else { return .none }
         // A karaoke or a cover is not the song that was named, unless it was pointed at. No number is heard as another: "episódio 5" is not the 4.
@@ -53,7 +60,7 @@ struct ShownByName {
         let names = [name] + [play.nameBeforeThePlace.map(PlayByName.terms) ?? []].filter { !$0.isEmpty && $0 != name }
         var found: [(item: Item, distance: Double, name: [String])] = [], doubt = 0.08
         for one in names where found.isEmpty {
-            found = items.compactMap { item in Self.distance(one, in: item, isAnywhere: isAnywhere && one == name).map { (item, $0, one) } }
+            found = items.compactMap { item in Self.distance(one, in: item, isAnywhere: isAnywhere && one == name, saysVideo: play.namesTheKind).map { (item, $0, one) } }
         }
         for one in names where found.isEmpty {
             found = items.compactMap { item in Self.looseDistance(one, to: item).map { (item, $0, one) } }
@@ -90,9 +97,10 @@ struct ShownByName {
     // MARK: - Words and sounds
 
     /// How far what was said is from what the item shows, when each part of it is there, in the title or in a line of its card: 0 as
-    /// written, more by the sound. Nil when any part is missing. Not `isAnywhere`: the name is all of the title, of a part of it or of a line.
-    private static func distance(_ name: [String], in item: Item, isAnywhere: Bool) -> Double? {
-        let texts = texts(of: item), whole = parts(of: item.title) + texts
+    /// written, more by the sound. Nil when any part is missing. Not `isAnywhere`: the name is all of the title, of a part of it or of a line,
+    /// or whose "that KamiKit video" is, at the end of a card that has it all in one text.
+    private static func distance(_ name: [String], in item: Item, isAnywhere: Bool, saysVideo: Bool) -> Double? {
+        let texts = texts(of: item), whole = parts(of: item.title) + texts + (saysVideo ? ends(of: item) : [])
         if isAnywhere ? Set(texts.joined()).isSuperset(of: name) : whole.contains(name) { return 0 }
         let sounds = (isAnywhere ? texts.flatMap(runs) : whole).map { (words: $0, sound: NameSound($0)) }
         // From the end: how far the words from each one on are, in parts of up to three words.
@@ -124,7 +132,7 @@ struct ShownByName {
     /// A word that both have says nothing of the others: "Marina Lima" is not "Marina Sena".
     private static func looseDistance(_ name: [String], to item: Item) -> Double? {
         guard name.count <= longestRun else { return nil }
-        return texts(of: item).dropFirst().compactMap { line -> Double? in
+        return (texts(of: item).dropFirst() + ends(of: item)).compactMap { line -> Double? in
             guard line.count <= longestRun else { return nil }
             let shown = line.filter { !name.contains($0) }, sound = NameSound(shown)
             guard sound.count >= 7 else { return nil }
@@ -147,6 +155,13 @@ struct ShownByName {
 
     /// The title first, then the lines of the card, in normalized words.
     private static func texts(of item: Item) -> [[String]] { ([item.title] + item.lines).map(PlayByName.terms) }
+
+    /// What may be whose it is, in a card with one text for all.
+    private static func ends(of item: Item) -> [[String]] {
+        guard item.isInOneText else { return [] }
+        let title = PlayByName.terms(item.title)
+        return (1...longestRun).filter { $0 < title.count }.map { Array(title.suffix($0)) }
+    }
 
     /// "Djavan" and "Oceano" of "Djavan - Oceano (Ao Vivo)".
     private static func parts(of title: String) -> [[String]] {

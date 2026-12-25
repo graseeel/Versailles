@@ -167,10 +167,13 @@ public struct TargetHere: Sendable {
             return await isATab(of: screen) { PageName.isNamed($0, asked.words, isSite: asked.site != nil) }
         case .application: return false
         case let .item(item):
-            return switch OrdinalTargeting().resolve(item, on: Self.withoutThePlayer(screen)) {
+            let shown = Self.withoutThePlayer(screen)
+            return switch OrdinalTargeting().resolve(item, on: shown) {
             case .target: true
             case let .ambiguous(candidates, _): !candidates.isEmpty && candidates.count >= item.position
-            case .tooFew, .noCandidates: false
+            // Videos among other results: something is there to count, and the model tells what.
+            case .noCandidates: [.result, .item].contains(item.noun) && OrdinalTargeting.isOfAnotherList(on: shown) && OrdinalTargeting.playable(in: shown).count >= item.position
+            case .tooFew: false
             }
         case let .control(words): return NamedInFront.isNamed((words, true), on: Self.withoutThePlayer(screen))
         case let .button(order):

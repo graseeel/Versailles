@@ -2152,8 +2152,11 @@ LRESULT CALLBACK mainProc(HWND window, UINT message, WPARAM w, LPARAM l) {
         const auto tab = std::find(g->tabs.begin(), g->tabs.end(), reinterpret_cast<HWND>(l));
         const auto at = static_cast<size_t>(tab - g->tabs.begin());
         if (l && tab != g->tabs.end() && HIWORD(w) == BN_CLICKED && at != g->shown && !g->ours) {
+            bool hadLevel = false;
+            for (const Item& item : g->items()) if (item.kind == Kind::Level) { hadLevel = true; break; }
             show(at);
             for (HWND each : g->tabs) InvalidateRect(each, nullptr, FALSE);
+            if (hadLevel) tell(L"window.section", g->pages[at].id);
         }
         return 0;
     }

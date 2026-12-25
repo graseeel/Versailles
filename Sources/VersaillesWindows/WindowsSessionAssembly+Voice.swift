@@ -78,6 +78,10 @@ extension WindowsSessionAssembly {
         var spokenTestCapture: SpokenTestCapture?
         /// Bumped on every spoken-test start, finish and cancel so an in-flight start cannot outlive a cancel.
         var spokenTestGeneration: UInt64 = 0
+        /// Active microphone level preview capture in Voice settings or step 3 of the setup.
+        var microphoneTestCapture: MicrophoneTestCapture?
+        /// Bumped on every microphone-test start and stop so an in-flight start cannot outlive a stop.
+        var microphoneTestGeneration: UInt64 = 0
         /// Reads `CalledVoiceIO` for the session. The Mac panel does this, so the coordinator starts with `monitorVoice: false`.
         var hearing: Task<Void, Never>?
         /// The recognizer is on this computer, and knows the person's language: it may hear what nobody asked to be heard.

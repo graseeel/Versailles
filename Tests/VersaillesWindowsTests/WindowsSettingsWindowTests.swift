@@ -216,6 +216,21 @@ extension WindowsPillTests {
         #expect(settings.heard() == ["option=y"])
     }
 
+    @Test func leavingAPageWithALevelBarTellsTheApp() throws {
+        let pages: [SettingsLine] = [
+            .page(.voice, title: "Voz"),
+            .row("Microfone", "Nível"), .level, .button("voice.micTest", "Testar"),
+            .page(.general, title: "Geral"),
+            .row("Versailles"), .status(.plain, "Ok"),
+        ]
+        let settings = HiddenSettings(pages, .voice)
+        defer { settings.host.stop() }
+        settings.enter(settings.tabs[0])
+        settings.press(VK_RIGHT)
+        #expect(settings.focused == settings.tabs[1])
+        #expect(settings.heard() == ["window.section=general"])
+    }
+
     /// The result of a test comes by itself, with the focus elsewhere.
     @Test func aNewStateIsSaidToAScreenReaderOnce() throws {
         let settings = HiddenSettings(sample())

@@ -61,6 +61,12 @@ public enum ItemApplications {
             || KnownApplications.runsCommands(bundleID) || KnownApplications.isPasswordManager(bundleID)
     }
 
+    /// Whether "aqui", said with this one in front, points at nothing: none is made there (`makesNone`), so one goes where it goes without
+    /// the word. Not in a password manager: a note there may be a secret.
+    public static func hereIsNowhere(_ bundleID: String?) -> Bool {
+        makesNone(bundleID) && !KnownApplications.isPasswordManager(bundleID)
+    }
+
     // MARK: - What is not tried blind
 
     /// The kinds whose shortcut goes to an application the person did not point at only when it says it makes them

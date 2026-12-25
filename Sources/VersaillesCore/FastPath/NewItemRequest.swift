@@ -147,6 +147,15 @@ struct NewItemRequest: Equatable, Sendable {
         }
     }
 
+    /// "Adiciona uma planilha aqui", "add a file here": it goes in what is open, one more sheet of it or a file sent there, and is no item of
+    /// its own. "Cria uma planilha aqui" and "adiciona uma planilha" are. A tab or a window has nowhere else to go.
+    static func addsToWhatIsOpen(_ words: [String]) -> Bool {
+        guard saysHere(words), let item = words.indices.first(where: { index in items.contains { Self.words(words, at: index, are: $0.words) } }),
+              !["aba", "guia", "tab", "janela", "window"].contains(words[item]) else { return false }
+        return words[..<item].last { creatingVerbs.contains($0) || openingVerbs.contains($0) }.map(addingVerbs.contains) == true
+    }
+
+    private static let addingVerbs: Set<String> = ["adiciona", "adicione", "adicionar", "add"]
     static let creatingVerbs: Set<String> = [
         "cria", "crie", "criar", "faz", "faca", "fazer", "adiciona", "adicione", "adicionar",
         "create", "make", "add",
@@ -201,6 +210,7 @@ struct NewItemRequest: Equatable, Sendable {
     /// The request in `clause` (normalized words, `TextNormalizer.words`), when it only asks for a new item.
     static func match(_ clause: ArraySlice<String>) -> NewItemRequest? {
         let words = Array(clause)
+        guard !addsToWhatIsOpen(words) else { return nil }
         var index = 0
         var creates = false
         var opens = false
@@ -288,6 +298,7 @@ struct NewItemRequest: Equatable, Sendable {
     /// The same, with the words that name it.
     private static func requestedItem(in text: String) -> ItemEntry? {
         let words = TextNormalizer.words(TextNormalizer.normalize(text))
+        guard !addsToWhatIsOpen(words) else { return nil }
         let freshWords: Set<String> = ["nova", "novo", "novos", "novas", "new"]
         let blankSingles: Set<String> = ["vazia", "vazio", "blank", "empty"]
         var index = 0

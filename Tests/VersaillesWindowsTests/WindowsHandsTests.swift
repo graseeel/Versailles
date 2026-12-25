@@ -19,6 +19,7 @@ private final class Hands: @unchecked Sendable {
     private var held: Set<Int32>?
     /// Of the one that lets go of a key in the instant before it is pressed for them.
     private var letsGoWhenAsked: Int
+    private var inputThroughCount = 0
 
     init(down: Set<Int32> = [], held: Set<Int32>? = [], letsGoWhenAsked: Int = .max) {
         (self.down, self.held, self.letsGoWhenAsked) = (down, held, letsGoWhenAsked)
@@ -27,6 +28,7 @@ private final class Hands: @unchecked Sendable {
     var steps: [Step] { lock.withLock { recorded } }
     /// The keys Windows has as down in the end.
     var keysDown: Set<Int32> { lock.withLock { down } }
+    var inputThroughCalls: Int { lock.withLock { inputThroughCount } }
 
     /// `focused`: the field that has the keyboard, as a number.
     func driver(agentTag: UInt = 7, focused: UInt = 0) -> WindowsInputDriver {
@@ -42,7 +44,9 @@ private final class Hands: @unchecked Sendable {
                     }
                 }),
             focusedWindow: { HWND(bitPattern: focused) },
-            pause: { pause in self.lock.withLock { self.recorded.append(.pause(pause)) } })
+            letInputThrough: { self.lock.withLock { self.inputThroughCount += 1 } },
+            pause: { pause in self.lock.withLock { self.recorded.append(.pause(pause)) } },
+            runMouseSequence: { work in try work { Task.isCancelled } })
     }
 
     private func take(_ input: INPUT) {
@@ -125,6 +129,42 @@ private final class Hands: @unchecked Sendable {
     }
 
     // MARK: clicks and drags
+
+    @Test func everyWheelTurnKeepsTheOverlayFromTakingTheMouse() async throws {
+        let hands = Hands()
+        try await hands.driver().execute(.scroll(at: point, dx: 0, dy: -100_000))
+        #expect(hands.inputThroughCalls == 101, "one before the move and one before each of the 100 turns")
+    }
+
+    @Test func aCancelledScrollOnTheMouseThreadStopsEarly() async {
+        let state = OSAllocatedUnfairLock(initialState: (turns: 0, task: Optional<Task<Void, Error>>.none))
+        let (ready, signal) = AsyncStream<Void>.makeStream()
+        let driver = WindowsInputDriver(
+            agentTag: 7,
+            sink: { inputs in
+                guard inputs.contains(where: { $0.type == DWORD(INPUT_MOUSE) && $0.mi.dwFlags == DWORD(MOUSEEVENTF_WHEEL) }) else { return }
+                let task = state.withLock { state -> Task<Void, Error>? in
+                    state.turns += 1
+                    return state.turns == 2 ? state.task : nil
+                }
+                task?.cancel()
+            },
+            modifiers: .init(down: { [] }, held: { [] }),
+            focusedWindow: { nil },
+            letInputThrough: {},
+            pause: { _ in Thread.sleep(forTimeInterval: 0.005) })
+        let point = self.point
+        let task = Task {
+            for await _ in ready { break }
+            try await driver.execute(.scroll(at: point, dx: 0, dy: -100_000))
+        }
+        state.withLock { $0.task = task }
+        signal.yield()
+        signal.finish()
+        #expect(await task.result.isFailure)
+        let sent = state.withLock { $0.turns }
+        #expect(sent >= 2 && sent < 100, "stopped after cancellation instead of sending all \(sent)")
+    }
 
     @Test func aPressLastsAsLongAsAFinger() async throws {
         let hands = Hands()
@@ -243,7 +283,7 @@ private final class Hands: @unchecked Sendable {
     @Test func aLongTextGoesInPiecesWithEachFigureWhole() async throws {
         let sizes = OSSizes(), text = String(repeating: "ação ", count: 30) + String(repeating: "🥛", count: 15)
         let driver = WindowsInputDriver(sink: { sizes.add($0) }, modifiers: .init(down: { [] }, held: { [] }),
-                                        focusedWindow: { nil })
+                                        focusedWindow: { nil }, letInputThrough: {})
         try await driver.execute(.typeText(text))
         #expect(sizes.text == text)
         #expect(sizes.pieces.allSatisfy { $0.count <= UnicodeTypingChunker.defaultMaxUTF16Units && String(validating: $0, as: UTF16.self) != nil })

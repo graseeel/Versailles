@@ -158,6 +158,8 @@ final class WindowsUserActivityHub: @unchecked Sendable {
 /// `SendInput`-marked events), so `userActivity` only reports the person's
 /// input.
 public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
+    typealias MouseSequence = @Sendable (@escaping @Sendable (_ isCancelled: @Sendable () -> Bool) throws -> Void) async throws -> Void
+
     /// Spells "VERSAILL" little-endian.
     public static let defaultAgentTag = UInt(truncatingIfNeeded: 0x5645_5253_4149_4C4C)
     /// Marker written into `dwExtraInfo` of every INPUT this driver sends.
@@ -185,10 +187,13 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     private let sink: @Sendable ([INPUT]) throws -> Void
     /// The field that may take text directly. Tests with a sink say there is none, so they never touch a real window.
     private let focusedWindow: @Sendable () -> HWND?
+    /// Keeps the agent's overlay from taking the next mouse event. Called before every event, not only before a move.
+    private let letInputThrough: @Sendable () -> Void
     private let modifiers: Modifiers
-    /// Waits between the halves of a click (`ClickPacing`). Never throws: a cancelled wait ends early, so a
-    /// button that went down is always released.
-    private let pause: @Sendable (Duration) async -> Void
+    /// Waits between the halves of a click (`ClickPacing`) and between wheel turns.
+    private let pause: @Sendable (Duration) -> Void
+    /// Runs one short mouse sequence on its own thread, so a busy cooperative pool cannot stretch its clicks apart.
+    private let runMouseSequence: MouseSequence
     /// Runs before a volume key: the volume may be lowered while the person speaks.
     private let beforeVolumeKey: @Sendable () async -> Void
 
@@ -199,14 +204,18 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
 
     init(agentTag: UInt = WindowsInputDriver.defaultAgentTag, sink: @escaping @Sendable ([INPUT]) throws -> Void, modifiers: Modifiers,
          focusedWindow: @escaping @Sendable () -> HWND? = WindowsInputDriver.focusedWindow,
-         pause: @escaping @Sendable (Duration) async -> Void = { try? await ContinuousClock().sleep(for: $0, tolerance: ClickPacing.tolerance) },
+         letInputThrough: @escaping @Sendable () -> Void = versailles_win_ui_let_input_through,
+         pause: @escaping @Sendable (Duration) -> Void = WindowsInputDriver.pauseMouse,
+         runMouseSequence: MouseSequence? = nil,
          beforeVolumeKey: @escaping @Sendable () async -> Void = {}) {
         self.agentTag = agentTag
         self.hub = WindowsUserActivityHub(agentTag: agentTag)
         self.sink = sink
         self.focusedWindow = focusedWindow
+        self.letInputThrough = letInputThrough
         self.modifiers = modifiers
         self.pause = pause
+        self.runMouseSequence = runMouseSequence ?? Self.runOnThread
         self.beforeVolumeKey = beforeVolumeKey
     }
 
@@ -247,26 +256,30 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         case let .click(button, at: point, count):
             try Self.refuseIfOutOfReach()
             guard count >= 1 else { throw VersaillesError.invalidInput("click count must be at least 1") }
-            try move(to: point)
-            for index in 1...count {
-                try Task.checkCancellation()
-                if index > 1 { await pause(ClickPacing.betweenClicks) }
-                try send([mouseInput(button, isDown: true)])
-                // Held for a moment, as a finger would: some controls miss a press whose release arrives in the same instant.
-                await pause(ClickPacing.pressHold)
-                try send([mouseInput(button, isDown: false)])
+            try await runMouseSequence { isCancelled in
+                try self.move(to: point)
+                for index in 1...count {
+                    if isCancelled() { throw CancellationError() }
+                    if index > 1 { self.pause(ClickPacing.betweenClicks) }
+                    try self.send([self.mouseInput(button, isDown: true)])
+                    // Held for a moment, as a finger would: some controls miss a press whose release arrives in the same instant.
+                    self.pause(ClickPacing.pressHold)
+                    try self.send([self.mouseInput(button, isDown: false)])
+                }
             }
         case let .scroll(at: point, dx, dy):
             try Self.refuseIfOutOfReach()
-            try move(to: point)
-            // The wheel goes to the window under the cursor: the move has to land first.
-            await pause(.milliseconds(16))
-            // Up and left are positive for the rest of the app; for the wheel of Windows, up and right are.
-            // One turn at a time, with a breath between: a burst is coalesced into 16 bits and the way wraps round.
-            try await wheel(Self.wheelTurns(points: dy, linesInANotch: Self.wheelSetting(SPI_GETWHEELSCROLLLINES)),
-                            flags: DWORD(MOUSEEVENTF_WHEEL))
-            try await wheel(Self.wheelTurns(points: -dx, linesInANotch: Self.wheelSetting(SPI_GETWHEELSCROLLCHARS)),
-                            flags: DWORD(MOUSEEVENTF_HWHEEL))
+            let vertical = Self.wheelTurns(points: dy, linesInANotch: Self.wheelSetting(SPI_GETWHEELSCROLLLINES))
+            let horizontal = Self.wheelTurns(points: -dx, linesInANotch: Self.wheelSetting(SPI_GETWHEELSCROLLCHARS))
+            try await runMouseSequence { isCancelled in
+                try self.move(to: point)
+                // The wheel goes to the window under the cursor: the move has to land first.
+                self.pause(.milliseconds(16))
+                // Up and left are positive for the rest of the app; for the wheel of Windows, up and right are.
+                // One turn at a time, with a breath between: a burst is coalesced into 16 bits and the way wraps round.
+                try self.wheel(vertical, flags: DWORD(MOUSEEVENTF_WHEEL), isCancelled: isCancelled)
+                try self.wheel(horizontal, flags: DWORD(MOUSEEVENTF_HWHEEL), isCancelled: isCancelled)
+            }
         case .press(var combo):
             if combo.key.hasPrefix("volume-") { await beforeVolumeKey() }
             try Self.refuseIfOutOfReach()
@@ -309,6 +322,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     /// letter is a command and a click another one: every modifier that is not in `wanted` goes up first.
     private func send(_ inputs: [INPUT], with wanted: Set<WORD> = []) throws {
         guard !inputs.isEmpty else { return }
+        letInputThrough()
         let theirs = modifiers.down().subtracting(wanted)
         hands.withLock { $0.lifted.formUnion(theirs) }
         try sink(Self.modifierInputs(theirs, areUp: true, agentTag: agentTag) + inputs)
@@ -344,11 +358,34 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     // MARK: The mouse
 
     /// Lets the window take each turn before the next: coalesced, a hundred of −1 200 wrap in 16 bits and go the other way.
-    private func wheel(_ turns: [Int32], flags: DWORD) async throws {
+    private func wheel(_ turns: [Int32], flags: DWORD, isCancelled: () -> Bool) throws {
         for (index, turn) in turns.enumerated() {
-            try Task.checkCancellation()
-            if index > 0 { await pause(.milliseconds(8)) }
+            if isCancelled() { throw CancellationError() }
+            if index > 0 { pause(.milliseconds(8)) }
             try send([Self.mouseInput(flags: flags, data: turn, agentTag: agentTag)])
+        }
+    }
+
+    private static func pauseMouse(_ duration: Duration) {
+        let (seconds, attoseconds) = duration.components
+        Thread.sleep(forTimeInterval: TimeInterval(seconds) + TimeInterval(attoseconds) / 1e18)
+    }
+
+    private static func runOnThread(_ work: @escaping @Sendable (_ isCancelled: @Sendable () -> Bool) throws -> Void) async throws {
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                Thread.detachNewThread {
+                    do {
+                        try work { cancelled.withLock { $0 } }
+                        continuation.resume()
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                }
+            }
+        } onCancel: {
+            cancelled.withLock { $0 = true }
         }
     }
 
@@ -378,7 +415,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
 
     /// As the hand on the mouse, and not by putting the cursor there: programs follow a drag by the events of the mouse.
     private func move(to point: Point) throws {
-        versailles_win_ui_let_input_through()
+        letInputThrough()
         let screen = (x: GetSystemMetrics(SM_XVIRTUALSCREEN), y: GetSystemMetrics(SM_YVIRTUALSCREEN),
                       width: GetSystemMetrics(SM_CXVIRTUALSCREEN), height: GetSystemMetrics(SM_CYVIRTUALSCREEN))
         var input = Self.mouseInput(flags: DWORD(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK), agentTag: agentTag)
@@ -456,7 +493,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
 
     /// Where Enter begins a line. In a field of one line it confirms: the Run box, a name to save with, a new name of a file.
     static func hasManyLines(_ window: HWND) -> Bool {
-        windowClass(window) == "RichEditD2DPT" || GetWindowLongPtrW(window, GWL_STYLE) & LONG_PTR(ES_MULTILINE) != 0
+        windowClass(window).lowercased() == "richeditd2dpt" || GetWindowLongPtrW(window, GWL_STYLE) & LONG_PTR(ES_MULTILINE) != 0
     }
 
     @Sendable private static func inject(_ inputs: [INPUT]) throws {

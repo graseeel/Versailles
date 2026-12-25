@@ -315,6 +315,8 @@ public actor SessionCoordinator {
 
     private let dependencies: Dependencies
     private var configuration: SessionCoordinatorConfiguration
+    /// The system the notes told to the model after a step are written for: its keys and apps.
+    private let system: HostSystem
     private let timingBus = LoopTimingBus()
     private var interruptDetector: ExecutionInterruptDetector
     private let applicationResolver: (any FastPathApplicationResolving)?
@@ -698,12 +700,14 @@ public actor SessionCoordinator {
     public init(
         dependencies: Dependencies,
         configuration: SessionCoordinatorConfiguration = SessionCoordinatorConfiguration(),
-        applicationResolver: (any FastPathApplicationResolving)? = nil
+        applicationResolver: (any FastPathApplicationResolving)? = nil,
+        system: HostSystem = .current
     ) {
         self.init(
             dependencies: dependencies,
             configuration: configuration,
             applicationResolver: applicationResolver,
+            system: system,
             timeSource: .continuous
         )
     }
@@ -713,11 +717,13 @@ public actor SessionCoordinator {
         dependencies: Dependencies,
         configuration: SessionCoordinatorConfiguration = SessionCoordinatorConfiguration(),
         applicationResolver: (any FastPathApplicationResolving)? = nil,
+        system: HostSystem = .current,
         timeSource: TextModelWaitClock
     ) {
         self.timeSource = timeSource
         self.dependencies = dependencies
         self.configuration = configuration
+        self.system = system
         self.applicationResolver = applicationResolver
         self.interruptDetector = ExecutionInterruptDetector(
             doubleEscapeWindow: configuration.doubleEscapeWindow,
@@ -4910,7 +4916,7 @@ public actor SessionCoordinator {
         let mayBeAnswered = transcript.text.contains("?") || StandaloneQuestion.searchWords(transcript.text).isQuestion || LongerSentence.hasAQuestion(transcript.text)
             || LongerSentence.asksForWords(transcript.text) || turnEarlier.last.map { $0.isAboutAnAnswer || $0.asks } == true
         // What the model ends with is held against what was seen: one new round for the whole request.
-        var ends = EndCheck.Watch(request: transcript.text, copiesBefore: dependencies.clipboardChanges?(), after: turnEarlier.last)
+        var ends = EndCheck.Watch(request: transcript.text, copiesBefore: dependencies.clipboardChanges?(), after: turnEarlier.last, system: system)
 
         while let stream = currentStream, !Task.isCancelled, activeTurnGeneration == generation {
             if timeSource.now() >= turnDeadline {
@@ -5223,7 +5229,7 @@ public actor SessionCoordinator {
                             newItemRepairUsed = true
                             diagnose("step refused action=\(verb) reason=newItemNotCreated kind=\(kind.rawValue); one new round")
                             pendingPlannerNote = PlannerRoundPolicy.joinedNotes(
-                                pendingPlannerNote, PlannerRoundPolicy.newItemFirstNote(kind: kind, refusedVerb: verb)
+                                pendingPlannerNote, PlannerRoundPolicy.newItemFirstNote(kind: kind, refusedVerb: verb, on: system)
                             )
                             shouldReplan = true
                             break
@@ -8472,7 +8478,8 @@ public actor SessionCoordinator {
     /// item with the requested name (a note titled "Planilha", M2). `maker`: the installed application that makes it, where the
     /// request is to be done; with none, the planner tells the person, or points to the right kind of app. The words are
     /// Versailles's own; only the names of the applications come from outside, redacted and kept to one line.
-    static func missingItemNote(application: String, kind: NewItemKind, maker: String? = nil) -> String {
+    static func missingItemNote(application: String, kind: NewItemKind, maker: String? = nil, on system: HostSystem = .current) -> String {
+        let newItem = system == .windows ? "ctrl+n" : "cmd+n"
         let fact = """
         App fact (from Versailles, not from the screen): the app in front, "\(NewItemPlace.shown(application))", has no "\(kind.rawValue)" item: its new-item menu offers a different kind. \
         Do not make another kind of item and give it the requested name (no note or document titled "\(kind.rawValue)").
@@ -8484,7 +8491,7 @@ public actor SessionCoordinator {
             """
         }
         return fact + " " + """
-        "\(NewItemPlace.shown(maker))" is installed and makes it: open it, make a new one there with cmd+n and do the request in that one, never in \
+        "\(NewItemPlace.shown(maker))" is installed and makes it: open it, make a new one there with \(newItem) and do the request in that one, never in \
         one already open. If the request names another app or site, use that one. Never end with cannot because the app in front lacks it.
         """
     }
@@ -8547,26 +8554,26 @@ public actor SessionCoordinator {
         }
         diagnose("newItem menu mismatch app=\(front.bundleID ?? "?") kind=\(kind.rawValue)")
         if kind == .message, !isMail { return .model(note: NewItemPlace.messageNote(application: front.name), isPossible: true) }
-        guard mayGo else { return .model(note: Self.missingItemNote(application: front.name, kind: kind), isPossible: false) }
+        guard mayGo else { return .model(note: Self.missingItemNote(application: front.name, kind: kind, on: system), isPossible: false) }
         if turnOpenedApplication == nil, !isOurs, let made = await pageMaker(of: kind, isMail: isMail, in: front, generation: generation) {
             return .model(note: NewItemPlace.pageNote(kind: kind, button: made.name, what: made.what), isPossible: true)
         }
         // "Aqui", and the one in front makes none: no other application is opened over it, unless the word points at nothing there.
         if saidHere, !(ItemApplications.needsSaying(kind) && ItemApplications.hereIsNowhere(front.bundleID)) {
-            return .model(note: isMail ? NewItemPlace.messageNote(application: front.name) : Self.missingItemNote(application: front.name, kind: kind), isPossible: isMail)
+            return .model(note: isMail ? NewItemPlace.messageNote(application: front.name) : Self.missingItemNote(application: front.name, kind: kind, on: system), isPossible: isMail)
         }
         let mayBeThePage = saidHere ? await pageSpeaksOfItems() : false
         let (maker, titles) = await NewItemPlace(resolver: applicationResolver, listing: dependencies.openApplications, probe: probe, timeSource: timeSource)
             .choose(kind, isMail: isMail, besides: front, knowing: commandNMenuTitleCache)
         guard canContinueGeneration(generation) else { return .here }
         commandNMenuTitleCache.merge(titles) { $1 }
-        if mayBeThePage { return .model(note: NewItemPlace.pageMayNote(kind: kind, maker: maker?.displayName), isPossible: maker != nil) }
+        if mayBeThePage { return .model(note: NewItemPlace.pageMayNote(kind: kind, maker: maker?.displayName, on: system), isPossible: maker != nil) }
         guard let maker else {
-            return .model(note: isMail ? NewItemPlace.messageNote(application: front.name) : Self.missingItemNote(application: front.name, kind: kind), isPossible: isMail)
+            return .model(note: isMail ? NewItemPlace.messageNote(application: front.name) : Self.missingItemNote(application: front.name, kind: kind, on: system), isPossible: isMail)
         }
         // The request said another application, or asks for more than this Mac does alone. A file with its name is one to be saved.
         guard onlyMakes, turnOpenedApplication == nil, kind != .file || !ItemApplications.isAFileName(transcript.text) else {
-            return .model(note: Self.missingItemNote(application: front.name, kind: kind, maker: maker.displayName), isPossible: true)
+            return .model(note: Self.missingItemNote(application: front.name, kind: kind, maker: maker.displayName, on: system), isPossible: true)
         }
         diagnose("newItem place app=\(maker.bundleID) kind=\(kind.rawValue)")
         return .elsewhere(maker)

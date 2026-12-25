@@ -27,6 +27,8 @@ enum EndCheck {
         let request: String
         /// How many times something had been copied when it began; nil when nobody can tell.
         let copiesBefore: Int?
+        /// The system the new round is told in: its keys, not the other one's.
+        let system: HostSystem
         private let goesOn: Bool
         private(set) var isSpent = false
         private var doubted: PlannedStep?
@@ -35,9 +37,10 @@ enum EndCheck {
         private var planned: [Int: AccessibilitySnapshot] = [:]
         private var first: [Int32: AccessibilitySnapshot] = [:]
 
-        init(request: String, copiesBefore: Int?, after earlier: RecentConversation.Exchange? = nil) {
+        init(request: String, copiesBefore: Int?, after earlier: RecentConversation.Exchange? = nil, system: HostSystem = .current) {
             self.request = request
             self.copiesBefore = copiesBefore
+            self.system = system
             goesOn = EndCheck.goesOn(request, after: earlier)
         }
 
@@ -58,7 +61,7 @@ enum EndCheck {
         mutating func spend(on doubt: Doubt, of end: PlannedStep) -> String {
             isSpent = true
             doubted = end
-            return doubt.note
+            return doubt.note(on: system)
         }
 
         /// The end, once, when there is no model to ask again: it stands as it was written.
@@ -523,16 +526,19 @@ enum EndCheck {
 }
 
 extension EndCheck.Doubt {
-    /// What the next round is told. The model's own words go back to it, cut to one line, as in `answeredQuestionNote`.
-    var note: String {
-        switch self {
+    /// What the next round is told, in this system's keys. The model's own words go back to it, cut to one line, as in `answeredQuestionNote`.
+    func note(on system: HostSystem = .current) -> String {
+        let selectAll = system == .windows ? "ctrl+a" : "cmd+a"
+        let copy = system == .windows ? "ctrl+c" : "cmd+c"
+        let paste = system == .windows ? "ctrl+v" : "cmd+v"
+        return switch self {
         case .nothingCopied:
             "Nothing was copied: the clipboard is as it was, because one click or two select no whole text. x3 may be written too, and does: "
-                + "click @eN x3 on the text (or cmd+a in its field), press cmd+c, then go on."
+                + "click @eN x3 on the text (or \(selectAll) in its field), press \(copy), then go on."
         case let .nothingWritten(pasted):
             pasted
-                ? "cmd+v went to the app in front, where no text field has the cursor: nothing was pasted. Another window seen in the image is not in "
-                    + "front. First open the app it goes to (open \"NAME\"), then press cmd+v."
+                ? "\(paste) went to the app in front, where no text field has the cursor: nothing was pasted. Another window seen in the image is not in "
+                    + "front. First open the app it goes to (open \"NAME\"), then press \(paste)."
                 : "What was typed went to the app in front, where no text field has the cursor: nothing was written. First press the field, or the "
                     + "button that opens it, then type it there."
         case .saveStillAsked:

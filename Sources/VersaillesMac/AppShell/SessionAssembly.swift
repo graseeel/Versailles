@@ -456,7 +456,7 @@ public struct SessionAssembly: Sendable {
             clipboardChanges: { NSPasteboard.general.changeCount }),
             configuration: .init(silentMode: silent, reopenListeningOnAsk: reopenListeningOnAsk,
                                  answerShortcut: answerShortcut),
-            applicationResolver: installedApplications.map(RoutingServices.resolver))
+            applicationResolver: installedApplications.map(RoutingServices.resolver), system: .mac)
     }
 
     /// Opens the microphone at the press, while the recognizer and the pill get ready; whoever listens first starts from

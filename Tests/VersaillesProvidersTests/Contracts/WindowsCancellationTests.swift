@@ -108,6 +108,21 @@ func windowsCancellationRacesCompletion() async throws {
     #expect(server.recordedRequests.last?.headers["cookie"] == nil)
 }
 
+/// Sending the same request twice is only for the failures that cannot have delivered it: WinHTTP asking to resent
+/// (12032), or the connection dying before the send completed (12030 with nothing sent). Once sent, never again,
+/// and never a second time.
+@Test func windowsResendsOnlyWhatWasNotSent() {
+    #expect(WinHTTPResend.allowed(code: 12032, sent: false, retried: false))
+    #expect(WinHTTPResend.allowed(code: 12032, sent: true, retried: false))
+    #expect(WinHTTPResend.allowed(code: 12030, sent: false, retried: false))
+    #expect(!WinHTTPResend.allowed(code: 12030, sent: true, retried: false))
+    #expect(!WinHTTPResend.allowed(code: 12032, sent: false, retried: true))
+    #expect(!WinHTTPResend.allowed(code: 12030, sent: false, retried: true))
+    #expect(!WinHTTPResend.allowed(code: 12002, sent: false, retried: false))
+    #expect(!WinHTTPResend.allowed(code: 12029, sent: false, retried: false))
+    #expect(!WinHTTPResend.allowed(code: 0, sent: false, retried: false))
+}
+
 /// Between two requests of a person the server closes the kept connection. The next request opens another by itself.
 @Test func windowsSendsAgainAfterTheServerLeft() async throws {
     let server = try LocalHTTPServer()

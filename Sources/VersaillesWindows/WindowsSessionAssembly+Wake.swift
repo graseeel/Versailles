@@ -58,7 +58,7 @@ extension WindowsSessionAssembly {
                 }
                 await self?.wakeOnMain.requestStarted(opensMicrophone: opensMicrophone)
             },
-            ended: { [weak self] in await self?.wakeOnMain.requestEnded(goesOn: $0) },
+            ended: { [weak self] in await self?.wakeOnMain.requestEnded(goesOn: $0, wasStopped: $1) },
             isConversing: { [weak self] in self?.isConversing == true },
             isAtRest: { [weak self] in
                 guard let session = self?.currentSession() else { return true }

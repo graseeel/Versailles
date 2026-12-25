@@ -13,7 +13,7 @@ struct RequestUnderWayTests {
         let isConversing = Locked(false)
         func request(reading: Duration = .seconds(600)) -> RequestUnderWay {
             RequestUnderWay(.init(started: { [told] opens in told.update { $0.append(opens ? "spoken" : "typed") } },
-                                  ended: { [told] goesOn in told.update { $0.append(goesOn ? "goes on" : "over") } },
+                                  ended: { [told] goesOn, stopped in told.update { $0.append(!goesOn ? "over" : stopped ? "goes on, stopped" : "goes on") } },
                                   isConversing: { [isConversing] in isConversing.value }, isAtRest: { [state] in state.value == .idle }),
                             reading: reading)
         }
@@ -57,14 +57,29 @@ struct RequestUnderWayTests {
         #expect(bench.told.value == ["spoken", "over"])
     }
 
-    @Test func aRequestThePersonStoppedIsOver() async throws {
-        let request = bench.request(reading: .zero)
+    @Test("a request the person stopped says so, with nothing to read before it", arguments: [InterruptSource.voice, .escapeKey, .shortcut, .ui])
+    func stopped(by source: InterruptSource) async throws {
+        let request = bench.request()
         await request.begins(opensMicrophone: false)
         await bench.passes(.thinking, to: request)
-        await request.handle(.interrupted(.escapeKey))
+        await request.handle(.interrupted(source))
         await bench.passes(.interrupted, .idle, to: request)
         try await bench.ends()
-        #expect(bench.told.value == ["typed", "over"])
+        #expect(bench.told.value == ["typed", "goes on, stopped"])
+    }
+
+    @Test("with the person gone from the computer, or out of a conversation they ended, nothing goes on", arguments: [true, false])
+    func leftBehind(isConversation: Bool) async throws {
+        let request = bench.request(reading: .zero)
+        bench.isConversing.value = isConversation
+        await request.begins(opensMicrophone: true)
+        await bench.passes(.listening, .thinking, to: request)
+        bench.isConversing.value = false
+        await bench.passes(.acting, to: request)
+        await request.handle(.interrupted(isConversation ? .escapeKey : .safety))
+        await bench.passes(.interrupted, .idle, to: request)
+        try await bench.ends()
+        #expect(bench.told.value == ["spoken", "over"])
     }
 
     @Test("what the session did nothing about ends when it comes back, and one it still runs does not", arguments: [true, false])

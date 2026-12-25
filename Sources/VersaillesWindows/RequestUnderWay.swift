@@ -7,8 +7,8 @@ actor RequestUnderWay {
     struct Waiting: Sendable {
         /// `opensMicrophone`: it is spoken, and not typed or already said.
         var started: @Sendable (_ opensMicrophone: Bool) async -> Void
-        /// `goesOn`: there was a request, and the person may want to say another one.
-        var ended: @Sendable (_ goesOn: Bool) async -> Void
+        /// `goesOn`: there was a request, and the person may want to say another one. `wasStopped`: they stopped it.
+        var ended: @Sendable (_ goesOn: Bool, _ wasStopped: Bool) async -> Void
         /// "Ativar escuta" listens until it is told otherwise: one request of it is not the end.
         var isConversing: @Sendable () -> Bool = { false }
         /// The session has nothing going on now, whatever is still to be told of it.
@@ -23,7 +23,9 @@ actor RequestUnderWay {
     private var isActive = false
     /// It did more than listen since the microphone last opened.
     private var wasMade = false
-    private var wasStopped = false
+    private var stop: InterruptSource?
+    /// It was made in "Ativar escuta".
+    private var wasConversing = false
     private var toRead = false
     private var count = 0
     private var ending: Task<Void, Never>?
@@ -38,13 +40,13 @@ actor RequestUnderWay {
         ending?.cancel()
         ending = nil
         count += 1
-        (isRunning, isActive, wasMade, wasStopped, toRead) = (true, false, false, false, false)
+        (isRunning, isActive, wasMade, stop, toRead, wasConversing) = (true, false, false, nil, false, false)
         await waiting.started(opensMicrophone)
     }
 
     func handle(_ event: AgentEvent) async {
         switch event {
-        case .interrupted: wasStopped = true
+        case let .interrupted(source): stop = source
         case let .stateChanged(state): await changed(to: state)
         default: break
         }
@@ -77,15 +79,19 @@ actor RequestUnderWay {
         count += 1
         guard isRunning else { return }
         isRunning = false
-        await waiting.ended(false)
+        await waiting.ended(false, false)
     }
 
     private func changed(to state: AgentState) async {
         switch state {
         case .idle:
             guard isRunning, isActive, !waiting.isConversing() else { return }
-            ends(goesOn: wasMade && !wasStopped, after: toRead ? reading : .zero)
-        case .interrupted, .error:
+            // A listening the person ended stays ended, and nobody listens for who left the computer.
+            ends(goesOn: wasMade && !wasConversing && stop != .safety, after: toRead ? reading : .zero)
+        case .interrupted:
+            // Whoever told it to stop has nothing to read about it.
+            (isActive, toRead) = (true, stop.map { [.userMouse, .userKeyboard].contains($0) } ?? true)
+        case .error:
             (isActive, toRead) = (true, true)
         default:
             // Started by something that did not say so, or by the session itself: the other microphone goes away all the same. Not for
@@ -97,7 +103,9 @@ actor RequestUnderWay {
             ending?.cancel()
             ending = nil
             // A microphone that opens asks for something new, and may get nothing.
-            (isActive, wasMade, wasStopped, toRead) = (true, state != .listening, false, false)
+            (isActive, wasMade, stop, toRead) = (true, state != .listening, nil, false)
+            // News of it may come after the conversation it was made in ended.
+            wasConversing = wasMade && (wasConversing || waiting.isConversing())
         }
     }
 
@@ -115,6 +123,6 @@ actor RequestUnderWay {
         // Another one may have started while it was asked.
         guard !Task.isCancelled, number == count, isRunning else { return }
         (isRunning, ending) = (false, nil)
-        await waiting.ended(goesOn)
+        await waiting.ended(goesOn, stop != nil)
     }
 }

@@ -96,8 +96,10 @@ final class WindowsWakeState {
         controller.requestStarted(opensMicrophone: opensMicrophone)
     }
 
-    /// `goesOn`: there was a request, and the person may want to say another one.
-    func requestEnded(goesOn: Bool) async {
+    /// `goesOn`: there was a request, and the person may want to say another one. `wasStopped`: they stopped it, and the listening comes
+    /// back for the next one only if it was on before, as on the Mac.
+    func requestEnded(goesOn: Bool, wasStopped: Bool = false) async {
+        let goesOn = goesOn && (!wasStopped || chosen.isActive)
         guard let controller else { return }
         if goesOn { notListening.aRequestEnded() }
         let hears = hearsHere()

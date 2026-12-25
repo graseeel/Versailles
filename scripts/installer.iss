@@ -230,8 +230,11 @@ begin
   WasOpen := CheckForMutexes(RunningMutex);
   if not AppHasLeft then
     Result := CustomMessage('StillOpen')
-  else if WasOpen then
-    ClosedTheApp := True;
+  else begin
+    if WasOpen then ClosedTheApp := True;
+    { A package without a report address must not keep the previous version's: the new files only overwrite what they bring. }
+    DeleteFile(ExpandConstant('{app}\report_url.txt'));
+  end;
 end;
 
 procedure CurPageChanged(CurPageID: Integer);

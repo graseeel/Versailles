@@ -30,19 +30,25 @@ struct Bench {
     let asked = Asked()
     let store: ConfigurationStore
     let secrets: any SecretStore
+    let transport: MockHTTPTransport
     let voice: WindowsVoiceModels
     let settings: WindowsSettings
     var defaults: UserDefaults { UserDefaults(suiteName: suite)! }
 
     init(languages: [String] = ["pt-BR"], saved: [ConfiguredProvider]? = nil, secrets: any SecretStore = InMemorySecretStore(),
+         transport: MockHTTPTransport = MockHTTPTransport(),
          voices: [WindowsVoiceModel] = WindowsVoiceModel.all, _ change: (inout WindowsSettings.Outside) -> Void = { _ in }) throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         store = ConfigurationStore(fileURL: folder.appendingPathComponent("providers.json"))
         self.secrets = secrets
+        self.transport = transport
         voice = WindowsVoiceModels(root: folder.appendingPathComponent("voz", isDirectory: true), settings: suite, models: voices)
         if let saved { try store.save(ProvidersConfiguration(providers: saved)) }
-        var outside = WindowsSettings.Outside(test: { ProviderConnectionReport(providerID: $0.id, isSuccess: true, messagePtBR: "Funciona") })
+        var outside = WindowsSettings.Outside(
+            test: { ProviderConnectionReport(providerID: $0.id, isSuccess: true, messagePtBR: "Funciona") },
+            testPaid: { ProviderConnectionReport(providerID: $0.id, isSuccess: true, messagePtBR: "Chamada real funciona", mayCostMoney: true, performedPaidCall: true) }
+        )
         outside.open = { [asked] description, section in
             let control = description.prefix { $0 != "\n" }.split(separator: "\t").dropFirst(2).map(String.init) // when there is one to go to
             asked.note((["open", section?.rawValue ?? "-"] + control + ["\(description.contains("\nnote\tBoas-vindas"))"]).joined(separator: " "))
@@ -53,8 +59,9 @@ struct Bench {
             return Task {}
         }
         outside.setSilent = { [asked] in asked.note("silent \($0)") }
+        outside.openURL = { [asked] in asked.note("url \($0.absoluteString)") }
         change(&outside)
-        settings = WindowsSettings(store: store, secrets: secrets, voice: voice, outside: outside, settings: suite, languages: languages)
+        settings = WindowsSettings(store: store, secrets: secrets, voice: voice, outside: outside, settings: suite, languages: languages, transport: transport)
     }
 
     func end() {
@@ -64,12 +71,7 @@ struct Bench {
 
     func take(_ changes: String...) async { for change in changes { await settings.take(change) } }
 
-    /// What is beside "Salvar e testar".
-    var status: SettingsLine? { get async { await settings.lines.first { if case .status = $0 { true } else { false } } } }
     func key(_ name: String) async throws -> String? { try await secrets.secret(for: SecretRef(name: name))?.reveal() }
-    var saysAKeyIsSaved: Bool {
-        get async { await settings.lines.contains(.secret("provider.key", typed: false, hint: "Chave salva. Deixe em branco para manter.")) }
-    }
     /// The recognizer the app would find.
     var speech: ConfiguredProvider? { (try? store.load()).flatMap(WindowsProviderForm.speech) }
 }
@@ -137,6 +139,10 @@ extension SettingsLine {
         // One that was used before: the first time there is a model to save too.
         await bench.take("speech.enabled\t1", "speech.enabled\t0")
         var changed: Set<String> = []
+        func linesOutsideProviders(_ lines: [SettingsLine]) -> [SettingsLine] {
+            guard let voice = lines.firstIndex(where: { if case .page(.voice, _, _) = $0 { true } else { false } }) else { return lines }
+            return Array(lines[voice...])
+        }
         for line in await bench.settings.lines {
             guard let id = line.id, !id.hasPrefix("provider."), let value = line.another else { continue }
             changed.insert(id)
@@ -144,9 +150,13 @@ extension SettingsLine {
             await bench.settings.take("\(id)\t\(value)")
             let (after, has) = (await bench.settings.lines, Self.read.mapValues { $0(bench) })
             #expect(has == had.merging([id: value]) { $1 }, "\(id)")
+            // The voice over the internet is also written on the page of the providers.
+            let editsVoiceProvider = id == "speech.enabled" || id == "speech.model"
+            let lhs = editsVoiceProvider ? linesOutsideProviders(before) : before
+            let rhs = editsVoiceProvider ? linesOutsideProviders(after) : after
             // There is something to restore now, and "Enviar ou publicar" holds the line below it: `WindowsConfirmationsPageTests`.
-            let isAlone = zip(before, after).allSatisfy { $0 == $1 || [id, "confirm.restore"].contains($0.id) }
-            #expect(before.count == after.count && (isAlone || id == "confirm.sendOrPublish"), "\(id)")
+            let isAlone = zip(lhs, rhs).allSatisfy { $0 == $1 || [id, "confirm.restore"].contains($0.id) }
+            #expect(lhs.count == rhs.count && (isAlone || id == "confirm.sendOrPublish"), "\(id)")
             if case let .toggle(_, on, _) = line { await bench.settings.take("\(id)\t\(on ? "1" : "0")") }
         }
         #expect(changed == Set(Self.read.keys), "the table has what the window has")
@@ -334,33 +344,19 @@ extension SettingsLine {
         let first = try #require(bench.speech)
         #expect(first.id.rawValue == "primary-stt" && first.enabled && first.priority == 1 && first.model == "whisper-1")
         #expect(first.baseURL?.absoluteString == "https://api.quebragalho.dev/v1" && first.secretRef?.name == "provider.quebragalho.apiKey")
-        await bench.take("speech.model\toutro-exemplo", "provider.type\topenAICompatible", "provider.address\thttps://meu.exemplo/v1", "provider.model\tmodelo-x",
-                         "provider.key\tchave-inventada", "provider.save\t")
+        // Adding a compatible provider and promoting it to primary text moves the borrowed speech endpoint along with it.
+        await bench.take("speech.model\toutro-exemplo",
+                         "provider.add\t", "provider.addKind:openAI\t",
+                         "provider.new.title\tMeu Servidor", "provider.new.address\thttps://meu.exemplo/v1",
+                         "provider.new.model\tmodelo-x", "provider.new.key\tchave-inventada-1234",
+                         "provider.new.save\t", "provider.back\t", "provider.up:meu-servidor\t")
         let second = try #require(bench.speech)
         #expect(second.enabled && second.model == "outro-exemplo")
-        #expect(second.baseURL?.absoluteString == "https://meu.exemplo/v1" && second.secretRef?.name == "provider.openaicompatible.apikey")
-        // This one has no address to lend. The voice goes on where it was, and can still be turned off.
-        await bench.take("provider.type\tgemini", "provider.model\tgemini-exemplo", "provider.save\t")
-        #expect(bench.speech == second)
+        #expect(second.baseURL?.absoluteString == "https://meu.exemplo/v1" && second.secretRef?.name == "provider.meu-servidor.apiKey")
         await bench.take("speech.enabled\t0")
-        #expect(try bench.store.load().providers.map(\.enabled) == [true, false])
+        #expect(bench.speech?.enabled == false)
         await bench.take("speech.enabled\t1")
         #expect(bench.speech == second)
-        #expect(bench.asked.take().filter { $0 == "session" }.count == 6)
-    }
-
-    /// The voice stays at the server before when the provider has no address to lend. The key typed now is not for that one.
-    @Test func aNewKeyDoesNotGoToTheServerTheVoiceStayedAt() async throws {
-        let bench = try Bench()
-        defer { bench.end() }
-        await bench.take("provider.type\tgemini", "provider.address\thttps://meu.exemplo/v1", "provider.model\tmodelo-x", "provider.key\tdo-meu", "provider.save\t",
-                         "speech.enabled\t1")
-        let before = try #require(bench.speech)
-        #expect(before.baseURL?.host == "meu.exemplo" && before.secretRef?.name == "provider.gemini.apikey")
-        await bench.take("provider.address\t", "provider.save\t")
-        #expect(bench.speech == before, "the saved key is still the one of that server")
-        await bench.take("provider.key\tdo-google", "provider.save\t")
-        #expect(bench.speech?.baseURL == before.baseURL && bench.speech?.secretRef == nil)
     }
 
     @Test(arguments: [
@@ -537,294 +533,289 @@ extension SettingsLine {
     }
 }
 
-/// Provedores: nothing changes before the button, and then all of it or nothing.
+/// Provedores: three groups (Decision, Text, Voice), reserves, status, model search, and never deleting another provider.
 @Suite struct WindowsProviderSettingsTests {
-    @Test func whoNeverChoseOneStartsWithQuebraGalho() async throws {
-        let bench = try Bench()
-        defer { bench.end() }
-        await bench.settings.show(welcome: false)
+    private static func providerLines(_ bench: Bench) async -> [SettingsLine] {
         let lines = await bench.settings.lines
-        #expect(lines.contains { if case let .list("provider.type", value, _, _) = $0 { value == "QuebraGalho" } else { false } })
-        #expect(lines.contains(.text("provider.model", value: "muse-ember-1.1", width: 318, hint: "Nome do modelo")))
-        #expect(lines.contains(.text("provider.address", value: "https://api.quebragalho.dev/v1", width: 318, hint: "Endereço padrão")))
-        #expect(lines.contains(.secret("provider.key", typed: false, hint: "")))
-        #expect(await bench.status == .status(.plain, ""))
+        guard let first = lines.firstIndex(where: { if case .page(.providers, _, _) = $0 { true } else { false } }) else { return [] }
+        return Array(lines[first...].dropFirst().prefix { if case .page = $0 { false } else { true } })
     }
 
-    @Test func nothingIsSavedBeforeTheButtonAndClosingForgetsIt() async throws {
-        let bench = try Bench()
+    @Test(arguments: ["pt-BR", "en-US"]) func firstOpenShowsThreeGroupsWithJevAndHaikuReadyAndDecisionWarning(_ language: String) async throws {
+        let bench = try Bench(languages: [language])
         defer { bench.end() }
-        let before = await bench.settings.lines
-        await bench.take("provider.type\tanthropic", "provider.model\tmodelo-x", "provider.key\tchave-inventada")
-        #expect(await bench.status == .status(.plain, "Ainda não salvo"))
-        #expect(try bench.store.loadIfPresent() == nil)
-        #expect(try await bench.key("provider.anthropic.apikey") == nil)
-        #expect(await !SettingsLine.encode(bench.settings.lines).contains("chave-inventada"), "a key is never said back")
-        await bench.take("window.closed\t")
-        #expect(await bench.settings.lines == before)
-        #expect(bench.asked.take().isEmpty)
-    }
-
-    @Test(arguments: WindowsProviderForm.kinds.map(\.label)) func eachProviderIsFoundAgainAfterItIsSaved(_ label: String) async throws {
-        let bench = try Bench { $0.acceptsClaudeRisk = { true } }
-        defer { bench.end() }
-        let kind = try #require(WindowsProviderForm.kinds.first { $0.label == label })
-        // From another one: the first is there without choosing.
-        await bench.take("provider.type\t\(label == "gemini" ? "jev" : "gemini")", "provider.type\t\(label)", "provider.model\tclaude-exemplo", "provider.key\t \nchave-inventada\r\n",
-                         "provider.save\t")
-        let all = try bench.store.load().providers, entry = try #require(all.first)
-        #expect(all.count == 1)
-        #expect(entry.id == kind.entry.id && entry.type == kind.entry.type && entry.baseURL == kind.entry.baseURL && entry.priority == kind.entry.priority)
-        #expect(entry.model == "claude-exemplo" && entry.secretRef == kind.entry.secretRef)
-        if let ref = kind.entry.secretRef { #expect(try await bench.key(ref.name) == "chave-inventada", "without what came around it") }
-        #expect(WindowsProviderForm(try bench.store.load()).label == label)
-        #expect(bench.asked.take() == ["session"])
-        #expect(await !SettingsLine.encode(bench.settings.lines).contains("chave-inventada"))
-    }
-
-    @Test func anotherProviderTakesThePlaceOfTheOneBefore() async throws {
-        let bench = try Bench()
-        defer { bench.end() }
-        await bench.take("provider.key\tuma", "provider.decides\t1", "provider.save\t")
-        #expect(try bench.store.load().providers.map(\.id.rawValue) == ["quebragalho", "quebragalho-decision"])
-        await bench.take("provider.type\tQuebraGalho (Anthropic)", "provider.key\toutra", "provider.save\t")
-        let two = try bench.store.load().providers
-        #expect(two.map(\.id.rawValue) == ["quebragalho-anthropic", "quebragalho-decision"])
-        #expect(two.allSatisfy { $0.secretRef?.name == "provider.quebragalho-anthropic.apiKey" }, "both with the key of now")
-        await bench.take("provider.type\tanthropic", "provider.model\tclaude-exemplo", "provider.save\t")
-        #expect(try bench.store.load().providers.map(\.id.rawValue) == ["primary"], "this one lends no key to decide")
-        #expect(try await bench.key("provider.quebragalho.apiKey") == "uma", "each keeps its key")
-    }
-
-    @Test func openCodeIsSpokenToAsItsModelNeedsAndLendsItsKey() async throws {
-        let bench = try Bench()
-        defer { bench.end() }
-        await bench.take("provider.type\tOpenCode", "provider.key\tchave-inventada", "provider.decides\t1", "provider.save\t")
-        var all = try bench.store.load().providers
-        #expect(all.map(\.id.rawValue) == ["opencode", "opencode-decision"] && all.allSatisfy { $0.openCodePlan == .balance })
-        #expect(all[0].type == .anthropic && all[1].secretRef?.name == "provider.opencode.apiKey")
-        all[1].model = "jev-exemplo" // chosen by hand
-        try bench.store.save(ProvidersConfiguration(providers: all))
-        await bench.take("provider.type\tOpenCode (Plano Go)", "provider.model\tgpt-exemplo", "provider.save\t")
-        all = try bench.store.load().providers
-        #expect(all.map(\.id.rawValue) == ["opencode", "opencode-decision"] && all.allSatisfy { $0.openCodePlan == .go })
-        #expect(all[0].type == .openAICompatible && all[0].baseURL?.absoluteString == "https://opencode.ai/inference/go/openai/v1")
-        #expect(all[1].model == "jev-exemplo")
-        await bench.take("provider.decides\t0", "provider.save\t")
-        #expect(try bench.store.load().providers.map(\.id.rawValue) == ["opencode"])
-    }
-
-    /// Entries written by hand, or on a Mac.
-    @Test func whatTheWindowDoesNotShowStaysAsItIs() async throws {
-        let mine = ConfiguredProvider(
-            id: ProviderID(rawValue: "minha"), type: .openAICompatible, displayName: "Minha", capabilities: [.textInput, .textGeneration, .streamingOutput], priority: 40,
-            baseURL: URL(string: "http://localhost:11434/v1"), model: "local-exemplo", secretRef: SecretRef(name: "minha-chave"),
-            limits: ProviderLimits(timeoutSeconds: 120), options: ["localServer": "ollama"])
-        let reserve = ConfiguredProvider.anthropic(priority: 10), decides = ConfiguredProvider.openCodeDecision()
-        let bench = try Bench(saved: [reserve, mine, decides])
-        defer { bench.end() }
-        await bench.settings.show(welcome: false)
-        await bench.take("provider.model\toutro-exemplo", "provider.save\t")
-        #expect(try bench.store.load().providers == [reserve, mine.withModel("outro-exemplo"), decides], "the one the app uses first, and only its model")
-        await bench.take("provider.type\tQuebraGalho", "provider.save\t")
-        let after = try bench.store.load().providers
-        #expect(after.map(\.id.rawValue) == [reserve.id.rawValue, "quebragalho", "minha", "opencode-decision"])
-        #expect(WindowsProviderForm(try bench.store.load()).label == "QuebraGalho", "the one just chosen is the first the app uses")
-    }
-
-    @Test func aProviderTheListDoesNotHaveIsThereWhenItIsTheSavedOne() async throws {
-        let bench = try Bench(saved: [.chatGPTSubscription()])
-        defer { bench.end() }
-        await bench.settings.show(welcome: false)
-        let lines = await bench.settings.lines
-        #expect(lines.contains { if case let .list("provider.type", value, _, choices) = $0 { choices.map(\.value).contains(value) && value == "chatGPTSubscription" } else { false } })
-        #expect(!lines.contains { $0.id == "provider.key" || $0.id == "provider.address" })
-        await bench.take("provider.type\tQuebraGalho", "provider.type\tchatGPTSubscription")
-        #expect(await bench.settings.lines == lines)
-    }
-
-    @Test func theirOwnAddressSurvivesAnotherProvider() async throws {
-        let bench = try Bench()
-        defer { bench.end() }
-        func address() async -> String? {
-            await bench.settings.lines.lazy.compactMap { if case let .text("provider.address", value, _, _) = $0 { value } else { nil } }.first
+        await bench.settings.show(welcome: true)
+        let page = await Self.providerLines(bench)
+        let groups = page.compactMap { if case let .group(title) = $0 { title } else { nil } }
+        let pt = language == "pt-BR"
+        #expect(groups == (pt ? ["Falta quem decide", "Decisão", "Texto", "Voz"] : ["Decision key missing", "Decision", "Text", "Voice"]))
+        #expect(page.contains(.row("Jev 1.16", pt ? "Principal · jev-1.16.0" : "Primary · jev-1.16.0")))
+        #expect(page.contains(.row("Anthropic", pt ? "Principal · claude-haiku-5-5" : "Primary · claude-haiku-5-5")))
+        // Decision missing notice uses plain words and offers key links for all four decision services.
+        let encoded = SettingsLine.encode(page)
+        #expect(encoded.contains(pt ? "Bloco de Notas" : "Notepad"))
+        for source in ["jev", "gemini-decision", "opencode-decision", "quebragalho-decision"] {
+            #expect(page.contains { $0.id == "provider.keyPage:\(source)" })
         }
-        await bench.take("provider.type\tanthropic")
-        #expect(await address() == "https://api.anthropic.com")
-        await bench.take("provider.address\thttps://meu.exemplo/v1", "provider.type\tOpenCode")
-        #expect(await address() == nil)
-        await bench.take("provider.type\topenAICompatible")
-        #expect(await address() == "https://meu.exemplo/v1")
-        await bench.take("provider.address\t", "provider.type\tOpenRouter")
-        #expect(await address() == "https://openrouter.ai/api/v1")
+        // Nothing was written to disk before the person saves anything.
+        #expect(try bench.store.loadIfPresent() == nil)
     }
 
-    @Test func whatIsSavedForOneProviderDoesNotGoToAnother() async throws {
-        let mine = ConfiguredProvider(id: ProviderID(rawValue: "primary"), type: .openAICompatible, capabilities: [.textInput, .textGeneration], priority: 0,
-                                      baseURL: URL(string: "https://meu.exemplo/v1"), model: "modelo-x", secretRef: SecretRef(name: "provider.openaicompatible.apikey"))
-        let bench = try Bench(saved: [mine])
-        defer { bench.end() }
-        await bench.settings.show(welcome: false)
-        let before = await bench.settings.lines
-        await bench.take("provider.type\tgemini")
-        #expect(await bench.settings.lines.contains(.text("provider.address", value: "", width: 318, hint: "Endereço padrão")))
-        #expect(await bench.settings.lines.contains(.text("provider.model", value: "", width: 318, hint: "Nome do modelo")))
-        await bench.take("provider.type\topenAICompatible")
-        #expect(await bench.settings.lines == before, "back to the saved one, as it was")
-    }
-
-    @Test func aSavedKeyDoesNotGoToAnotherServer() async throws {
-        let bench = try Bench()
-        defer { bench.end() }
-        func reference() throws -> String? { try bench.store.load().providers.first?.secretRef?.name }
-        await bench.take("provider.type\topenAICompatible", "provider.address\thttps://meu.exemplo/v1", "provider.model\tmodelo-x", "provider.key\tchave-inventada",
-                         "provider.save\t", "provider.address\thttps://meu.exemplo/v2")
-        #expect(await bench.saysAKeyIsSaved, "only the path is another")
-        await bench.take("provider.save\t")
-        #expect(try reference() == "provider.openaicompatible.apikey")
-
-        await bench.take("provider.address\thttps://outro.exemplo/v1")
-        #expect(await !bench.saysAKeyIsSaved)
-        await bench.take("provider.save\t")
-        #expect(try reference() == nil)
-        #expect(await !bench.saysAKeyIsSaved, "nor once it is saved")
-
-        await bench.take("provider.address\thttps://meu.exemplo/v1")
-        #expect(await bench.saysAKeyIsSaved, "the server it was typed for")
-        await bench.take("provider.save\t")
-        #expect(try reference() == "provider.openaicompatible.apikey")
-
-        // Through another provider the address comes back as the one of the factory, which the key is not for.
-        await bench.take("provider.type\tQuebraGalho", "provider.save\t", "provider.type\topenAICompatible")
-        #expect(await !bench.saysAKeyIsSaved)
-    }
-
-    /// The window before this one kept no note of the server a key was typed for.
-    @Test func aKeyFromBeforeIsUsedOnlyWhereTheListSaysItGoes() async throws {
+    /// The most urgent fix: saving one provider must never delete another provider.
+    @Test func savingOneProviderNeverDeletesAnother() async throws {
         let secrets = InMemorySecretStore()
-        for name in ["provider.quebragalho.apiKey", "provider.openaicompatible.apikey"] { try await secrets.setSecret(Secret("de-antes"), for: SecretRef(name: name)) }
-        let bench = try Bench(saved: [.quebraGalho()], secrets: secrets)
+        try await secrets.setSecret(Secret("jev-key-exemplo-1234"), for: SecretRef(name: "provider.jev.apiKey"))
+        try await secrets.setSecret(Secret("ant-key-exemplo-5678"), for: SecretRef(name: "provider.anthropic.apiKey"))
+        let bench = try Bench(saved: [.jev(), .anthropic()], secrets: secrets)
         defer { bench.end() }
         await bench.settings.show(welcome: false)
-        #expect(await bench.saysAKeyIsSaved)
-        await bench.take("provider.type\topenAICompatible")
-        #expect(await !bench.saysAKeyIsSaved, "it may be of a server that is no longer in the list")
-        await bench.take("provider.model\tmodelo-x", "provider.key\tchave-inventada", "provider.save\t", "provider.type\tQuebraGalho")
-        #expect(await bench.saysAKeyIsSaved, "its server was in the list when the window opened")
+
+        // Edit and save Jev only.
+        await bench.take("provider.edit:jev\t", "provider.edit.model\tjev-1.16.1", "provider.edit.save\t")
+        let afterJev = try bench.store.load().providers
+        #expect(afterJev.map(\.id.rawValue) == ["jev", "anthropic"])
+        #expect(afterJev[0].model == "jev-1.16.1")
+        #expect(afterJev[1].model == "claude-haiku-5-5")
+        #expect(try await bench.key("provider.jev.apiKey") == "jev-key-exemplo-1234")
+        #expect(try await bench.key("provider.anthropic.apiKey") == "ant-key-exemplo-5678")
+
+        // Edit and save Anthropic only, with a new key: Jev stays intact.
+        await bench.take("provider.edit:anthropic\t", "provider.edit.key\tant-key-nova-9999", "provider.edit.save\t")
+        let afterAnthropic = try bench.store.load().providers
+        #expect(afterAnthropic.map(\.id.rawValue) == ["jev", "anthropic"])
+        #expect(afterAnthropic[0].model == "jev-1.16.1")
+        #expect(try await bench.key("provider.jev.apiKey") == "jev-key-exemplo-1234")
+        #expect(try await bench.key("provider.anthropic.apiKey") == "ant-key-nova-9999")
     }
 
-    /// One that only decides goes beside a text provider written by hand, and the page stays with that one.
-    @Test func theServerOfAKeyIsKnownEvenWhenThePageShowsAnotherProvider() async throws {
-        let mine = ConfiguredProvider(id: ProviderID(rawValue: "minha"), type: .openAICompatible, capabilities: [.textInput, .textGeneration], priority: 40,
-                                      baseURL: URL(string: "http://localhost:11434/v1"), model: "local-exemplo")
-        let bench = try Bench(saved: [mine])
+    @Test func reservesReorderWithUpAndDownAndKeepKeys() async throws {
+        let secrets = InMemorySecretStore()
+        try await secrets.setSecret(Secret("jev-key-exemplo-1234"), for: SecretRef(name: "provider.jev.apiKey"))
+        let bench = try Bench(saved: [.jev(), .geminiDecision(), .anthropic(), .openAI()], secrets: secrets)
         defer { bench.end() }
         await bench.settings.show(welcome: false)
-        await bench.take("provider.type\tjev", "provider.model\tjev-exemplo", "provider.key\tchave-inventada", "provider.save\t",
-                         "provider.type\tanthropic", "provider.model\tclaude-exemplo", "provider.save\t", "provider.type\tjev")
-        #expect(await bench.saysAKeyIsSaved)
+
+        // Move Gemini Decision up to primary.
+        await bench.take("provider.up:gemini-decision\t")
+        let reordered = try bench.store.load().groupedForUI()
+        #expect(reordered[0].entries.map(\.provider.id.rawValue) == ["gemini-decision", "jev"])
+        #expect(reordered[1].entries.map(\.provider.id.rawValue) == ["anthropic", "openai"], "other group untouched")
+        #expect(try await bench.key("provider.jev.apiKey") == "jev-key-exemplo-1234")
+        let page = await Self.providerLines(bench)
+        #expect(page.contains(.row("Gemini Decision 2", "Principal · gemini-decision-2")))
+        #expect(page.contains(.row("Jev 1.16", "Reserva 1 · jev-1.16.0")))
+
+        // Move it back down.
+        await bench.take("provider.down:gemini-decision\t")
+        let back = try bench.store.load().groupedForUI()
+        #expect(back[0].entries.map(\.provider.id.rawValue) == ["jev", "gemini-decision"])
     }
 
-    /// A service may also be reached through a server of the person's own. The key of that one is not for the service.
-    @Test func theKeyOfAnotherServerDoesNotDecideAtTheService() async throws {
-        let bench = try Bench()
+    @Test func disablingAProviderKeepsItsKey() async throws {
+        let secrets = InMemorySecretStore()
+        try await secrets.setSecret(Secret("ant-key-exemplo-5678"), for: SecretRef(name: "provider.anthropic.apiKey"))
+        let bench = try Bench(saved: [.jev(), .anthropic()], secrets: secrets)
         defer { bench.end() }
-        func servers() throws -> [String?] { try bench.store.load().providers.map(\.baseURL?.host) }
-        func canDecide() async -> Bool { await bench.settings.lines.contains { $0.id == "provider.decides" } }
-        await bench.take("provider.key\tdo-servico", "provider.decides\t1", "provider.save\t")
-        #expect(try servers() == ["api.quebragalho.dev", "api.quebragalho.dev"])
-        await bench.take("provider.address\thttps://meu.exemplo/v1", "provider.key\tchave-inventada")
-        #expect(await !canDecide())
-        await bench.take("provider.save\t")
-        #expect(try servers() == ["meu.exemplo"])
-        await bench.take("provider.address\t")
-        #expect(await canDecide(), "the address of the factory is the service")
+        await bench.settings.show(welcome: false)
+
+        await bench.take("provider.toggle:anthropic\t0")
+        let disabled = try #require(try bench.store.load().providers.first { $0.id.rawValue == "anthropic" })
+        #expect(!disabled.enabled)
+        #expect(try await bench.key("provider.anthropic.apiKey") == "ant-key-exemplo-5678", "key is never deleted on disable")
+        #expect(await Self.providerLines(bench).contains(.status(.plain, "Desativado")))
+
+        await bench.take("provider.toggle:anthropic\t1")
+        let enabled = try #require(try bench.store.load().providers.first { $0.id.rawValue == "anthropic" })
+        #expect(enabled.enabled)
+        #expect(try await bench.key("provider.anthropic.apiKey") == "ant-key-exemplo-5678")
     }
 
-    /// Entries written by hand can read the same key at two servers.
-    @Test func aNewKeyLeavesWhoHasThatNameAtAnotherServerWithoutOne() async throws {
-        let name = SecretRef(name: "minha-chave")
-        func mine(_ id: String, _ address: String, priority: Int) -> ConfiguredProvider {
-            ConfiguredProvider(id: ProviderID(rawValue: id), type: .openAICompatible, capabilities: [.textInput, .textGeneration], priority: priority,
-                               baseURL: URL(string: address), model: "modelo-x", secretRef: name)
+    @Test func eachProviderShowsItsHonestConnectionStatus() async throws {
+        let secrets = InMemorySecretStore()
+        try await secrets.setSecret(Secret("ant-key-exemplo-5678"), for: SecretRef(name: "provider.anthropic.apiKey"))
+        let bench = try Bench(saved: [.jev(), .anthropic(), .ollama(enabled: true), .lmStudio(enabled: false)], secrets: secrets) {
+            $0.test = { entry in
+                entry.id.rawValue == "anthropic"
+                    ? ProviderConnectionReport(providerID: entry.id, isSuccess: true, messagePtBR: "Conexão funcionando.")
+                    : ProviderConnectionReport(providerID: entry.id, isSuccess: false, failure: .rejectedKey, messagePtBR: "Chave recusada.")
+            }
         }
-        let first = mine("uma", "https://meu.exemplo/v1", priority: 9), same = mine("duas", "https://meu.exemplo/v2", priority: 5)
-        var other = mine("outra", "https://outro.exemplo/v1", priority: 1)
-        let bench = try Bench(saved: [first, same, other])
         defer { bench.end() }
         await bench.settings.show(welcome: false)
-        await bench.take("provider.model\tmodelo-y", "provider.save\t")
-        #expect(try bench.store.load().providers == [first.withModel("modelo-y"), same, other], "the key is still the same")
-        await bench.take("provider.key\tchave-inventada", "provider.save\t")
-        other.secretRef = nil
-        #expect(try bench.store.load().providers == [first.withModel("modelo-y"), same, other])
+
+        let before = await Self.providerLines(bench)
+        #expect(before.contains(.status(.plain, "Falta a chave")), "Jev has no saved key")
+        #expect(before.contains(.status(.plain, "Chave salva")), "Anthropic has a key, not tested yet")
+        #expect(before.contains(.status(.plain, "Ainda não testado")), "Ollama has no key and was not tested")
+        #expect(before.contains(.status(.plain, "Desativado")), "LM Studio is off")
+
+        // Test Anthropic -> becomes verified and persists to onboarding.json.
+        await bench.take("provider.edit:anthropic\t", "provider.edit.test\t")
+        await bench.settings.provider.activeTask?.value
+        await bench.take("provider.back\t")
+        #expect(await Self.providerLines(bench).contains(.status(.ok, "Testado e funcionando")))
+
+        // Test Ollama -> fails and shows failed status.
+        await bench.take("provider.edit:ollama\t", "provider.edit.test\t")
+        await bench.settings.provider.activeTask?.value
+        await bench.take("provider.back\t")
+        #expect(await Self.providerLines(bench).contains(.status(.bad, "Falhou no último teste")))
     }
 
-    /// OpenCode has no field for the address, but one typed for another provider waits for its return.
-    @Test func anAddressOutOfSightDoesNotHideASavedKey() async throws {
+    @Test func modelListingUsesSearchAndPicksModel() async throws {
+        let secrets = InMemorySecretStore()
+        try await secrets.setSecret(Secret("ant-key-exemplo-5678"), for: SecretRef(name: "provider.anthropic.apiKey"))
+        let transport = MockHTTPTransport()
+        let modelsURL = URL(string: "https://api.anthropic.com/v1/models?limit=1000")!
+        let payload = Data(#"{"data":[{"id":"claude-haiku-5-5"},{"id":"claude-sonnet-5"},{"id":"claude-opus-5"}]}"#.utf8)
+        transport.addResponse(HTTPResponse(statusCode: 200, headers: [:], body: payload), for: modelsURL)
+
+        let bench = try Bench(saved: [.jev(), .anthropic()], secrets: secrets, transport: transport)
+        defer { bench.end() }
+        await bench.settings.show(welcome: false)
+
+        await bench.take("provider.edit:anthropic\t", "provider.edit.models\t")
+        await bench.settings.provider.activeTask?.value
+
+        let openLines = await Self.providerLines(bench)
+        let search = openLines.first { if case .search("provider.edit.modelSearch", _, _, _, _, _, _) = $0 { true } else { false } }
+        guard case let .search(_, value, hint, ofWord, noneWord, _, choices) = search else {
+            Issue.record("expected .search control after listing models")
+            return
+        }
+        #expect(value == "claude-haiku-5-5" && hint == "Buscar modelos" && ofWord == "de" && noneWord == "Nenhum modelo encontrado.")
+        #expect(choices.map(\.value) == ["claude-haiku-5-5", "claude-opus-5", "claude-sonnet-5"])
+
+        // Selecting a model fills the model field and closes the search.
+        await bench.take("provider.edit.modelSearch\tclaude-sonnet-5", "provider.edit.save\t")
+        let saved = try #require(try bench.store.load().providers.first { $0.id.rawValue == "anthropic" })
+        #expect(saved.model == "claude-sonnet-5")
+        #expect(try bench.store.load().providers.count == 2)
+    }
+
+    @Test func keyPagesExplainWhereToGetJevAndAnthropicKeys() async throws {
         let bench = try Bench()
         defer { bench.end() }
-        await bench.take("provider.address\thttps://meu.exemplo/v1", "provider.type\tOpenCode", "provider.key\tchave-inventada", "provider.save\t",
-                         "provider.type\tQuebraGalho", "provider.address\thttps://meu.exemplo/v1", "provider.type\tOpenCode")
-        #expect(await bench.saysAKeyIsSaved)
-        await bench.take("provider.type\tanthropic", "provider.address\t", "provider.model\tclaude-exemplo", "provider.save\t", "provider.type\tOpenCode")
-        #expect(await bench.saysAKeyIsSaved, "it was typed for OpenCode, whatever the hidden address said")
+        await bench.settings.show(welcome: false)
+        _ = bench.asked.take()
+
+        // Decision warning links.
+        await bench.take("provider.keyPage:jev\t", "provider.keyPage:gemini-decision\t")
+        #expect(bench.asked.take() == ["url https://console.typesafe.ai/keys", "url https://aistudio.google.com/apikey"])
+
+        // Inside Jev editor.
+        await bench.take("provider.edit:jev\t")
+        let jevLines = await Self.providerLines(bench)
+        #expect(jevLines.contains(.row("Onde pegar a chave", "https://console.typesafe.ai/keys")))
+        await bench.take("provider.keyPage:jev\t", "provider.back\t")
+        #expect(bench.asked.take() == ["url https://console.typesafe.ai/keys"])
+
+        // Inside Anthropic editor (Haiku 5.5).
+        await bench.take("provider.edit:anthropic\t")
+        let antLines = await Self.providerLines(bench)
+        #expect(antLines.contains(.text("provider.edit.model", value: "claude-haiku-5-5", width: 260, hint: "Nome do modelo")))
+        #expect(antLines.contains(.row("Onde pegar a chave", "https://platform.claude.com/settings/keys")))
+        await bench.take("provider.keyPage:anthropic\t")
+        #expect(bench.asked.take() == ["url https://platform.claude.com/settings/keys"])
     }
 
-    @Test(arguments: [
-        ("provider.model\t ", "Escolha ou digite o modelo antes de salvar."),
-        ("provider.model\tcom espaço", "Esse nome de modelo não é aceito. Use letras, números e . _ : / @ + -, sem espaços."),
-        ("provider.address\t", "Endereço não aceito. Use https://, sem espaços. http:// só vale para este computador."),
-        ("provider.address\thttp://192.168.0.10/v1", "Endereço não aceito. Use https://, sem espaços. http:// só vale para este computador."),
-        ("provider.address\thttps://um exemplo/v1", "Endereço não aceito. Use https://, sem espaços. http:// só vale para este computador."),
-        ("provider.address\tapi.exemplo.com", "Endereço não aceito. Use https://, sem espaços. http:// só vale para este computador."),
-    ]) func whatCannotBeUsedIsSaidAndNothingIsSaved(_ change: String, _ why: String) async throws {
+    @Test func decisionWarningDisappearsOnceADecisionKeyIsSaved() async throws {
         let bench = try Bench()
         defer { bench.end() }
-        await bench.take("provider.type\topenAICompatible", "provider.model\tmodelo-x", "provider.key\tchave-inventada", change, "provider.save\t")
-        #expect(await bench.status == .status(.bad, why))
-        #expect(try bench.store.loadIfPresent() == nil)
-        #expect(try await bench.key("provider.openaicompatible.apikey") == nil)
-        #expect(bench.asked.take().isEmpty)
-        await bench.take("provider.model\tmodelo-y")
-        #expect(await bench.status == .status(.plain, "Ainda não salvo"), "until it is corrected")
+        await bench.settings.show(welcome: false)
+        #expect(await Self.providerLines(bench).contains(.group("Falta quem decide")))
+
+        await bench.take("provider.edit:jev\t", "provider.edit.key\tjev-key-exemplo-1234", "provider.edit.save\t")
+        #expect(await !Self.providerLines(bench).contains(.group("Falta quem decide")))
+
+        // Disabling the only decision provider with a key brings the warning back.
+        await bench.take("provider.toggle:jev\t0")
+        #expect(await Self.providerLines(bench).contains(.group("Falta quem decide")))
     }
 
-    @Test func aBlankKeyKeepsTheSavedOne() async throws {
-        let bench = try Bench()
+    @Test func addingCompatibleSharedKeyAndPresetProvidersPreservesExistingOnes() async throws {
+        let bench = try Bench(saved: [.jev(), .anthropic()])
         defer { bench.end() }
-        await bench.take("provider.key\tchave-inventada", "provider.save\t")
-        #expect(await bench.saysAKeyIsSaved)
-        await bench.take("provider.model\toutro", "provider.save\t")
-        #expect(try await bench.key("provider.quebragalho.apiKey") == "chave-inventada")
-        #expect(try bench.store.load().providers.first?.secretRef?.name == "provider.quebragalho.apiKey")
-        await bench.take("provider.type\tanthropic")
-        #expect(await bench.settings.lines.contains(.secret("provider.key", typed: false, hint: "")), "the other one has none")
+        await bench.settings.show(welcome: false)
+
+        // Add preset into Voice group.
+        await bench.take("provider.add\t", "provider.addPreset:openai-stt\t", "provider.back\t")
+        #expect(try bench.store.load().providers.map(\.id.rawValue) == ["jev", "anthropic", "openai-stt"])
+
+        // Add OpenAI-compatible provider into Text group.
+        await bench.take("provider.add\t", "provider.addKind:openAI\t",
+                         "provider.new.title\tMeu Servidor", "provider.new.address\thttps://meu.exemplo/v1",
+                         "provider.new.key\tmeu-segredo-1234", "provider.new.model\tmodelo-x",
+                         "provider.new.save\t", "provider.back\t")
+        #expect(try bench.store.load().providers.map(\.id.rawValue) == ["jev", "anthropic", "openai-stt", "meu-servidor"])
+        #expect(try await bench.key("provider.meu-servidor.apiKey") == "meu-segredo-1234")
+
+        // Add QuebraGalho for both decision and writing with one key.
+        await bench.take("provider.add\t", "provider.addKind:quebraGalho\t",
+                         "provider.new.key\tqg-segredo-5678", "provider.new.save\t")
+        let all = try bench.store.load().providers
+        #expect(all.contains { $0.id.rawValue == "jev" } && all.contains { $0.id.rawValue == "anthropic" })
+        #expect(all.contains { $0.id.rawValue == "quebragalho" } && all.contains { $0.id.rawValue == "quebragalho-decision" })
+        #expect(try await bench.key("provider.quebragalho.apiKey") == "qg-segredo-5678")
     }
 
-    @Test func refusingTheRiskSavesNothing() async throws {
-        let bench = try Bench { $0.acceptsClaudeRisk = { false } }
-        defer { bench.end() }
-        await bench.take("provider.type\tClaude (assinatura)", "provider.save\t")
-        #expect(await bench.status == .status(.bad, "Sem aceitar o risco, nada foi salvo."))
-        #expect(try bench.store.loadIfPresent() == nil)
-    }
-
-    private struct FullSecretStore: SecretStore {
-        func secret(for ref: SecretRef) async throws -> Secret? { nil }
-        func setSecret(_ secret: Secret, for ref: SecretRef) async throws { throw VersaillesError.system(operation: "exemplo", code: 1) }
+    private struct FailingSecretStore: SecretStore {
+        let code: Int32
+        init(code: Int32 = 1) { self.code = code }
+        func secret(for ref: SecretRef) async throws -> Secret? { throw VersaillesError.system(operation: "credential.read", code: code) }
+        func setSecret(_ secret: Secret, for ref: SecretRef) async throws { throw VersaillesError.system(operation: "credential.write", code: code) }
         func removeSecret(for ref: SecretRef) async throws {}
     }
 
-    @Test func aKeyThatWindowsDoesNotKeepUndoesTheRest() async throws {
-        let before = [ConfiguredProvider.quebraGalho(model: "modelo-x")]
-        let bench = try Bench(saved: before, secrets: FullSecretStore())
+    @Test func securityKeyNeverAppearsInLinesFilesOrErrorsAndShortKeyIsRefused() async throws {
+        let bench = try Bench(saved: [.jev(), .anthropic()])
         defer { bench.end() }
         await bench.settings.show(welcome: false)
-        await bench.take("provider.model\toutro", "provider.key\tchave-inventada", "provider.save\t")
-        #expect(await bench.status == .status(.bad, "O Windows não guardou a chave, e nada foi alterado."))
+
+        // Short key is refused.
+        await bench.take("provider.edit:anthropic\t", "provider.edit.key\tcurta", "provider.edit.save\t")
+        #expect(await Self.providerLines(bench).contains(.status(.bad, "A chave é curta demais. Confira e tente novamente.")))
+        #expect(try await bench.key("provider.anthropic.apiKey") == nil)
+
+        // Valid key is never echoed in SettingsLine, providers.json, or onboarding.json.
+        let fakeSecret = "sk-ant-segredo-inventado-987654"
+        await bench.take("provider.edit.key\t\(fakeSecret)")
+        #expect(await !SettingsLine.encode(bench.settings.lines).contains(fakeSecret))
+        await bench.take("provider.edit.save\t")
+        #expect(await !SettingsLine.encode(bench.settings.lines).contains(fakeSecret))
+        let providersJSON = try String(contentsOf: bench.store.fileURL, encoding: .utf8)
+        #expect(!providersJSON.contains(fakeSecret))
+        let onboardingURL = await bench.settings.onboardingStore.fileURL
+        if let onboardingJSON = try? String(contentsOf: onboardingURL, encoding: .utf8) {
+            #expect(!onboardingJSON.contains(fakeSecret))
+        }
+
+        // Closing the window discards an unsaved key.
+        await bench.take("provider.edit:jev\t", "provider.edit.key\tnao-salvar-1234", "window.closed\t")
+        #expect(try await bench.key("provider.jev.apiKey") == nil)
+        #expect(await bench.settings.provider.mode == .list)
+    }
+
+    @Test func aKeyThatWindowsDoesNotKeepUndoesTheRest() async throws {
+        let before = [ConfiguredProvider.jev(), ConfiguredProvider.anthropic(model: "claude-haiku-5-5")]
+        let bench = try Bench(saved: before, secrets: FailingSecretStore())
+        defer { bench.end() }
+        await bench.settings.show(welcome: false)
+        await bench.take("provider.edit:anthropic\t", "provider.edit.model\tclaude-outro",
+                         "provider.edit.key\tchave-inventada-1234", "provider.edit.save\t")
+        #expect(await Self.providerLines(bench).contains(.status(.bad, "O Windows não guardou a chave, e nada foi alterado.")))
         #expect(try bench.store.load().providers == before)
         #expect(!bench.asked.take().contains("session"))
+    }
+
+    @Test func unreadableVaultReportsCredentialManagerProblemInsteadOfMissingKey() async throws {
+        let bench = try Bench(saved: [.jev(), .anthropic()], secrets: FailingSecretStore(code: 1312))
+        defer { bench.end() }
+        await bench.settings.show(welcome: false)
+        let page = await Self.providerLines(bench)
+        #expect(!page.contains(.group("Falta quem decide")))
+        #expect(page.contains(.group("Acesso à chave")))
+        #expect(page.contains(.status(.bad, "Cofre fechado")))
     }
 
     @Test func whatCannotBeReadIsNotWrittenOver() async throws {
@@ -833,11 +824,43 @@ extension SettingsLine {
         let broken = Data("{ \"version\": 1, \"providers\": [ nada".utf8)
         try broken.write(to: bench.store.fileURL)
         await bench.settings.show(welcome: false)
-        await bench.take("provider.key\tchave-inventada", "provider.save\t")
-        guard case let .status(.bad, why) = await bench.status else { Issue.record("says nothing"); return }
-        #expect(why.contains("providers.json") && why.hasPrefix("Não deu para ler"))
+        let page = await Self.providerLines(bench)
+        #expect(page.contains { if case let .status(.bad, why) = $0 { why.contains("providers.json") && why.hasPrefix("Não deu para ler") } else { false } })
+        await bench.take("provider.toggle:jev\t0")
         #expect(try Data(contentsOf: bench.store.fileURL) == broken)
-        #expect(try await bench.key("provider.quebragalho.apiKey") == nil)
+    }
+
+    @Test func refusingClaudeRiskSavesNothing() async throws {
+        let bench = try Bench(saved: [.jev(), .anthropic()]) { $0.acceptsClaudeRisk = { false } }
+        defer { bench.end() }
+        await bench.settings.show(welcome: false)
+        await bench.take("provider.add\t", "provider.addKind:claudeCode\t", "provider.new.save\t")
+        #expect(await Self.providerLines(bench).contains(.status(.bad, "Sem aceitar o risco, nada foi salvo.")))
+        #expect(try bench.store.load().providers.map(\.id.rawValue) == ["jev", "anthropic"])
+    }
+
+    @Test func jevFreeTestIsLocalAndPaidTestIsSeparate() async throws {
+        let secrets = InMemorySecretStore()
+        try await secrets.setSecret(Secret("jev-key-exemplo-1234"), for: SecretRef(name: "provider.jev.apiKey"))
+        let paidCalls = Asked()
+        let bench = try Bench(saved: [.jev()], secrets: secrets) {
+            $0.testPaid = { entry in
+                paidCalls.note(entry.id.rawValue)
+                return ProviderConnectionReport(providerID: entry.id, isSuccess: true, messagePtBR: "Chamada real ok",
+                                                mayCostMoney: true, performedPaidCall: true)
+            }
+        }
+        defer { bench.end() }
+        await bench.settings.show(welcome: false)
+
+        await bench.take("provider.edit:jev\t", "provider.edit.test\t")
+        #expect(paidCalls.take().isEmpty, "local test never makes a paid call")
+        #expect(await Self.providerLines(bench).contains(.status(.ok, "Provedor pronto na verificação local. A API não foi consultada.")))
+
+        await bench.take("provider.edit.paidTest\t")
+        await bench.settings.provider.activeTask?.value
+        #expect(paidCalls.take() == ["jev"])
+        #expect(await Self.providerLines(bench).contains(.status(.ok, "Chamada real ok")))
     }
 
     /// A provider that answers when told to.
@@ -853,34 +876,36 @@ extension SettingsLine {
         func isAsked() async -> String? { for await model in asked { return model }; return nil }
     }
 
-    @Test func theAnswerOfTheTestComesByItselfAndUndoesNothing() async throws {
+    @Test func theAnswerOfTheTestComesByItselfAndCancelsOnEditOrClose() async throws {
+        let secrets = InMemorySecretStore()
+        try await secrets.setSecret(Secret("ant-key-exemplo-5678"), for: SecretRef(name: "provider.anthropic.apiKey"))
         let provider = SlowProvider(), shown = Asked()
-        let bench = try Bench { $0.test = { await provider.test($0) }; $0.update = { shown.note($0) } }
+        let bench = try Bench(saved: [.jev(), .anthropic()], secrets: secrets) {
+            $0.test = { await provider.test($0) }
+            $0.update = { shown.note($0) }
+        }
         defer { bench.end() }
-        await bench.take("provider.model\tmodelo-x", "provider.save\t")
-        #expect(await bench.status == .status(.plain, "Testando…"))
-        #expect(await provider.isAsked() == "modelo-x")
-        await bench.take("provider.save\t") // a second click, while it waits
-        let test = await bench.settings.provider.test
-        provider.answer.yield(false)
-        await test?.value
-        #expect(shown.take().last?.contains("Não funciona") == true)
-        #expect(try bench.store.load().providers.first?.model == "modelo-x")
-        #expect(bench.asked.take() == ["session"], "saved and tested once")
-    }
+        await bench.settings.show(welcome: false)
 
-    @Test(arguments: ["provider.model\toutro", "window.closed\t"]) func anAnswerAboutWhatIsGoneIsNotShown(_ change: String) async throws {
-        let provider = SlowProvider(), shown = Asked()
-        let bench = try Bench { $0.test = { await provider.test($0) }; $0.update = { shown.note($0) } }
-        defer { bench.end() }
-        await bench.take("provider.save\t")
+        await bench.take("provider.edit:anthropic\t", "provider.edit.model\tmodelo-x", "provider.edit.test\t")
+        #expect(await Self.providerLines(bench).contains(.status(.plain, "Testando…")))
+        #expect(await provider.isAsked() == "modelo-x")
+        await bench.take("provider.edit.test\t") // ignored while testing
+        let task = await bench.settings.provider.activeTask
+        provider.answer.yield(false)
+        await task?.value
+        #expect(shown.take().last?.contains("Não funciona") == true)
+        #expect(try bench.store.load().providers.first { $0.id.rawValue == "anthropic" }?.model == "modelo-x")
+
+        // Cancelling on close ignores late answer.
+        await bench.take("provider.edit.test\t")
         _ = await provider.isAsked()
-        let test = await bench.settings.provider.test
-        await bench.take(change)
+        let second = await bench.settings.provider.activeTask
+        await bench.take("window.closed\t")
         provider.answer.yield(true)
-        await test?.value
-        #expect(!shown.take().contains { $0.contains("unciona") })
-        #expect(await bench.settings.provider.test == nil)
+        await second?.value
+        #expect(!shown.take().contains { $0.contains("Funciona") })
+        #expect(await bench.settings.provider.activeTask == nil)
     }
 }
 

@@ -46,8 +46,12 @@ extension WindowsSessionAssembly {
                 latency: { device?.latency ?? .zero },
                 soundPlaying: { await CoreAudioPlaybackProbe().isAnySoundPlaying() }
             )
-            listening = SharedMicrophone(microphone, tail: tail, mayOpen: { device?.isThere ?? true })
+            // A recording goes on as it came, like the Mac's: the filter takes out what this computer plays, and a
+            // recording has none of it. Who spoke is still told by what plays meanwhile (`hearsARecording` below).
+            let throughTheFilter: any AudioInput = device != nil ? WindowsFilteredMicrophone(microphone) : microphone
+            listening = SharedMicrophone(throughTheFilter, tail: tail, mayOpen: { device?.isThere ?? true })
             assistantSpeakers = AssistantSpeakers(speakers, tail: tail)
+            if device == nil { VoiceInTheRoom.hearsARecording(true) }
         }
     }
 
@@ -86,8 +90,9 @@ extension WindowsSessionAssembly {
             self.lastVoiceTrouble.keep(trouble)
             return trouble.why
         }
+        dependencies.measureVoice = { await VoiceInTheRoom.measure($0, at: $1) }
         // PORT: `mayTakeWordsInDoubt`, together with the words in doubt of `CalledVoiceIO`.
-        // PORT: `stopListener` and `measureVoice`, the microphone that hears "para" in a long action, and whether a voice was in the room.
+        // PORT: `stopListener`, the microphone that hears "para" in a long action.
     }
 
     /// The same `VoiceTrouble` Settings already keeps: why the voice failed, in the words of the pill.
@@ -147,6 +152,7 @@ extension WindowsSessionAssembly {
         let test = stateLock.withLock { self.test }
         let elsewhere = await registry.speechToTextProvider()
         let speechToText = test.recognizer ?? onThisComputer(elsewhere) ?? UnavailableSpeechToTextProvider()
+        VoiceInTheRoom.compareWords(with: speechToText)
         let textToSpeech = await registry.textToSpeechProvider() ?? WindowsSapiTextToSpeechProvider()
         let called = CalledVoiceIO(VoicePipeline(dependencies: .init(
             audioInput: listening.requests,

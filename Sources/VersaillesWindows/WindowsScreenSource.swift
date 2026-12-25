@@ -1,33 +1,63 @@
+import CWinNative
 import CWinUIA
 import Foundation
 import WinSDK
 import VersaillesCore
 import VersaillesPlatform
 
+// MARK: What a picture must not show
+
+/// A window the person sees, or part of it.
+struct ShownWindow {
+    var handle: HWND
+    var frame: Rect
+    var app: AppRef
+    var kind: String
+    /// Something behind it may show through.
+    var isSeeThrough: Bool
+}
+
+/// From front to back.
+func shownWindows() -> [ShownWindow] {
+    collectWindows().compactMap { window in
+        guard window.isVisible, window.frame.size.width > 0, window.frame.size.height > 0, !IsIconic(window.handle) else { return nil }
+        // One of another desktop, or a Store app put to sleep, is as visible as the others.
+        var cloaked: DWORD = 0
+        _ = DwmGetWindowAttribute(window.handle, DWORD(DWMWA_CLOAKED.rawValue), &cloaked, DWORD(MemoryLayout<DWORD>.size))
+        guard cloaked == 0 else { return nil }
+        return ShownWindow(handle: window.handle, frame: window.frame, app: window.appRef, kind: windowClass(window.handle),
+                           isSeeThrough: GetWindowLongPtrW(window.handle, GWL_EXSTYLE) & LONG_PTR(WS_EX_LAYERED) != 0)
+    }
+}
+
+/// What is painted over because of whose window it is (`CaptureExclusion`), and the windows whose password fields are still to
+/// be found. What another window covers is left alone, unless that window may be see-through, or is `absent` from the picture:
+/// what is behind it shows there.
+func hidden(among windows: [ShownWindow], absent: Set<HWND> = [], excludeOwnWindows: Bool) -> (rects: [Rect], toAsk: [HWND]) {
+    var covers: [Rect] = [], rects: [Rect] = [], toAsk: [HWND] = []
+    for window in windows where !absent.contains(window.handle) {
+        let shown = covers.reduce([window.frame]) { left, cover in left.flatMap { uncovered($0, by: cover) } }
+        if CaptureExclusion.leavesOut(
+            processID: window.app.pid, bundleIdentifier: window.app.bundleID, name: window.app.name,
+            ownProcessID: OwnWindows.process, ownBundleIdentifier: OwnWindows.program, excludeOwnWindows: excludeOwnWindows
+        ) {
+            rects += shown
+            continue
+        }
+        // The desktop and its bar have nothing to type in.
+        if !shown.isEmpty, !["Shell_TrayWnd", "Progman"].contains(window.kind) { toAsk.append(window.handle) }
+        if !window.isSeeThrough { covers.append(window.frame) }
+    }
+    return (rects, toAsk)
+}
+
 /// What is painted over in every picture: the password fields of the windows that show, and the windows of password managers.
-/// What another window covers is left alone, unless that window may be see-through.
 ///
 /// Asked for each picture, and not kept up to date meanwhile: that read the window in front once a second, a tenth of a
 /// processor for as long as the app was open, and scrambled the rows that `WindowsAccessibilityReader` was reading.
 func hiddenRects() -> [Rect] {
-    // Front to back: `covers` is what is in front of the window being looked at.
-    var covers: [Rect] = [], hidden: [Rect] = [], toAsk: [HWND] = []
-    for window in collectWindows() where window.isVisible && window.frame.size.width > 0 && window.frame.size.height > 0 {
-        // One of another desktop, or a Store app put to sleep, is as visible as the others.
-        var cloaked: DWORD = 0
-        _ = DwmGetWindowAttribute(window.handle, DWORD(DWMWA_CLOAKED.rawValue), &cloaked, DWORD(MemoryLayout<DWORD>.size))
-        guard cloaked == 0, !IsIconic(window.handle) else { continue }
-        let shown = covers.reduce([window.frame]) { left, cover in left.flatMap { uncovered($0, by: cover) } }
-        let app = window.appRef
-        if KnownApplications.isPasswordManager(app.bundleID, name: app.name) {
-            hidden += shown
-            continue
-        }
-        // The desktop and its bar have nothing to type in.
-        if !shown.isEmpty, !["Shell_TrayWnd", "Progman"].contains(windowClass(window.handle)) { toAsk.append(window.handle) }
-        if GetWindowLongPtrW(window.handle, GWL_EXSTYLE) & LONG_PTR(WS_EX_LAYERED) == 0 { covers.append(window.frame) }
-    }
-    return hidden + passwordFields(in: toAsk)
+    let hidden = hidden(among: shownWindows(), excludeOwnWindows: false)
+    return hidden.rects + passwordFields(in: hidden.toAsk)
 }
 
 /// Asked of all at the same time: each is another program, which takes from 1 to 250 ms.
@@ -54,30 +84,194 @@ func uncovered(_ rect: Rect, by cover: Rect) -> [Rect] {
         Rect(x: common.maxX, y: common.minY, width: rect.maxX - common.maxX, height: common.size.height),
     ].filter { $0.size.width > 0 && $0.size.height > 0 }
 }
-import CWinNative
 
-/// Screen capture on Windows via GDI `BitBlt` + `GetDIBits`, encoded with
-/// WIC (PNG/JPEG). Points are pixels: the frame size is the encoded image
-/// size before any `maxDimension` downscale, and `scale` is the ratio
-/// between the two. Password fields and password managers (`hiddenRects`)
-/// are painted opaque before encoding so credentials never reach a provider.
-public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
-    private struct RawCapture {
-        var rgba: [UInt8]
-        var width: Int
-        var height: Int
-        var displayIndex: Int
-        var originX: Int32
-        var originY: Int32
-        var fullWidth: Int32
-        var fullHeight: Int32
+/// The windows of Versailles: Settings and what it opens, besides the bar and the balloons.
+enum OwnWindows {
+    static let process = ProcessInfo.processInfo.processIdentifier
+    static let program = processAppRef(pid: process).bundleID
+    private static let turn = NSLock()
+
+    /// Windows itself leaves them out of the picture `take` makes, with what is behind them in their place, and the person goes
+    /// on seeing them. Only meanwhile: they can still be shown in a call, or photographed by the person. `take` gets the ones
+    /// that are out; a Windows from before 2020 refuses, and those are painted over like the rest.
+    static func leftOut<Picture>(_ windows: [HWND], _ take: (Set<HWND>) throws -> Picture) rethrows -> Picture {
+        try turn.withLock {
+            var out: Set<HWND> = [], changed: [(window: HWND, before: DWORD)] = []
+            for window in windows {
+                var before: DWORD = 0
+                _ = GetWindowDisplayAffinity(window, &before)
+                if before != DWORD(WDA_EXCLUDEFROMCAPTURE) {
+                    guard SetWindowDisplayAffinity(window, DWORD(WDA_EXCLUDEFROMCAPTURE)) else { continue }
+                    changed.append((window, before))
+                }
+                out.insert(window)
+            }
+            defer { for (window, before) in changed { _ = SetWindowDisplayAffinity(window, before) } }
+            // It is so from the next time Windows draws the screen.
+            if !changed.isEmpty { _ = DwmFlush() }
+            return try take(out)
+        }
+    }
+}
+
+// MARK: When there is no screen to picture
+
+extension ScreenOutOfReach {
+    /// Asked of Windows, before every reading and picture.
+    static func now() -> ScreenOutOfReach? {
+        reason(isLocked: versailles_win_is_locked() != 0, desktop: inputDesktop(), front: GetForegroundWindow().map(windowClass))
     }
 
+    /// `desktop`: the one that has the keyboard and shows, nil when no program may open it. `front`: the kind of the window in front.
+    static func reason(isLocked: Bool, desktop: String?, front: String?) -> ScreenOutOfReach? {
+        if isLocked || desktop == "Screen-saver" { return .locked }
+        // The permission window dims the screen because it is alone in a desktop of its own, as Ctrl+Alt+Del is.
+        guard let desktop, desktop != "Winlogon" else { return .systemWindow }
+        // The ones that ask for a password, and that one too where Windows was told not to dim the screen for it.
+        return front == "Credential Dialog Xaml Host" ? .systemWindow : nil
+    }
+
+    private static func inputDesktop() -> String? {
+        guard let desktop = OpenInputDesktop(0, false, DWORD(DESKTOP_READOBJECTS)) else {
+            // Any other refusal is of a process with no screen at all, a service.
+            return GetLastError() == DWORD(ERROR_ACCESS_DENIED) ? nil : ""
+        }
+        defer { _ = CloseDesktop(desktop) }
+        var name = [WCHAR](repeating: 0, count: 64), needed: DWORD = 0
+        _ = GetUserObjectInformationW(desktop, UOI_NAME, &name, DWORD(name.count * MemoryLayout<WCHAR>.size), &needed)
+        return String(decoding: name.prefix { $0 != 0 }, as: UTF16.self)
+    }
+}
+
+// MARK: The picture
+
+/// The pixels of a part of the screen, from the top: blue, green, red and a byte with nothing.
+final class ScreenPixels {
+    let frame: RECT
+    let width: Int32, height: Int32
+    let dc: HDC
+    private let bitmap: HBITMAP
+    private let bytes: UnsafeMutableRawPointer
+    var buffer: UnsafeRawBufferPointer { UnsafeRawBufferPointer(start: bytes, count: Int(width) * Int(height) * 4) }
+
+    init(_ frame: RECT) throws {
+        self.frame = frame
+        (width, height) = (frame.right - frame.left, frame.bottom - frame.top)
+        guard width > 0, height > 0 else { throw VersaillesError.system(operation: "capture.empty", code: 0) }
+        guard let dc = CreateCompatibleDC(nil) else { throw VersaillesError.system(operation: "capture.createDC", code: lastWin32Error()) }
+        var info = BITMAPINFO()
+        info.bmiHeader.biSize = DWORD(MemoryLayout<BITMAPINFOHEADER>.size)
+        info.bmiHeader.biWidth = width
+        info.bmiHeader.biHeight = -height // from the top
+        info.bmiHeader.biPlanes = 1
+        info.bmiHeader.biBitCount = 32
+        var bytes: UnsafeMutableRawPointer?
+        guard let bitmap = CreateDIBSection(dc, &info, UINT(DIB_RGB_COLORS), &bytes, nil, 0), let bytes else {
+            let code = lastWin32Error()
+            _ = DeleteDC(dc)
+            throw VersaillesError.system(operation: "capture.createBitmap", code: code)
+        }
+        (self.dc, self.bitmap, self.bytes) = (dc, bitmap, bytes)
+        _ = SelectObject(dc, bitmap)
+    }
+
+    deinit {
+        _ = DeleteDC(dc)
+        _ = DeleteObject(bitmap)
+    }
+
+    func takeScreen() throws {
+        guard let screen = GetDC(nil) else { throw VersaillesError.system(operation: "capture.getDC", code: lastWin32Error()) }
+        defer { _ = ReleaseDC(nil, screen) }
+        guard BitBlt(dc, 0, 0, width, height, screen, frame.left, frame.top, DWORD(SRCCOPY)) else {
+            throw VersaillesError.system(operation: "capture.bitBlt", code: lastWin32Error())
+        }
+        _ = GdiFlush()
+    }
+
+    /// Only the window's own content: what is over it on the screen is not in the picture. When Windows refuses there is no
+    /// picture, instead of one of the screen.
+    func take(_ window: HWND) throws {
+        guard PrintWindow(window, dc, 0x2 /* PW_RENDERFULLCONTENT */) else {
+            throw VersaillesError.system(operation: "capture.printWindow", code: lastWin32Error())
+        }
+        _ = GdiFlush()
+    }
+
+    /// Covers each part of the screen with one flat colour.
+    func paint(_ rects: [Rect]) {
+        guard let brush = CreateSolidBrush(0x001C_1818) else { return }
+        defer { _ = DeleteObject(brush) }
+        for rect in rects {
+            var part = RECT(left: Self.whole(rect.minX.rounded(.down)) - frame.left, top: Self.whole(rect.minY.rounded(.down)) - frame.top,
+                            right: Self.whole(rect.maxX.rounded(.up)) - frame.left, bottom: Self.whole(rect.maxY.rounded(.up)) - frame.top)
+            _ = FillRect(dc, &part, brush)
+        }
+        _ = GdiFlush()
+    }
+
+    /// Far outside any screen, and still room to subtract from.
+    private static func whole(_ value: Double) -> Int32 { Int32(min(max(value, -1_000_000_000), 1_000_000_000)) }
+
+    /// The arrow, with its point where it is on the screen.
+    func drawCursor() {
+        var info = CURSORINFO(), icon = ICONINFO()
+        info.cbSize = DWORD(MemoryLayout<CURSORINFO>.size)
+        guard GetCursorInfo(&info), info.flags == DWORD(CURSOR_SHOWING), GetIconInfo(info.hCursor, &icon) else { return }
+        defer { for part in [icon.hbmMask, icon.hbmColor] { if let part { _ = DeleteObject(part) } } }
+        _ = DrawIconEx(dc, info.ptScreenPos.x - frame.left - Int32(icon.xHotspot), info.ptScreenPos.y - frame.top - Int32(icon.yHotspot),
+                       info.hCursor, 0, 0, 0, nil, UINT(DI_NORMAL))
+    }
+
+    /// The same picture with `maxDimension` pixels at the most on its longest side. Every point of the screen counts in it: with
+    /// one taken and the next ones skipped, the strokes of small letters are lost.
+    func reduced(maxDimension: Int) throws -> ScreenPixels {
+        let scale = Double(maxDimension) / Double(max(width, height))
+        guard maxDimension > 0, scale < 1 else { return self }
+        let small = try ScreenPixels(RECT(left: 0, top: 0, right: max(1, Int32((Double(width) * scale).rounded())),
+                                          bottom: max(1, Int32((Double(height) * scale).rounded()))))
+        _ = SetStretchBltMode(small.dc, HALFTONE)
+        _ = SetBrushOrgEx(small.dc, 0, 0, nil) // what that mode asks for
+        guard StretchBlt(small.dc, 0, 0, small.width, small.height, dc, 0, 0, width, height, DWORD(SRCCOPY)) else {
+            throw VersaillesError.system(operation: "capture.reduce", code: lastWin32Error())
+        }
+        _ = GdiFlush()
+        return small
+    }
+
+    /// As a file wants them: red comes first, and nothing is see-through.
+    var rgba: [UInt8] {
+        buffer.bindMemory(to: UInt32.self).map { ($0 & 0xFF) << 16 | $0 & 0xFF00 | $0 >> 16 & 0xFF | 0xFF00_0000 }.withUnsafeBytes(Array.init)
+    }
+
+    /// The file a model gets. Where Windows cannot make it, a PNG made here, larger, instead of none.
+    func encoded(_ format: CaptureFormat) -> ImagePayload {
+        let (kind, type, quality): (Int32, String, Float) = switch format {
+        case .png: (0, "image/png", 0)
+        case let .jpeg(quality): (1, "image/jpeg", Float(quality))
+        }
+        let rgba = rgba
+        var file: UnsafeMutablePointer<UInt8>?, count = 0
+        let status = versailles_win_encode_image(rgba, width, height, kind, quality, &file, &count)
+        defer { versailles_win_free(file) }
+        let made = status == 0 && count > 0 ? file.map { Data(bytes: $0, count: count) } : nil
+        return ImagePayload(data: made ?? PNGEncoder.encodeRGBA(width: Int(width), height: Int(height), rgba: rgba),
+                            mimeType: made == nil ? "image/png" : type, pixelWidth: Int(width), pixelHeight: Int(height))
+    }
+}
+
+/// Pictures of the screen. Points are pixels: the frame has the size of the display, and `scale` is how many of them each pixel
+/// of the encoded image stands for. What must not be seen (`hidden`) is painted over before anything else is done with it.
+public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
     private let lock = NSLock()
     private var activity: CaptureActivity = .idle
     private var nextFrameID: UInt64 = 1
+    private let away: @Sendable () -> ScreenOutOfReach?
 
-    public init() {}
+    public convenience init() { self.init(outOfReach: ScreenOutOfReach.now) }
+    init(outOfReach: @escaping @Sendable () -> ScreenOutOfReach?) { away = outOfReach }
+
+    public var outOfReach: ScreenOutOfReach? { away() }
 
     public func displays() async throws -> [DisplayInfo] {
         let monitors = collectDisplays()
@@ -92,8 +286,8 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
     }
 
     public func capture(_ config: CaptureConfiguration) async throws -> ScreenFrame {
-        let raw = try captureRaw(config)
-        return makeFrame(raw, config: config, changeRatio: nil)
+        let (pixels, display) = try take(config)
+        return try frame(of: pixels, display: display, maxDimension: config.maxDimension, format: config.format)
     }
 
     public func frames(_ config: CaptureConfiguration) -> AsyncThrowingStream<ScreenFrame, Error> {
@@ -102,18 +296,14 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
                 var previous: [UInt8]?
                 do {
                     while !Task.isCancelled {
-                        let raw = try captureRaw(config)
-                        var ratio: Double?
-                        if let prior = previous {
-                            ratio = Self.sampledChangeRatio(prior, raw.rgba)
-                            if let ratio, ratio < config.changeThreshold {
-                                previous = raw.rgba
-                                try await sleep(for: config)
-                                continue
-                            }
+                        let (pixels, display) = try take(config)
+                        let sample = stride(from: 0, to: pixels.buffer.count, by: 251).map { pixels.buffer[$0] }
+                        let ratio = previous.map { Self.changeRatio($0, sample) }
+                        previous = sample
+                        if ratio.map({ $0 >= config.changeThreshold }) ?? true {
+                            continuation.yield(try frame(of: pixels, display: display, maxDimension: config.maxDimension,
+                                                         format: config.format, changeRatio: ratio))
                         }
-                        previous = raw.rgba
-                        continuation.yield(makeFrame(raw, config: config, changeRatio: ratio))
                         try await sleep(for: config)
                     }
                     continuation.finish()
@@ -129,250 +319,77 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         lock.withLock { activity = level }
     }
 
-    private func currentActivity() -> CaptureActivity {
-        lock.withLock { activity }
-    }
-
     private func sleep(for config: CaptureConfiguration) async throws {
-        let fps = currentActivity() == .active ? config.activeFPS : config.idleFPS
+        let fps = lock.withLock { activity } == .active ? config.activeFPS : config.idleFPS
         let seconds = fps > 0 ? 1.0 / fps : 0.25
         try await Task.sleep(nanoseconds: UInt64(min(seconds, 5) * 1_000_000_000))
     }
 
-    private func makeFrame(_ raw: RawCapture, config: CaptureConfiguration, changeRatio: Double?) -> ScreenFrame {
-        let (rgba, width, height) = Self.downscaled(raw, maxDimension: config.maxDimension)
-        let (payload, mimeType) = Self.encode(rgba: rgba, width: width, height: height, format: config.format)
+    /// The whole of one display, without what must not be seen. The windows are listed before the picture and after it, as on the
+    /// Mac: one that closed, or moved, right after it is still in it.
+    func take(_ config: CaptureConfiguration) throws -> (ScreenPixels, DisplayID) {
+        if let reason = outOfReach { throw reason }
+        let displays = collectDisplays()
+        guard !displays.isEmpty else { throw VersaillesError.system(operation: "capture.displays", code: lastWin32Error()) }
+        let index = config.display.map { Int($0.rawValue) - 1 } ?? displays.firstIndex { $0.isPrimary } ?? 0
+        guard displays.indices.contains(index) else {
+            throw VersaillesError.invalidInput("No display matches DisplayID \(index + 1)")
+        }
+        let display = displays[index]
+        let pixels = try ScreenPixels(RECT(left: display.left, top: display.top, right: display.left + display.width, bottom: display.top + display.height))
+        let before = shownWindows()
+        let own = config.excludeOwnWindows ? before.filter { $0.app.pid == OwnWindows.process }.map(\.handle) : []
+        let absent = try OwnWindows.leftOut(own) { absent in
+            try pixels.takeScreen()
+            return absent
+        }
+        // A picture of the lock, or of nothing.
+        if let reason = outOfReach { throw reason }
+        let after = hidden(among: shownWindows(), absent: absent, excludeOwnWindows: config.excludeOwnWindows)
+        pixels.paint(hidden(among: before, absent: absent, excludeOwnWindows: config.excludeOwnWindows).rects
+            + after.rects + passwordFields(in: after.toAsk))
+        if config.showsCursor { pixels.drawCursor() }
+        return (pixels, DisplayID(rawValue: UInt32(index + 1)))
+    }
+
+    private func frame(of pixels: ScreenPixels, display: DisplayID, maxDimension: Int, format: CaptureFormat, changeRatio: Double? = nil) throws -> ScreenFrame {
+        let image = try pixels.reduced(maxDimension: maxDimension).encoded(format)
         let id = lock.withLock { () -> UInt64 in
-            let current = nextFrameID
-            nextFrameID += 1
-            return current
+            defer { nextFrameID += 1 }
+            return nextFrameID
         }
         return ScreenFrame(
             id: id,
-            display: DisplayID(rawValue: UInt32(raw.displayIndex + 1)),
+            display: display,
             capturedAt: Date(),
-            frameInPoints: Rect(x: Double(raw.originX), y: Double(raw.originY), width: Double(raw.fullWidth), height: Double(raw.fullHeight)),
-            scale: width > 0 ? Double(raw.width) / Double(width) : 1,
-            image: ImagePayload(data: payload, mimeType: mimeType, pixelWidth: width, pixelHeight: height),
+            frameInPoints: Rect(x: Double(pixels.frame.left), y: Double(pixels.frame.top), width: Double(pixels.width), height: Double(pixels.height)),
+            scale: Double(pixels.width) / Double(image.pixelWidth),
+            image: image,
             changeRatio: changeRatio
         )
-    }
-
-    /// Encodes RGBA8 pixels through WIC; PNG falls back to the in-tree
-    /// encoder when WIC fails, and a failed JPEG degrades to PNG rather
-    /// than emitting an empty payload.
-    private static func encode(rgba: [UInt8], width: Int, height: Int, format: CaptureFormat) -> (Data, String) {
-        let (wicFormat, mimeType, quality): (Int32, String, Float) = switch format {
-        case .jpeg(let requested): (1, "image/jpeg", Float(requested))
-        case .png: (0, "image/png", 0)
-        }
-        var outData: UnsafeMutablePointer<UInt8>?
-        var outSize = 0
-        let status = rgba.withUnsafeBufferPointer { buffer in
-            versailles_win_encode_image(
-                buffer.baseAddress, Int32(width), Int32(height), wicFormat, quality, &outData, &outSize
-            )
-        }
-        if status == 0, let outData, outSize > 0 {
-            let data = Data(bytes: outData, count: outSize)
-            versailles_win_free(outData)
-            return (data, mimeType)
-        }
-        if let outData { versailles_win_free(outData) }
-        return (PNGEncoder.encodeRGBA(width: width, height: height, rgba: rgba), "image/png")
-    }
-
-    /// Paints each screen-space rect opaque `(0x18, 0x18, 0x1C, 0xFF)` into
-    /// the capture, clipped to `[originX, originY) + (width, height)`.
-    public static func maskRects(_ rects: [Rect], in rgba: inout [UInt8], width: Int, height: Int, originX: Int32, originY: Int32) {
-        guard !rects.isEmpty, width > 0, height > 0, rgba.count >= width * height * 4 else { return }
-        for rect in rects {
-            let x0 = max(0, Int(rect.minX.rounded(.down)) - Int(originX))
-            let y0 = max(0, Int(rect.minY.rounded(.down)) - Int(originY))
-            let x1 = min(width, Int(rect.maxX.rounded(.up)) - Int(originX))
-            let y1 = min(height, Int(rect.maxY.rounded(.up)) - Int(originY))
-            guard x0 < x1, y0 < y1 else { continue }
-            for y in y0..<y1 {
-                var index = (y * width + x0) * 4
-                for _ in x0..<x1 {
-                    rgba[index] = 0x18
-                    rgba[index + 1] = 0x18
-                    rgba[index + 2] = 0x1C
-                    rgba[index + 3] = 0xFF
-                    index += 4
-                }
-            }
-        }
-    }
-
-    private func captureRaw(_ config: CaptureConfiguration) throws -> RawCapture {
-        let monitors = collectDisplays()
-        guard !monitors.isEmpty else {
-            throw VersaillesError.system(operation: "capture.displays", code: lastWin32Error())
-        }
-        var index = monitors.firstIndex(where: { $0.isPrimary }) ?? 0
-        if let display = config.display, display.rawValue >= 1, Int(display.rawValue - 1) < monitors.count {
-            index = Int(display.rawValue - 1)
-        }
-        let monitor = monitors[index]
-        let width = Int(monitor.width)
-        let height = Int(monitor.height)
-        guard width > 0, height > 0 else {
-            throw VersaillesError.system(operation: "capture.emptyDisplay", code: 0)
-        }
-        var raw = try captureRawRect(
-            originX: monitor.left, originY: monitor.top,
-            width32: monitor.width, height32: monitor.height,
-            displayIndex: index, showsCursor: config.showsCursor
-        )
-        Self.maskRects(hiddenRects(), in: &raw.rgba, width: raw.width, height: raw.height, originX: raw.originX, originY: raw.originY)
-        return raw
     }
 
     /// Captures only one window's rectangle. Scoped (--app-pid) runs use
     /// this so a provider never receives the rest of the monitor.
     public func captureWindow(pid: Int32, maxDimension: Int, format: CaptureFormat = .png) throws -> ScreenFrame {
-        guard let window = largestVisibleWindow(pid: pid), window.frame.size.width > 0, window.frame.size.height > 0 else {
-            throw VersaillesError.system(operation: "capture.window", code: 0)
-        }
-        let monitors = collectDisplays()
-        let center = window.frame.center
-        let displayIndex = monitors.firstIndex(where: { monitor in
-            center.x >= Double(monitor.left) && center.x < Double(monitor.left + monitor.width)
-                && center.y >= Double(monitor.top) && center.y < Double(monitor.top + monitor.height)
-        }) ?? 0
-        var raw = try captureRawRect(
-            originX: Int32(window.frame.origin.x.rounded()),
-            originY: Int32(window.frame.origin.y.rounded()),
-            width32: Int32(window.frame.size.width.rounded()),
-            height32: Int32(window.frame.size.height.rounded()),
-            displayIndex: displayIndex,
-            window: window.handle
-        )
+        if let reason = outOfReach { throw reason }
+        guard let window = largestVisibleWindow(pid: pid) else { throw VersaillesError.system(operation: "capture.window", code: 0) }
+        let displays = collectDisplays(), center = window.frame.center
+        let index = displays.firstIndex { display in
+            center.x >= Double(display.left) && center.x < Double(display.left + display.width)
+                && center.y >= Double(display.top) && center.y < Double(display.top + display.height)
+        } ?? 0
+        let left = Int32(window.frame.minX.rounded()), top = Int32(window.frame.minY.rounded())
+        let pixels = try ScreenPixels(RECT(left: left, top: top, right: left + Int32(window.frame.size.width.rounded()),
+                                           bottom: top + Int32(window.frame.size.height.rounded())))
+        try pixels.take(window.handle)
         // Of the window itself: what covers it is not in the picture.
-        Self.maskRects(passwordFields(in: [window.handle]), in: &raw.rgba, width: raw.width, height: raw.height, originX: raw.originX, originY: raw.originY)
-        let config = CaptureConfiguration(display: nil, maxDimension: maxDimension, format: format, idleFPS: 1, activeFPS: 2, changeThreshold: 0, excludeOwnWindows: false, showsCursor: false)
-        return makeFrame(raw, config: config, changeRatio: nil)
+        pixels.paint(passwordFields(in: [window.handle]))
+        return try frame(of: pixels, display: DisplayID(rawValue: UInt32(index + 1)), maxDimension: maxDimension, format: format)
     }
 
-    private func captureRawRect(originX: Int32, originY: Int32, width32: Int32, height32: Int32, displayIndex: Int, window: HWND? = nil, showsCursor: Bool = false) throws -> RawCapture {
-        let width = Int(width32)
-        let height = Int(height32)
-        guard let screenDC = GetDC(nil) else {
-            throw VersaillesError.system(operation: "capture.getDC", code: lastWin32Error())
-        }
-        defer { _ = ReleaseDC(nil, screenDC) }
-        guard let memoryDC = CreateCompatibleDC(screenDC) else {
-            throw VersaillesError.system(operation: "capture.createDC", code: lastWin32Error())
-        }
-        defer { _ = DeleteDC(memoryDC) }
-        guard let bitmap = CreateCompatibleBitmap(screenDC, Int32(width), Int32(height)) else {
-            throw VersaillesError.system(operation: "capture.createBitmap", code: lastWin32Error())
-        }
-        defer { _ = DeleteObject(bitmap) }
-        _ = SelectObject(memoryDC, bitmap)
-        if let window {
-            // Render only this window's own content (PW_RENDERFULLCONTENT):
-            // windows overlapping it on screen must never reach the
-            // provider. Refuse on failure instead of falling back to
-            // visible-screen pixels.
-            guard PrintWindow(window, memoryDC, 0x2) else {
-                throw VersaillesError.system(operation: "capture.printWindow", code: lastWin32Error())
-            }
-        } else {
-            guard BitBlt(memoryDC, 0, 0, Int32(width), Int32(height), screenDC, originX, originY, DWORD(SRCCOPY)) else {
-                throw VersaillesError.system(operation: "capture.bitBlt", code: lastWin32Error())
-            }
-        }
-        if showsCursor {
-            Self.drawCursor(into: memoryDC, originX: originX, originY: originY)
-        }
-
-        var info = BITMAPINFO()
-        info.bmiHeader.biSize = DWORD(MemoryLayout<BITMAPINFOHEADER>.size)
-        info.bmiHeader.biWidth = Int32(width)
-        info.bmiHeader.biHeight = Int32(height) // positive: bottom-up rows
-        info.bmiHeader.biPlanes = 1
-        info.bmiHeader.biBitCount = 32
-        info.bmiHeader.biCompression = DWORD(BI_RGB)
-        var bgra = [UInt8](repeating: 0, count: width * height * 4)
-        let lines = bgra.withUnsafeMutableBufferPointer { buffer in
-            GetDIBits(memoryDC, bitmap, 0, DWORD(height), buffer.baseAddress, &info, DWORD(DIB_RGB_COLORS))
-        }
-        guard lines == UINT(height) else {
-            throw VersaillesError.system(operation: "capture.getDIBits", code: lastWin32Error())
-        }
-
-        // GetDIBits returns BGRA rows bottom-up; flip to top-down RGBA.
-        var rgba = [UInt8](repeating: 0, count: bgra.count)
-        let rowBytes = width * 4
-        for row in 0..<height {
-            let sourceRow = height - 1 - row
-            for column in 0..<width {
-                let source = sourceRow * rowBytes + column * 4
-                let target = row * rowBytes + column * 4
-                rgba[target] = bgra[source + 2]
-                rgba[target + 1] = bgra[source + 1]
-                rgba[target + 2] = bgra[source]
-                rgba[target + 3] = 0xFF // GDI leaves the alpha byte undefined
-            }
-        }
-        return RawCapture(
-            rgba: rgba, width: width, height: height, displayIndex: displayIndex,
-            originX: originX, originY: originY, fullWidth: width32, fullHeight: height32
-        )
-    }
-
-    /// Draws the system cursor onto the capture DC, offset so its hotspot
-    /// lands on the cursor's screen position relative to the capture origin.
-    private static func drawCursor(into dc: HDC, originX: Int32, originY: Int32) {
-        var info = CURSORINFO()
-        info.cbSize = DWORD(MemoryLayout<CURSORINFO>.size)
-        guard GetCursorInfo(&info), info.flags == DWORD(CURSOR_SHOWING) else { return }
-        var icon = ICONINFO()
-        guard GetIconInfo(info.hCursor, &icon) else { return }
-        defer {
-            if let mask = icon.hbmMask { _ = DeleteObject(mask) }
-            if let color = icon.hbmColor { _ = DeleteObject(color) }
-        }
-        let x = Int(info.ptScreenPos.x) - Int(originX) - Int(icon.xHotspot)
-        let y = Int(info.ptScreenPos.y) - Int(originY) - Int(icon.yHotspot)
-        _ = DrawIconEx(dc, Int32(x), Int32(y), info.hCursor, 0, 0, 0, nil, DWORD(DI_NORMAL))
-    }
-
-    private static func downscaled(_ raw: RawCapture, maxDimension: Int) -> ([UInt8], Int, Int) {
-        guard maxDimension > 0, max(raw.width, raw.height) > maxDimension else {
-            return (raw.rgba, raw.width, raw.height)
-        }
-        let scale = Double(maxDimension) / Double(max(raw.width, raw.height))
-        let width = max(1, Int(Double(raw.width) * scale))
-        let height = max(1, Int(Double(raw.height) * scale))
-        var output = [UInt8](repeating: 0, count: width * height * 4)
-        for y in 0..<height {
-            let sourceY = min(raw.height - 1, Int(Double(y) / scale))
-            for x in 0..<width {
-                let sourceX = min(raw.width - 1, Int(Double(x) / scale))
-                let source = (sourceY * raw.width + sourceX) * 4
-                let target = (y * width + x) * 4
-                output[target] = raw.rgba[source]
-                output[target + 1] = raw.rgba[source + 1]
-                output[target + 2] = raw.rgba[source + 2]
-                output[target + 3] = raw.rgba[source + 3]
-            }
-        }
-        return (output, width, height)
-    }
-
-    private static func sampledChangeRatio(_ previous: [UInt8], _ current: [UInt8]) -> Double {
+    private static func changeRatio(_ previous: [UInt8], _ current: [UInt8]) -> Double {
         guard previous.count == current.count, !current.isEmpty else { return 1 }
-        var sampled = 0
-        var changed = 0
-        var index = 0
-        while index < current.count {
-            sampled += 1
-            if previous[index] != current[index] { changed += 1 }
-            index += 251
-        }
-        return sampled > 0 ? Double(changed) / Double(sampled) : 0
+        return Double(zip(previous, current).count { $0 != $1 }) / Double(current.count)
     }
 }

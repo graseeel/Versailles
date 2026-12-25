@@ -125,8 +125,8 @@ struct ItemDeletion {
     func action(_ way: Way, on screen: AccessibilitySnapshot) -> Action? {
         switch way {
         case .own: return Self.ownAction(of: row, on: screen)
-        // The menu takes whatever is chosen, where the focus is. In Windows nobody presses the ones of other applications.
-        case .menu: return system == .mac && isAlone && isWhereTheMenuActs ? .performElementAction(row.id, name: menuAction) : nil
+        // The menu takes whatever is chosen, where the focus is. The Explorer of Windows has none to press.
+        case .menu: return !(system == .windows && KnownApplications.isExplorer(app.bundleID)) && isAlone && isWhereTheMenuActs ? .performElementAction(row.id, name: menuAction) : nil
         // The guard of the key says where it would land (`DeletingKeyGuard`). In Windows it is Del: Backspace goes back a folder.
         case .key:
             guard isAlone, DeletingKeyGuard.landing(for: row, in: screen) != nil else { return nil }

@@ -17,7 +17,7 @@ extension WindowsSessionAssembly {
             readAgain: { [accessibility] in await StepReread.of($0, on: $1, with: accessibility) })
         dependencies.frontWaiter = WindowsFrontApplicationWaiter()
         dependencies.openApplications = WindowsOpenApplications()
-        // PORT: `newItemMenuProbe`, whether Ctrl+N makes a note, a document or a window in an application.
+        dependencies.newItemMenuProbe = WindowsNewItemMenuProbe()
         // To know that a copy worked before it is pasted.
         dependencies.clipboardChanges = { Int(GetClipboardSequenceNumber()) }
     }
@@ -26,7 +26,7 @@ extension WindowsSessionAssembly {
         // The planner is told which of the apps named in the request exist here and whether they are open.
         engine.citedApplications = CitedApplicationFinder(
             applications: applications, openBundleIDs: { WindowsApplicationController.openIdentities() })
-        // PORT: `menuCommand` (here and in `makeExecutor`), which presses an item of the menu of an application: delete, undo, a player's controls.
+        engine.menuCommand = WindowsMenuCommand()
         // PORT: `tabSearch`, the browser's own search, for one whose tabs cannot be read.
     }
 
@@ -40,6 +40,7 @@ extension WindowsSessionAssembly {
             applicationResolver: catalog,
             textInserter: textInserter,
             pointerGuide: pointerGuide,
+            menuCommand: WindowsMenuCommand(),
             style: { ActionStyle.load() },
             logSink: StderrLogSink()
         )

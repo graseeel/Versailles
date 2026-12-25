@@ -45,6 +45,22 @@ struct WindowsWordsTests {
         #expect(empty.contains("Ctrl+Shift+Backspace"), "\(empty)")
     }
 
+    @Test("An item of a menu that deletes, sends or pays is asked about first, as on the Mac",
+          arguments: ["Excluir", "Enviar", "Pagar", "Delete", "Send", "Pay"], HostSystem.allCases)
+    func theMenuItemThatCommits(_ title: String, _ system: HostSystem) {
+        func verdict(_ title: String, _ action: Action) -> SafetyVerdictKind {
+            var context = context(Self.editor, role: .menuItem, label: title)
+            context.target.system = system
+            return SafetyGate().evaluate(step: ActionStep(id: UUID(), action: action, origin: .planner), context: context, taint: .clean,
+                                         asksBefore: [.deletePermanently, .passwordManagersAndInstallers], requestText: "abre o menu Arquivo").verdict
+        }
+        let id = ElementID(rawValue: "e1")
+        for action in [Action.click(target: .element(id), button: .left, count: 1), .performElementAction(id, name: "AXPress")] {
+            #expect(verdict(title, action) == .confirm, "\(title) \(action)")
+            #expect(verdict("Reproduzir", action) == .allow, "\(action)")
+        }
+    }
+
     @Test("Text that goes with a line break says Enter", arguments: [["pt-BR"], ["en-US"]])
     func theEnterKey(languages: [String]) {
         let field = context(Self.editor, role: .textField, label: "Mensagem")

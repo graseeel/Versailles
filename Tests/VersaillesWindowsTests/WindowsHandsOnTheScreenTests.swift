@@ -254,6 +254,29 @@ extension WindowsPillTests {
         #expect(title.map(ScreenIntentResolver.normalizedName) == ScreenIntentResolver.normalizedName(new.title))
     }
 
+    /// "Delete" is grey while nothing is selected, which Notepad says only as its menu is about to open.
+    @Test(.enabled(if: TouchedWindow.hasScreen, "there is no desktop to touch"))
+    func theMenuOfNotepadDoesWhatItsItemsSay() async throws {
+        let opened = try await apps.open(application: "Notepad")
+        defer {
+            for window in applicationWindows() where window.pid == opened.pid { PostMessageW(window.handle, UINT(WM_CLOSE), 0, 0) }
+        }
+        let window = try #require(largestVisibleWindow(pid: opened.pid))
+        let text = try #require("Edit".withWide { FindWindowExW(window.handle, nil, $0, nil) })
+        func length() -> Int { Int(SendMessageW(text, UINT(WM_GETTEXTLENGTH), 0, 0)) }
+        _ = "um dois".withWide { SendMessageW(text, UINT(WM_SETTEXT), 0, LPARAM(Int(bitPattern: $0))) }
+        #expect(length() == 7)
+        // The machine of the tests is busy, and each reading may take longer than the app waits.
+        let menu = WindowsMenuCommand(), delete = ["Excluir", "Delete"], limit = Duration.seconds(2)
+        #expect(await menu.pressMenuItem(titledAnyOf: delete, in: opened, timeout: limit) == .notPressed)
+        #expect(await menu.pressMenuItem(titledAnyOf: ["Selecionar tudo", "Select All"], in: opened, timeout: limit) == .pressed)
+        #expect(await settles { SendMessageW(text, UINT(EM_GETSEL), 0, 0) == 7 << 16 })
+        #expect(length() == 7)
+        #expect(await menu.pressMenuItem(titledAnyOf: delete, in: opened, timeout: limit) == .pressed)
+        #expect(await settles { length() == 0 })
+        #expect(await menu.offersMenuItem(beginningWithAnyOf: ["desfazer", "undo"], in: opened, timeout: limit))
+    }
+
     /// "Volta pro Bloco de Notas" and "fecha o Bloco de Notas" used to open another window and leave the work behind.
     @Test(.enabled(if: TouchedWindow.hasScreen, "there is no desktop to touch"))
     func askingAgainForAnOpenAppBringsTheSameWindow() async throws {

@@ -113,6 +113,14 @@ struct WindowRequestTests {
         #expect(asked.count == 1 && asked[0].app == Self.front && asked[0].titles == WindowHalf.left.itemTitles)
     }
 
+    @Test("On Windows the window is placed by itself, and no menu is asked for it", arguments: [MenuCommandOutcome.pressed, .notPressed])
+    func noMenuPlacesItOnWindows(_ outcome: MenuCommandOutcome) async throws {
+        let menu = Menu(outcome)
+        guard case let .steps(steps, _, _) = try await route("põe essa janela na esquerda", menu: menu, on: .windows).decision else { Issue.record("not local"); return }
+        #expect(steps.compactMap { try? $0.action.line } == [Self.onWindows(Self.left)])
+        #expect(await menu.asked.isEmpty)
+    }
+
     @Test("Where macOS has no such command the person is told so, and nothing else is tried")
     func tellsItCannot() async throws {
         let routed = try await route("põe o Lumora na esquerda e o Cartas na direita", menu: Menu(.notPressed))

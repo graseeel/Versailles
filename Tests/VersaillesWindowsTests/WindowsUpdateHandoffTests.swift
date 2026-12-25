@@ -46,6 +46,49 @@ import WinSDK
         #expect(!WindowsUpdateInstall.isSamePlace(place, URL(fileURLWithPath: #"C:\Users\ana\AppData\Local\Programs"#)))
     }
 
+    @Test func nobodyChangesTheInstallerBetweenTheCheckAndItsEnd() throws {
+        let bench = try Bench(running: "0.0.2", kept: "0.0.2")
+        defer { bench.end() }
+        let installer = try bench.ready("0.0.3")
+        let exchange = WindowsUpdateFolder.Exchange(from: "0.0.2", to: "0.0.3", app: bench.app, folder: bench.folder.previous)
+        try bench.folder.write(exchange)
+        func opens(_ access: DWORD) -> Bool {
+            let handle = CreateFileW(wideString(installer.path), access, DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil,
+                                     DWORD(OPEN_EXISTING), 0, nil)
+            guard handle != INVALID_HANDLE_VALUE else { return false }
+            return CloseHandle(handle)
+        }
+        let moved = bench.folder.root.appending(path: "moved")
+        var opensMeanwhile: [Bool] = []
+        let ending = try WindowsUpdateHandoff.followed(
+            exchange, after: 1, reopen: false, install: bench.install(running: "0.0.2"),
+            world: .init(isAlive: { _ in false }, runInstaller: { _, _ in
+                opensMeanwhile = [opens(DWORD(GENERIC_READ)), opens(DWORD(GENERIC_WRITE)), opens(DWORD(DELETE)),
+                                  MoveFileExW(wideString(bench.folder.ready.path), wideString(moved.path), 0)]
+                return true
+            }, pause: {}))
+        #expect(ending == .opened)
+        #expect(opensMeanwhile == [true, false, false, false], "to read, to write, to delete, and its folder moved away")
+        #expect(opens(DWORD(GENERIC_WRITE)) && opens(DWORD(DELETE)), "free again once it ended")
+    }
+
+    /// Someone who can still write in it when it is checked could write after that.
+    @Test func anInstallerThatSomeoneHasOpenToWriteIsNotRun() throws {
+        let bench = try Bench(running: "0.0.2", kept: "0.0.2")
+        defer { bench.end() }
+        let installer = try bench.ready("0.0.3")
+        let writer = CreateFileW(wideString(installer.path), DWORD(GENERIC_WRITE), DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE),
+                                 nil, DWORD(OPEN_EXISTING), 0, nil)
+        try #require(writer != INVALID_HANDLE_VALUE)
+        defer { CloseHandle(writer) }
+        let exchange = WindowsUpdateFolder.Exchange(from: "0.0.2", to: "0.0.3", app: bench.app, folder: bench.folder.previous)
+        var runs = 0
+        let ending = try WindowsUpdateHandoff.followed(
+            exchange, after: 1, reopen: false, install: bench.install(running: "0.0.2"),
+            world: .init(isAlive: { _ in false }, open: { _ in true }, runInstaller: { _, _ in runs += 1; return true }, pause: {}))
+        #expect(ending == .putBack && runs == 0)
+    }
+
     // MARK: - The app itself, started from the copy
 
     /// Beside the tests, in the folder of the build.

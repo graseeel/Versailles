@@ -1189,8 +1189,9 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
     }
 
     /// Whether `bar` is a slider of a player that answers for all that is drawn in it (`SettledHitTest.isBlind`): nothing says then
-    /// that the bar is covered, and what a click there does is read back from it. Who holds it is asked twice: controls that just
-    /// came up are first answered for by what was there before them.
+    /// that the bar is covered, and what a click there does is read back from it. The page answers for all of it too, under a layer
+    /// that has no element: that is no player (`SettledHitTest.isAPlayer`). Who holds it is asked twice: controls that just came up
+    /// are first answered for by what was there before them.
     private func isPlayersOwn(
         _ bar: ScreenElement, answering hit: AXUIElement, at point: Point, from root: AXUIElement, sleep: (Duration) async throws -> Void
     ) async throws -> Bool {
@@ -1202,7 +1203,10 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             guard let again = try copyHit(root, at: point) else { return false }
             (holder, inside) = (again, buttons(in: again, heldWith: bar, near: point))
         }
-        guard let inside, try await SettledHitTest.isBlind(
+        let attributes = AXAttributeReader(messagingTimeout: axMessagingTimeout)
+        guard let inside, SettledHitTest.isAPlayer(
+            role: attributes.string(holder, "AXRole"), frame: attributes.frame(of: holder), of: bar.frame
+        ), try await SettledHitTest.isBlind(
             inside: inside, ask: { _ = try self.copyHit(root, at: $0) },
             answersTheHolder: { try self.copyHit(root, at: $0).map { CFEqual($0, holder) } == true }, sleep: sleep
         ) else { return false }

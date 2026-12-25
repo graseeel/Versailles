@@ -57,6 +57,23 @@ enum SettledHitTest {
         return true
     }
 
+    /// Whether what answers for `bar` can be the player it is of. A layer that the application does not name (the shade behind a notice,
+    /// an advertisement) answers as what is under it: the page, or whatever box holds the player with other things. So the answer counts
+    /// only from a box as wide as a player with that bar, and with the bar at its foot. In doubt the bar is covered.
+    static func isAPlayer(role: String?, frame: Rect?, of bar: Rect?) -> Bool {
+        guard let role, !pages.contains(role), let frame, let bar, bar.size.width > 0 else { return false }
+        return frame.size.width <= bar.size.width * widest + 2 * margin && frame.size.height <= max(frame.size.width * tallest, bar.size.width)
+            && bar.center.y <= frame.maxY && frame.maxY - bar.center.y <= footOfAPlayer
+    }
+
+    private static let pages: Set<String> = ["AXWebArea", "AXWindow", "AXScrollArea", "AXSheet", "AXApplication"]
+    /// Of the width of the bar: beside it there may be a time and a button or two.
+    private static let widest = 1.3
+    private static let margin: Double = 24
+    /// A video made with a phone standing up.
+    private static let tallest = 1.9
+    private static let footOfAPlayer: Double = 90
+
     private static let blindPlaces = 2
     /// How many answers about one place are waited for, on a page that is busy.
     private static let blindReadings = 5

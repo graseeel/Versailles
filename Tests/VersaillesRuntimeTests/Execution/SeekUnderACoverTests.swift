@@ -38,6 +38,9 @@ private final class CoveredBar: AccessibilityReader, InputDriver, @unchecked Sen
     var stepSize = 5
     /// How many keys it takes before the page moves the focus elsewhere.
     var losesFocusAfter = Int.max
+    /// What the hit test names in the place of the bar, as the browser's own player does: nothing says what is drawn over them both.
+    var answersForTheBar: ScreenElement?
+    var onStep: (@Sendable (String) -> Void)?
 
     var focused = false
     var clicks: [Point] = []
@@ -79,6 +82,7 @@ private final class CoveredBar: AccessibilityReader, InputDriver, @unchecked Sen
     func snapshot(_ query: AccessibilityQuery) async throws -> AccessibilitySnapshot { try await base.snapshot(query) }
     func element(at point: Point) async throws -> ScreenElement? {
         if let cover = lock.withLock({ cover(at: point) }) { return cover }
+        if let player = lock.withLock({ answersForTheBar }), barFrame.contains(point) { return player }
         return barFrame.contains(point) ? try await pin(bar) : nil
     }
     func windowCover(over element: ScreenElement) async -> WindowCover? {
@@ -94,10 +98,12 @@ private final class CoveredBar: AccessibilityReader, InputDriver, @unchecked Sen
         return try await pin(approved)
     }
     func perform(_ actionName: String, on element: ElementID) async throws {
+        try Task.checkCancellation()
         lock.withLock {
             steps.append(actionName)
             move(to: second + (actionName == "AXIncrement" ? stepSize : -stepSize))
         }
+        onStep?(actionName)
     }
     func setValue(_ value: String, on element: ElementID) async throws {
         lock.withLock {
@@ -222,6 +228,65 @@ struct SeekUnderACoverTests {
     }
 
     /// One that says its time in words is written to by its page, and is taken at its word.
+    // MARK: The step that brings an old bar up to date
+
+    private static func plain(second: Int, says: Int? = nil) -> CoveredBar {
+        let page = CoveredBar(second: second, actions: ["AXIncrement", "AXDecrement"], name: "barra de progressão de vídeo") { $0.valueDescription = "tempo decorrido" }
+        (page.stepSize, page.says) = (1, says)
+        return page
+    }
+
+    /// "Pare", or a hand on the mouse, between the step forward and the one back: the media stays where it was.
+    @Test func theStepIsTakenBackThoughTheRequestIsStopped() async throws {
+        let page = Self.plain(second: 200, says: 150)
+        let (step, rationale) = try #require(Self.action(for: "avança 10 segundos", on: page))
+        let (ready, go) = AsyncStream.makeStream(of: Void.self)
+        let turn = Task {
+            for await _ in ready { break }
+            return await run(step, rationale: rationale, on: page)
+        }
+        page.onStep = { if $0 == "AXIncrement" { turn.cancel() } }
+        go.yield(())
+        let done = await turn.value
+        #expect(done.result.outcome == .cancelled)
+        #expect(page.steps == ["AXIncrement", "AXDecrement"] && page.second == 200 && page.clicks.isEmpty, "\(page.steps) \(page.second)")
+    }
+
+    /// At the end, where what is live plays, there is no step forward: the one back alone would leave it behind.
+    @Test(arguments: [1200, 1198])
+    func atTheEndOfTheBarNoStepIsSent(second: Int) async throws {
+        let page = Self.plain(second: second)
+        let (step, rationale) = try #require(Self.action(for: "volta 10 segundos", on: page))
+        let done = await run(step, rationale: rationale, on: page)
+        #expect(done.result.outcome == .success && page.steps.isEmpty && page.clicks.count == 1, "\(page.steps)")
+        #expect(abs(page.second - second + 10) <= 1)
+    }
+
+    /// A dialog over the bar is answered first: not even the step goes out under it.
+    @Test func underADialogNoStepIsSent() async throws {
+        let page = Self.plain(second: 200, says: 150)
+        page.covers = [drawn("Continuar?", .group, "AXSheet", Rect(x: 0, y: 700, width: 1520, height: 280))]
+        let (step, rationale) = try #require(Self.action(for: "volta 10 segundos", on: page))
+        let done = await run(step, rationale: rationale, on: page)
+        #expect(done.result.wasRefusedUntouched && page.steps.isEmpty && page.second == 200, "\(page.steps)")
+    }
+
+    // MARK: A layer that nothing names
+
+    /// Over a player that answers for its bar, the first click may have gone to a layer: no second one does, and the keys take the media there.
+    @Test func whereThePlayerAnswersForItsBarNoSecondClickGoes() async {
+        let page = CoveredBar()
+        (page.takesClicks, page.answersForTheBar) = (false, drawn("video", .group, "AXGroup", Rect(x: 0, y: 60, width: 1520, height: 860)))
+        let done = await seek(600, on: page, exact: true)
+        #expect(page.clicks.count == 1 && page.strayClicks.isEmpty, "\(page.clicks)")
+        #expect(done.result.outcome == .success && abs(page.second - 600) <= 4 && !page.keys.isEmpty, "\(page.second) \(done.failure ?? "")")
+        // The bar itself answered, and did not move: once more, as always.
+        let deaf = CoveredBar()
+        deaf.takesClicks = false
+        _ = await seek(600, on: deaf, exact: true)
+        #expect(deaf.clicks.count == 2)
+    }
+
     @Test func aBarThatSaysItsTimeIsTakenAtItsWord() throws {
         let told = CoveredBar { $0.valueDescription = "5 minutos e 0 segundos de 20 minutos e 0 segundos" }
         #expect(try ScreenIntentResolver.secondsFromHere(#require(Self.action(for: "avança 10 segundos", on: told)).1) == nil)

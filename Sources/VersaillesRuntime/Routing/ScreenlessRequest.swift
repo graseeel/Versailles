@@ -265,7 +265,7 @@ extension TurnRouterEngine: ScreenlessRouting {
             // As `screenIntentDecision` asks it.
             switch ScreenIntentResolver().resolve(
                 intent, on: snapshot, audioPlaying: context.audioPlaying,
-                namesWhatIsHeard: fastPath.namesWhatIsHeard(transcript),
+                namesWhatIsHeard: fastPath.namesWhatIsHeard(transcript), namesWhatIsSeen: fastPath.namesWhatIsSeen(transcript),
                 namesTheMedia: fastPath.namesTheMedia(transcript)) {
             case let .actions(actions): return !actions.isEmpty
             case .noCaptions: return true
@@ -340,10 +340,12 @@ extension TurnRouterEngine: ScreenlessRouting {
               let said = decision.intent, ScreenlessRequest.namesAControl(said) else { return false }
         let intent = ScreenIntentResolver.asked(said, by: transcript, on: snapshot, audioPlaying: context.audioPlaying)
         if intent == said, let need = PlayerControls.need(of: transcript), PlayerControls.isMissing(need, in: snapshot) { return false }
+        // The controls alone do not tell the video of the page from what floats over it.
+        if intent == .media(.pause), fastPath.namesWhatIsSeen(transcript), ScreenIntentResolver.anotherMayTakeTheKey(on: snapshot) { return false }
         // As `screenIntentDecision` asks it.
         switch ScreenIntentResolver().resolve(
             intent, on: snapshot, audioPlaying: context.audioPlaying,
-            namesWhatIsHeard: fastPath.namesWhatIsHeard(transcript),
+            namesWhatIsHeard: fastPath.namesWhatIsHeard(transcript), namesWhatIsSeen: fastPath.namesWhatIsSeen(transcript),
             namesTheMedia: fastPath.namesTheMedia(transcript)) {
         case let .actions(actions): return ScreenlessRequest.settles(intent, by: actions, on: snapshot)
         case .noCaptions: return true

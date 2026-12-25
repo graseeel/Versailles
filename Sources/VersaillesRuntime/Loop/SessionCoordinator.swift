@@ -444,8 +444,13 @@ public actor SessionCoordinator {
     private var turnUntoldFailure: String?
     /// The request is about the player's bar or button: what is read after a refusal is decided there, not by the step.
     private var turnIsAboutPlayer = false
-    /// The request is for a place of the media: a model that took it over does not click on the picture for it.
+    /// The request is for a place of the media: a model that took it over does not click on the picture for it, but once, when the
+    /// media may not have been started.
     private var turnSeeksAPlace = false
+    /// A pause button, or the bar, was on some screen of this request: a click on the picture would only pause the media.
+    private var turnSawItStarted = false
+    /// What the request acts on when a model took it over because it was not on screen: once it comes up, no model is needed.
+    private var turnAwaitsItsBar: PlayerControls.Need?
     /// A time forward or back that a model took over: the request ends when the bar has gone that far.
     private var turnSkip: MediaSkip?
     /// The page in front found carrying instructions aimed at the agent (`SuspiciousPagePolicy`): read from
@@ -2674,6 +2679,8 @@ public actor SessionCoordinator {
         turnUntoldFailure = nil
         turnIsAboutPlayer = false
         turnSeeksAPlace = false
+        turnSawItStarted = false
+        turnAwaitsItsBar = nil
         turnSkip = nil
         noteWhatIsAsked(continuedQuestion == nil && !pausesPlayer ? transcript : nil)
         turnEarlier = whatCameBefore(transcript)
@@ -3006,12 +3013,22 @@ public actor SessionCoordinator {
                 route = nil
                 await dependencies.router.cancelSpeculation()
             }
+            if !isUnaddressed, !inAPost.isMeant, let player = await playerToLookAt(for: transcript, on: initialObservation.snapshot) {
+                guard try await bringUpControls(of: player, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) else { return }
+                routingObservation = currentObservation ?? initialObservation
+                diagnose("player looked at before the media key; found=\(PlayerControls.playerThatSaysNothing(in: routingObservation.snapshot) == nil)")
+                route = nil
+                await dependencies.router.cancelSpeculation()
+            }
             // What only plays on needs no bar: "coloca a música de novo", with the player stopped.
             var playsOn = FastPathEngine().whenStopped(transcript) == .playsOn
             if playsOn { playsOn = ScreenIntentResolver.isStopped(on: initialObservation.snapshot, audioPlaying: await dependencies.mediaPlayback?.isAudioPlaying()) }
             let need = isUnaddressed || inAPost.isMeant || playsOn ? nil : PlayerControls.need(of: transcript)
             turnIsAboutPlayer = need != nil
+            // Without a player nor words that name the media, the time may be of something else, and so may the picture clicked on.
             turnSeeksAPlace = need?.isPosition == true
+                && (FastPathEngine().namesTheMedia(transcript) || PlayerControls.player(in: initialObservation.snapshot) != nil)
+            turnSawItStarted = !PlayerControls.mayNotHaveStarted(in: initialObservation.snapshot)
             if let need, PlayerControls.isMissing(need, in: initialObservation.snapshot),
                need != .relativePosition || PlayerControls.player(in: initialObservation.snapshot) != nil {
                 var revealed = false
@@ -3083,10 +3100,14 @@ public actor SessionCoordinator {
                     turnSeeksAPlace = false
                 } else if need.isPosition, PlayerControls.isMissing(need, in: routingObservation.snapshot) {
                     // No bar to click on: the planner looks and acts; a decision among what is there is a guess.
-                    diagnose("player bar missing; player=\(player == nil ? "none" : "found") revealed=\(revealed); asking the text model")
+                    turnSawItStarted = turnSawItStarted || !PlayerControls.mayNotHaveStarted(in: routingObservation.snapshot)
+                    diagnose("player bar missing; player=\(player == nil ? "none" : "found") revealed=\(revealed) "
+                        + "started=\(turnSawItStarted ? "yes" : "maybe"); asking the text model")
                     await dependencies.router.cancelSpeculation()
-                    await handOffToPlanner(transcript: transcript, turnDeadline: turnDeadline,
-                                           executedSteps: &executedSteps, generation: generation, note: PlayerControls.missingBarNote)
+                    turnAwaitsItsBar = need
+                    await handOffToPlanner(
+                        transcript: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
+                        note: turnSawItStarted ? PlayerControls.missingBarNote : PlayerControls.notStartedNote)
                     return
                 }
             }
@@ -3558,6 +3579,48 @@ public actor SessionCoordinator {
         diagnose("player uncovered reading=tree")
     }
 
+    /// A model that took a place of the media over brought its bar up, or started the media: the bar takes it there, with no other round.
+    /// `startedBy`: the click was on the picture, and the controls are given time to be drawn. True when the turn ended.
+    private func seekWithTheBarThatCameUp(
+        for transcript: Transcript, startedBy isTheStart: Bool, turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
+    ) async -> Bool {
+        func isThere() -> Bool { currentObservation.map { PlayerControls.isSettledByTheBar(transcript, on: $0.snapshot) } == true }
+        do {
+            if isTheStart {
+                for look in 0..<Self.looksForAStartedPlayer where !isThere() {
+                    guard activeTurnGeneration == generation, let screen = currentObservation?.snapshot else { return true }
+                    if look == 0, let player = PlayerControls.likelyPlayer(in: screen) {
+                        guard try await bringUpControls(of: player, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation)
+                        else { return true }
+                    } else {
+                        let wait = ActionStep(id: UUID(), action: .wait(milliseconds: PlayerControls.startMilliseconds), origin: .fastPath)
+                        let result = await runSingleStep(
+                            wait, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation, reobserveAfter: false, picture: false)
+                        guard await goesOn(after: result, generation: generation) else { return true }
+                        currentObservation = try await dependencies.observer.readNow()
+                        observationLacksPicture = true
+                    }
+                }
+                diagnose("media started by the click on its picture; bar=\(isThere())")
+            }
+            guard activeTurnGeneration == generation else { return true }
+            guard let screen = currentObservation, isThere(), let turnID = activeTurnID else { return false }
+            // Refused there, it is the model's again.
+            turnAwaitsItsBar = nil
+            diagnose("the bar came up; the place asked for is taken on it")
+            return try await routeAndExecute(
+                transcript: transcript, turnID: turnID, observation: screen, preparedRoute: nil, turnDeadline: turnDeadline,
+                executedSteps: &executedSteps, generation: generation) == nil
+        } catch {
+            guard Task.isCancelled || activeTurnGeneration != generation else { return false }
+            launchDetachedTeardownIfActive(generation: generation)
+            return true
+        }
+    }
+
+    /// A player is drawn, and starts, within a second or two of the click on its picture.
+    private static let looksForAStartedPlayer = 3
+
     /// Returns a reason when the request should be decided again (see `routeAndExecute`). `handsOff`: it already was, and
     /// what is refused once more goes to the text model instead of ending here.
     private func executeBatchRoute(
@@ -3623,6 +3686,9 @@ public actor SessionCoordinator {
         // The tab a close by name is about, as it was on the screen the request was routed from.
         let tabToClose = steps.contains { $0.rationale == TabCommands.closeRationale }
             ? elementPressed(by: steps.first?.action) : nil
+        // Looked at once the key is out, which may go to something else.
+        let playerToStop = steps.count == 1 && steps[0].action == ScreenIntentResolver.mediaKey && PlayerControls.playOrPauseOfTheVideo(transcript) == .pause
+            ? currentObservation.flatMap { PlayerControls.playerThatSaysNothing(in: $0.snapshot) } : nil
         for (index, step) in steps.enumerated() {
             guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
             if wasDoneWhileSpeaking(step) { continue }
@@ -3678,7 +3744,8 @@ public actor SessionCoordinator {
                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
                 return nil
             }
-            let afterwards = playsFromThere ? .reobserve : AfterStep(after: step, next: index + 1 < steps.count ? steps[index + 1] : nil)
+            let afterwards = playsFromThere ? .reobserve : playerToStop != nil ? .goOn
+                : AfterStep(after: step, next: index + 1 < steps.count ? steps[index + 1] : nil)
             var result = await runSingleStep(
                 step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
                 screenTextInPrompt: screenTextInPrompt, picture: false, afterwards: afterwards
@@ -3716,6 +3783,9 @@ public actor SessionCoordinator {
             }
         }
 
+        guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
+        if let playerToStop, await !stops(
+            playerToStop, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) { return nil }
         guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
         if playsFromThere, await !playFromThere(turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) { return nil }
         guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
@@ -3969,6 +4039,54 @@ public actor SessionCoordinator {
         observationLacksPicture = true
         return true
     }
+
+    /// "Pausa o vídeo", "continua o vídeo", with the buttons of the player in front away: the media key goes to what sounds, which may be
+    /// something else. With nothing heard, with a tab behind or a floating player that plays, or to play it, the player is looked at first.
+    private func playerToLookAt(for transcript: Transcript, on screen: AccessibilitySnapshot) async -> ScreenElement? {
+        guard let command = PlayerControls.playOrPauseOfTheVideo(transcript), let player = PlayerControls.playerThatSaysNothing(in: screen) else { return nil }
+        if command == .play || ScreenIntentResolver.anotherMayTakeTheKey(on: screen) { return player }
+        return await dependencies.mediaPlayback?.isAudioPlaying() == false ? player : nil
+    }
+
+    /// The media key went for "pausa o vídeo" while `player`, in front, had its buttons away. One that stops shows them again by itself; the
+    /// pointer goes to one that does not, and its own button is pressed when it still offers to stop. False when the turn ended here.
+    private func stops(
+        _ player: ScreenElement, turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
+    ) async -> Bool {
+        do {
+            for look in 0..<Self.looksAtAPausedPlayer {
+                if look > 0 {
+                    let wait = await runSingleStep(
+                        step(on: .wait(milliseconds: PlayerControls.revealMilliseconds / 2), origin: .fastPath), turnDeadline: turnDeadline,
+                        executedSteps: &executedSteps, generation: generation, reobserveAfter: false, picture: false)
+                    guard await goesOn(after: wait, generation: generation) else { return false }
+                }
+                let now = try await dependencies.observer.readNow()
+                guard canContinueGeneration(generation) else { return false }
+                currentObservation = now
+                observationLacksPicture = true
+                // One that offers to stop may only be late to change its button, and pressed then it would play again.
+                if PlayerControls.playerThatSaysNothing(in: now.snapshot) == nil,
+                   ScreenIntentResolver.pauseButton(ofThePlayerAmong: now.snapshot.elements) == nil { break }
+            }
+            if let now = currentObservation?.snapshot, PlayerControls.playerThatSaysNothing(in: now) != nil {
+                guard try await bringUpControls(of: player, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation)
+                else { return false }
+            }
+        } catch { return canContinueGeneration(generation) }
+        guard let button = ScreenIntentResolver.pauseButton(ofThePlayerAmong: currentObservation?.snapshot.elements ?? []) else {
+            diagnose("video in front after the media key: stopped")
+            return true
+        }
+        diagnose("video in front after the media key: still playing; its own button")
+        var press = step(on: .performElementAction(button.id, name: "AXPress"), origin: .fastPath)
+        press.movesThePlayer = ScreenIntentResolver.movesThePlayer(press.action, for: .media(.pause), on: currentObservation?.snapshot)
+        let pressed = await runSingleStep(
+            press, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation, picture: false, afterwards: .verifyBehind)
+        return await goesOn(after: pressed, generation: generation)
+    }
+
+    private static let looksAtAPausedPlayer = 3
 
     /// The turn ends asking which item: a short answer goes on with it (`ItemQuestion`). An answer is not asked about again.
     /// Returns whether a question waits.
@@ -4704,6 +4822,8 @@ public actor SessionCoordinator {
         var screenBeforeLastActed: AccessibilitySnapshot?
         var repeatRefused = false
         var pictureRefused = false
+        // The click on the picture of a media that may not have been started: one, and then its bar is looked for.
+        var pictureClick: UUID?
         // The screen before the last page was opened, and whether its results were already waited for.
         var screenBeforeOpening: AccessibilitySnapshot?
         var resultsAwaited = false
@@ -5050,8 +5170,13 @@ public actor SessionCoordinator {
                             shouldReplan = true
                             break
                         }
-                        if step.origin == .planner, turnSeeksAPlace,
-                           PlayerControls.isOnThePicture(step.action, in: currentObservation?.snapshot) {
+                        let isOnThePicture = step.origin == .planner && turnSeeksAPlace
+                            && PlayerControls.isOnThePicture(step.action, in: currentObservation?.snapshot)
+                        if isOnThePicture, pictureClick == nil, !turnSawItStarted, let screen = currentObservation?.snapshot,
+                           PlayerControls.mayNotHaveStarted(in: screen) {
+                            diagnose("click on the picture let through: nothing says that the media was started")
+                            pictureClick = step.id
+                        } else if isOnThePicture {
                             // "The middle of the video" is a time: a click on the picture only plays or pauses it. Never run.
                             guard !pictureRefused else {
                                 diagnose("step refused action=click reason=onThePicture again; turn stopped")
@@ -5221,6 +5346,12 @@ public actor SessionCoordinator {
                                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
                                 return
                             }
+                            // A time forward or back counts from where the media is: not again after a step that may have moved it.
+                            if let turnAwaitsItsBar, turnSeeksAPlace, step.origin == .planner,
+                               turnAwaitsItsBar != .relativePosition || pictureClick == step.id || PlayerControls.leavesTheMediaThere(step.action),
+                               await seekWithTheBarThatCameUp(
+                                   for: transcript, startedBy: pictureClick == step.id, turnDeadline: turnDeadline,
+                                   executedSteps: &executedSteps, generation: generation) { return }
                             if let turnSkip, step.origin != .fastPath,
                                turnSkip.isDone(on: currentObservation?.snapshot, at: timeSource.now()) {
                                 diagnose("planner round=\(iteration) the media went as far as asked; turn finished")

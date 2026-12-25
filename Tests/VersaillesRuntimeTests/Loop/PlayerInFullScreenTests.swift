@@ -43,26 +43,39 @@ struct PlayerInFullScreenTests {
         private var lines: [String] = []
         func append(_ line: String) { lock.withLock { lines.append(line) } }
         func contains(_ text: String) -> Bool { lock.withLock { lines.contains { $0.contains(text) } } }
+        var all: [String] { lock.withLock { lines } }
     }
 
     private struct Scene {
         let harness: LoopTestHarness
         let log = Lines()
 
-        /// `revealed`: what shows once the pointer moved. `model`: what it answers, round after round.
-        init(_ before: AccessibilitySnapshot, revealed: AccessibilitySnapshot? = nil, model: [[PlannedStep]] = []) {
+        /// `revealed`: what shows once the pointer moved. `started`: what the first click brings, and `after` what the pointer does then.
+        /// `model`: what it answers, round after round; `leaves`: it also gets what the grammar does not settle.
+        init(_ before: AccessibilitySnapshot, revealed: AccessibilitySnapshot? = nil, started: AccessibilitySnapshot? = nil,
+             after: AccessibilitySnapshot? = nil, model: [[PlannedStep]] = [], leaves: Bool = false) {
             let engine = TurnRouterEngine(), observer = FakeObserver(snapshot: before), log = log
-            let rounds = Rounds(model)
+            let rounds = Rounds(model), clicked = Clicked()
             harness = LoopTestHarness(
                 observer: observer,
-                router: FakeTurnRouter(routeHandler: { try await engine.route(transcript: $0, context: $1) },
-                                       continueHandler: { _, _ in await rounds.next().map(makePlannedStream) }),
+                router: FakeTurnRouter(routeHandler: { transcript, context in
+                    guard leaves else { return try await engine.route(transcript: transcript, context: context) }
+                    return .planner(stream: makePlannedStream(await rounds.next() ?? [.control(.done)]))
+                }, continueHandler: { _, _ in await rounds.next().map(makePlannedStream) }),
                 executor: FakeStepExecutor(customHandler: { step in
-                    if case .moveMouse = step.action, let revealed { await observer.setSnapshot(revealed) }
+                    switch step.action {
+                    case .moveMouse:
+                        if let screen = await clicked.isDone ? after : revealed { await observer.setObservation(ObservationUpdate(snapshot: screen, generation: 1)) }
+                    case .click:
+                        if await clicked.first(), let started { await observer.setObservation(ObservationUpdate(snapshot: started, generation: 1)) }
+                    default: break
+                    }
                     return ActionExecutionResult(step: step, outcome: .success, duration: .zero, effectApplied: true)
                 }),
                 diagnostics: { log.append($0) })
         }
+
+        var failed: Bool { get async { await harness.overlay.states.contains { $0.0 == .error } } }
 
         func say(_ text: String) async -> [Action] {
             await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript(text))
@@ -71,6 +84,14 @@ struct PlayerInFullScreenTests {
         }
 
         var asked: [RoutingContext] { get async { await harness.router.continuationContexts } }
+    }
+
+    private actor Clicked {
+        private(set) var isDone = false
+        func first() -> Bool {
+            defer { isDone = true }
+            return !isDone
+        }
     }
 
     private actor Rounds {
@@ -164,15 +185,27 @@ struct PlayerInFullScreenTests {
     // MARK: The model, when there is no bar
 
     @Test func withoutTheBarTheModelIsToldWhereAPlaceIs() async {
-        for (screen, why) in [(Self.screen(), "player=found revealed=true"), (Self.screen(fullScreen: false, frame: Rect(x: 0, y: 0, width: 9, height: 9)), "player=none revealed=false")] {
+        for (screen, why, note) in [
+            (Self.screen(), "player=found revealed=true started=maybe", PlayerControls.notStartedNote),
+            (Self.barless(), "player=found revealed=true started=yes", PlayerControls.missingBarNote),
+            (Self.screen(fullScreen: false, frame: Rect(x: 0, y: 0, width: 9, height: 9)), "player=none revealed=false started=maybe", PlayerControls.notStartedNote)
+        ] {
             let scene = Scene(screen, model: [[.control(.cannot("Não achei a barra."))]])
             _ = await scene.say("pula pro meio do vídeo")
-            #expect(await scene.asked.map(\.plannerNote) == [PlayerControls.missingBarNote])
+            #expect(await scene.asked.map(\.plannerNote) == [note])
             #expect(scene.log.contains("player bar missing; " + why))
         }
         for note in [PlayerControls.missingBarNote, PlayerControls.coveredNote, PlayerControls.underWindowNote, PlayerControls.pictureNote] {
-            #expect(note.contains("progress bar") && note.contains("never click on the picture"))
+            #expect(note.contains("progress bar") && note.contains("Never click on the picture"))
         }
+        #expect(PlayerControls.notStartedNote.contains("progress bar") && !PlayerControls.notStartedNote.contains("Never click"))
+    }
+
+    /// It plays, and its bar is not to be had.
+    private static func barless(frame: Rect? = nil) -> AccessibilitySnapshot {
+        var shown = screen(fullScreen: frame == nil, controls: true, frame: frame)
+        shown.elements.removeAll { $0.role == .slider }
+        return shown
     }
 
     private static func click(_ target: ActionTarget) -> PlannedStep {
@@ -182,15 +215,103 @@ struct PlayerInFullScreenTests {
     /// The middle of the picture, by its element or by a point, is never clicked for the middle of the video.
     @Test(arguments: [ActionTarget.element(ElementID(rawValue: "video")), .point(Point(x: 756, y: 492))])
     func theModelNeverClicksOnThePictureForAPlace(target: ActionTarget) async {
-        let stubborn = Scene(Self.screen(), model: [[Self.click(target), .control(.done)], [Self.click(target), .control(.done)]])
+        let stubborn = Scene(Self.barless(), model: [[Self.click(target), .control(.done)], [Self.click(target), .control(.done)]])
         #expect(await Self.clicks(stubborn.say("pula pro meio do vídeo")).isEmpty)
         #expect(await stubborn.asked.count == 2)
         #expect(await stubborn.asked.last?.plannerNote?.contains(PlayerControls.pictureNote) == true)
-        #expect(await stubborn.harness.overlay.states.contains { $0.0 == .error })
+        #expect(await stubborn.failed)
         // Told where the place is, it goes there: at the foot of the picture, though the tree has no bar.
         let foot = Point(x: 756, y: 970)
-        let told = Scene(Self.screen(), model: [[Self.click(target)], [Self.click(.point(foot)), .control(.done)], [.control(.done)]])
+        let told = Scene(Self.barless(), model: [[Self.click(target)], [Self.click(.point(foot)), .control(.done)], [.control(.done)]])
         #expect(await Self.clicks(told.say("pula pro meio do vídeo")) == [foot])
+    }
+
+    // MARK: A video that was not started
+
+    private static let cover = Rect(x: 230, y: 200, width: 900, height: 507)
+
+    /// Its picture is all there is, with a play button only drawn on it: the click that starts it goes through, and the bar that comes up
+    /// takes the media to the place with nobody asked again. Some players show their bar at once, and some once the pointer moves.
+    @Test(arguments: [
+        ("pula pro meio do vídeo", 60), ("vai pro minuto um do vídeo", 60), ("coloca o vídeo na metade aí", 60), ("vai pra 1:15", 75), ("vai pros 45 segundos do vídeo", 45),
+        ("go to the middle of the video", 60), ("joga o vídeo pro final", 120)
+    ], [true, false])
+    func oneClickStartsItAndTheBarDoesTheRest(said: (String, Int), atOnce: Bool) async throws {
+        let stopped = Self.screen(fullScreen: false, frame: Self.cover), shown = Self.screen(fullScreen: false, controls: true, frame: Self.cover)
+        for target in [ActionTarget.point(Self.cover.center), .point(Point(x: 400, y: 330))] {
+            let scene = Scene(stopped, revealed: stopped, started: atOnce ? shown : stopped, after: shown,
+                              model: [[Self.click(target), .control(.done)], [.control(.cannot("Não achei a barra."))]])
+            let clicked = await scene.say(said.0).compactMap { if case let .click(target, _, _) = $0 { target } else { nil } }
+            #expect(clicked.count == 2 && clicked.first == target, "\(said) \(clicked) \(scene.log.all)")
+            guard case let .point(place)? = clicked.last else { continue }
+            #expect(abs(place.x - Self.cover.minX - 900 * Double(said.1) / 120) <= 8 && place.y == Self.cover.maxY - 12, "\(said) \(place)")
+            #expect(await scene.asked.count == 1, "\(said)")
+            #expect(await !scene.failed, "\(said)")
+        }
+    }
+
+    /// Once: with the bar still missing, the next click on the picture would only pause it.
+    @Test func theSecondClickOnThePictureIsNotTheStart() async {
+        let stopped = Self.screen(fullScreen: false, frame: Self.cover)
+        let scene = Scene(stopped, model: [[Self.click(.point(Self.cover.center))], [Self.click(.point(Self.cover.center))], [.control(.cannot("Não achei a barra."))]])
+        #expect(await Self.clicks(scene.say("pula pro meio do vídeo")) == [Self.cover.center])
+        #expect(await scene.asked.count == 3)
+        #expect(await scene.asked.last?.plannerNote?.contains(PlayerControls.pictureNote) == true)
+    }
+
+    /// A pause button was there before the pointer came, or came with it: it plays, whatever hides now.
+    @Test func whatWasSeenToPlayIsNotStarted() async {
+        let hidden = Self.screen(fullScreen: false, frame: Self.cover), playing = Self.barless(frame: Self.cover)
+        for (before, revealed) in [(playing, hidden), (hidden, playing)] {
+            let scene = Scene(before, revealed: revealed, model: [[Self.click(.point(Self.cover.center))], [.control(.cannot("Não achei a barra."))]])
+            #expect(await Self.clicks(scene.say("pula pro meio do vídeo")).isEmpty)
+            #expect(await scene.asked.count == 2)
+        }
+    }
+
+    // MARK: No player on the page
+
+    /// A map or a drawing with nothing written in it is no video, and "volta 10 segundos" may be about it: the click goes through. With
+    /// words that name the video, or with a player there, it is of the media.
+    @Test(arguments: [("volta 10 segundos", false), ("adianta um pouco", false), ("avança 30 segundos", false), ("volta 10 segundos do vídeo", true)])
+    func aTimeWithNoPlayerSaysNothingOfAPicture(said: String, isOfTheMedia: Bool) async {
+        let map = Rect(x: 300, y: 200, width: 600, height: 600)
+        let screen = Self.screen(fullScreen: false, frame: map, others: [
+            Self.element("title", .staticText, "AXStaticText", Rect(x: 120, y: 140, width: 300, height: 30), depth: 2, "Simulador")])
+        let other = Point(x: map.minX + 80, y: map.minY + 90)
+        let scene = Scene(screen, model: [[Self.click(.point(map.center))], [Self.click(.point(other)), .control(.done)], [.control(.done)]], leaves: true)
+        let did = await scene.say(said)
+        #expect(Self.clicks(did) == (isOfTheMedia ? [map.center] : [map.center, other]), "\(said) \(did) \(scene.log.all)")
+        #expect(isOfTheMedia || Self.moves(did) == 0 && !scene.log.contains("onThePicture"), "\(said) \(scene.log.all)")
+    }
+
+    // MARK: A window whose page has the shape of a video
+
+    private static func tall(controls: Bool) -> AccessibilitySnapshot {
+        let window = Rect(x: 0, y: 30, width: 1512, height: 944), page = Rect(x: 0, y: 117, width: 1512, height: 857)
+        let frame = Rect(x: 306, y: 190, width: 900, height: 507)
+        var inside = video(frame, controls: controls, paused: false)
+        if controls {
+            var full = element("full", .button, "AXButton", Rect(x: frame.maxX - 80, y: frame.maxY - 88, width: 48, height: 48), depth: 4, "entrar no modo tela cheia")
+            full.actions = ["AXPress"]
+            inside.append(full)
+        }
+        for index in inside.indices { inside[index].depth += 4 }
+        return AccessibilitySnapshot(app: browser, windowTitle: "Tocador", elements: [
+            element("w", .window, "AXWindow", window, depth: 0), element("frame", .group, "AXGroup", window, depth: 1),
+            element("around", .group, "AXGroup", Rect(x: 0, y: 116, width: 1512, height: 858), depth: 2), element("holder", .group, "AXGroup", page, depth: 3),
+            element("scroll", .scrollArea, "AXScrollArea", page, depth: 4), element("page", .other, "AXWebArea", page, depth: 5),
+        ] + inside, capturedAt: Date())
+    }
+
+    /// The pointer goes over the video, not over the page: its own button comes up, and the browser stays as it is.
+    @Test(arguments: ["coloca em tela cheia", "coloca o vídeo em tela cheia", "full screen"])
+    func fullScreenIsOfTheVideoInAPageOfItsShape(said: String) async {
+        let scene = Scene(Self.tall(controls: false), revealed: Self.tall(controls: true))
+        let did = await scene.say(said), video = Rect(x: 306, y: 190, width: 900, height: 507)
+        let moves = did.compactMap { if case let .moveMouse(to) = $0 { to } else { nil } }
+        #expect(moves.count == 2 && moves.allSatisfy(video.contains), "\(moves)")
+        #expect(did.contains { if case let .performElementAction(id, _) = $0 { id.rawValue == "full" } else { false } }, "\(did)")
     }
 
     /// What is not for a place of the media goes on as it was.

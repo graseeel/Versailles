@@ -16,6 +16,8 @@ enum MediaCommands {
     static let soundNouns: Set<String> = ["som", "sound"]
     /// The words that name what is heard rather than what is seen.
     static let heardNouns: Set<String> = ["musica", "musicas", "cancao", "music", "song", "som", "sound"]
+    /// The words that name what is seen, on the page in front, rather than whatever is heard.
+    static let seenNouns: Set<String> = ["video", "videos", "filme", "episodio", "movie", "episode", "clip"]
     /// Determiners allowed between a verb and the media ("pausa esse vídeo", "pause the video").
     static let determiners: Set<String> = [
         "o", "a", "os", "as", "esse", "essa", "este", "esta", "aquele", "aquela", "the", "this", "that", "my",
@@ -858,6 +860,12 @@ public extension FastPathEngine {
 
     /// Whether `text` is one of several by its number alone: "o episódio 5", "track 7".
     static func isOneByNumber(_ text: String) -> Bool { MediaCommands.isOneByNumber(TextNormalizer.words(TextNormalizer.normalize(text))) }
+
+    /// Whether the request names what is seen ("pausa o vídeo"), and nothing that is only heard.
+    func namesWhatIsSeen(_ transcript: Transcript) -> Bool {
+        let words = TextNormalizer.words(TextNormalizer.normalize(transcript.text))
+        return words.contains { MediaCommands.seenNouns.contains($0) } && !words.contains { MediaCommands.heardNouns.contains($0) }
+    }
 
     /// Whether the request names the music or the sound ("pausa a música"), not the video on screen.
     func namesWhatIsHeard(_ transcript: Transcript) -> Bool {

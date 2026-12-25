@@ -125,17 +125,42 @@ public enum PlayerOnScreen {
             }
             return (shown(one), area(one.frame?.size)) < (shown(other), area(other.frame?.size))
         }
-        let surfaces = elements.filter { element in
-            guard [.group, .image, .other].contains(element.role), element.rawRole != "AXWebArea",
-                  let size = element.frame?.size else { return false }
+        let outside = around(thePageIn: elements)
+        let surfaces = elements.indices.filter { index in
+            guard [.group, .image, .other].contains(elements[index].role), elements[index].rawRole != "AXWebArea",
+                  !outside.contains(index), let size = elements[index].frame?.size else { return false }
             return size.width >= minimumWidth && size.height >= minimumHeight
-        }
+        }.map { elements[$0] }
         // A column or a whole page may carry "video" in its name too: a player is wider than it is tall.
         let named = surfaces.filter {
             (1.2...2.6).contains(shape($0)) && isNamedLikeOne($0)
         }
         if let player = named.max(by: isLess) { return player }
-        return surfaces.filter { (1.70...1.85).contains(shape($0)) }.max(by: isLess) ?? alone(among: elements)
+        func largest(of surfaces: [ScreenElement]) -> ScreenElement? {
+            surfaces.filter { (1.70...1.85).contains(shape($0)) }.max(by: isLess)
+        }
+        guard let found = largest(of: surfaces) else { return alone(among: elements) }
+        guard let page = elements.first(where: { $0.rawRole == "AXWebArea" })?.frame, found.frame.map({ fills($0, page) }) == true else { return found }
+        // As large as the page: a video that fills it has its bar along its own foot, and a box that holds the page a smaller one in it.
+        let bars = elements.filter(isProgressBar).compactMap(\.frame)
+        func hasItsBar(_ element: ScreenElement) -> Bool {
+            guard let frame = element.frame else { return false }
+            return bars.contains { abs($0.center.y - frame.maxY) <= barBelow && $0.center.x > frame.minX && $0.center.x < frame.maxX && $0.size.width >= frame.size.width / 2 }
+        }
+        if hasItsBar(found) { return found }
+        let smaller = surfaces.filter { $0.frame.map { fills($0, page) } != true }
+        return smaller.filter(hasItsBar).min(by: isLess) ?? largest(of: smaller) ?? (bars.isEmpty ? found : nil)
+    }
+
+    /// The boxes a browser puts around its page, by their place in the tree. In a window of some sizes they have the shape of a video.
+    private static func around(thePageIn elements: [ScreenElement]) -> Set<Int> {
+        guard let page = elements.firstIndex(where: { $0.rawRole == "AXWebArea" }) else { return [] }
+        var (holders, depth) = (Set<Int>(), elements[page].depth)
+        for index in elements[..<page].indices.reversed() where elements[index].depth < depth {
+            holders.insert(index)
+            depth = elements[index].depth
+        }
+        return holders
     }
 
     /// The one thing a page in full screen shows. A video takes the shape of the screen there, with its black bars, and while its

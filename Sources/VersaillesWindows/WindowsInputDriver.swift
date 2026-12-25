@@ -18,10 +18,22 @@ final class WindowsUserActivityHub: @unchecked Sendable {
     private var pointContinuations: [Foundation.UUID: AsyncStream<(UserInputEvent, Point?)>.Continuation] = [:]
     private var hookHandle: UnsafeMutableRawPointer?
     private var retainedSelf: UnsafeMutableRawPointer?
+    private var lastKeyAt: ContinuousClock.Instant?
     private let agentTag: UInt
+    private let now: @Sendable () -> ContinuousClock.Instant
 
-    init(agentTag: UInt) {
+    init(agentTag: UInt, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
         self.agentTag = agentTag
+        self.now = now
+    }
+
+    /// Seconds since the person last pressed a key (injected and mouse events never count); nil when unknown.
+    var secondsSinceLastKey: Double? {
+        lock.withLock {
+            guard let lastKeyAt else { return nil }
+            let elapsed = lastKeyAt.duration(to: now())
+            return max(0, Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18)
+        }
     }
 
     deinit {
@@ -85,7 +97,7 @@ final class WindowsUserActivityHub: @unchecked Sendable {
         hub.deliver(kind: Int(kind), x: x, y: y, timestampMs: timestampMs)
     }
 
-    private func deliver(kind: Int, x: Double, y: Double, timestampMs: Int64) {
+    func deliver(kind: Int, x: Double, y: Double, timestampMs: Int64) {
         let event: UserInputEvent
         switch kind {
         case 0:
@@ -105,7 +117,8 @@ final class WindowsUserActivityHub: @unchecked Sendable {
         // Copy under the lock, yield outside it: a slow subscriber must
         // never stall the hook thread.
         let (activities, points) = lock.withLock {
-            (Array(activityContinuations.values), Array(pointContinuations.values))
+            if kind == 0 || kind == 3 { lastKeyAt = now() }
+            return (Array(activityContinuations.values), Array(pointContinuations.values))
         }
         for continuation in activities {
             continuation.yield(event)
@@ -131,10 +144,11 @@ final class WindowsUserActivityHub: @unchecked Sendable {
         if shouldStop { stopHooks() }
     }
 
-    private func stopHooks() {
+    func stopHooks() {
         let handle: UnsafeMutableRawPointer? = lock.withLock {
             let current = hookHandle
             hookHandle = nil
+            lastKeyAt = nil
             return current
         }
         if let handle {
@@ -226,6 +240,8 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     public var userActivityWithPoint: AsyncStream<(UserInputEvent, Point?)> {
         hub.userActivityWithPoint
     }
+
+    var secondsSinceLastKey: Double? { hub.secondsSinceLastKey }
 
     public func pointerSurroundings() async -> PointerSurroundings {
         var cursor = POINT()

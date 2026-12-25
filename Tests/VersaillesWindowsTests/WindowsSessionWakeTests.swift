@@ -450,6 +450,33 @@ struct WindowsSessionWakeTests {
             #expect(received?.isJudgedRequest == expected)
         }
     }
+
+    @Test func secondsSinceLastKeyIgnoresMouseAndResetsWhenStopped() throws {
+        let clock = SteppedClock()
+        let hub = WindowsUserActivityHub(agentTag: 1, now: { clock.now })
+        #expect(hub.secondsSinceLastKey == nil)
+
+        hub.deliver(kind: 1, x: 10, y: 20, timestampMs: 1_000)
+        hub.deliver(kind: 2, x: 10, y: 20, timestampMs: 1_000)
+        #expect(hub.secondsSinceLastKey == nil)
+
+        hub.deliver(kind: 3, x: 0, y: 0, timestampMs: 1_000)
+        #expect(hub.secondsSinceLastKey == 0)
+
+        clock.advance(by: .seconds(4))
+        hub.deliver(kind: 1, x: 50, y: 60, timestampMs: 5_000)
+        hub.deliver(kind: 2, x: 50, y: 60, timestampMs: 5_000)
+        let afterMouse = try #require(hub.secondsSinceLastKey)
+        #expect(afterMouse == 4)
+
+        clock.advance(by: .seconds(1))
+        hub.deliver(kind: 0, x: 0, y: 0, timestampMs: 6_000)
+        #expect(hub.secondsSinceLastKey == 0)
+
+        hub.stopHooks()
+        #expect(hub.secondsSinceLastKey == nil)
+        #expect(WindowsInputDriver().secondsSinceLastKey == nil)
+    }
 }
 
 private actor PlannedRouter: TurnRouter {

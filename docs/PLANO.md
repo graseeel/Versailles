@@ -25,6 +25,7 @@ Um agente de computer use em tempo real, de código aberto. A pessoa fala ou dig
 | `PortableAccelerate` | sim | as funções do Accelerate que a escuta usa, em Swift puro, para os sistemas sem ele; no Mac, só os testes a usam |
 | `VersaillesRuntime` | sim | roteador, planejador, ciclo do agente, observação, execução, voz, configuração e onboarding |
 | `VersaillesTestSupport` | sim | fakes dos protocolos, usados pelos testes |
+| `VersaillesTestServer` | não | servidor HTTP local dos testes, com os sockets de cada sistema |
 | `VersaillesMac` | não | ScreenCaptureKit, AX, CGEvent, áudio, Parakeet, Keychain e AppKit |
 | `VersaillesApp` | não | app de barra de menus |
 | `versailles-mcp` | sim | servidor MCP (Fase 3; por enquanto, só um marcador de lugar) |

@@ -26,6 +26,8 @@ var targets: [Target] = [
         path: "Sources/VersaillesTestSupport"
     ),
     .executableTarget(name: "versailles-mcp", dependencies: ["VersaillesCore", "VersaillesProviders"], path: "Sources/versailles-mcp"),
+    // A loopback HTTP server for the tests. It opens sockets of the system, so it stays out of the portable targets.
+    .target(name: "VersaillesTestServer", path: "Sources/VersaillesTestServer"),
     .testTarget(
         name: "VersaillesCoreTests",
         dependencies: ["VersaillesCore", "VersaillesTestSupport"],
@@ -33,7 +35,7 @@ var targets: [Target] = [
     ),
     .testTarget(
         name: "VersaillesProvidersTests",
-        dependencies: ["VersaillesProviders", "VersaillesTestSupport"],
+        dependencies: ["VersaillesProviders", "VersaillesTestSupport", "VersaillesTestServer"],
         path: "Tests/VersaillesProvidersTests"
     ),
     .testTarget(
@@ -143,7 +145,6 @@ let sharedTests: [String] = [
     "VersaillesMacTests/Support/SignalPolling.swift",
     "VersaillesMacTests/Support/TestEnvironment.swift",
     "VersaillesMacTests/System/SessionPresenceTests.swift",
-    "VersaillesMacTests/Updates/LocalHTTPServer.swift",
     "VersaillesMacTests/Updates/UpdateModelTests.swift",
     "VersaillesMacTests/Updates/UpdateTransferTests.swift",
     "VersaillesMacTests/Wake/CallDuringTheDoubtTests.swift",
@@ -228,6 +229,7 @@ targets += [
             "VersaillesProviders",
             "VersaillesRuntime",
             "VersaillesTestSupport",
+            "VersaillesTestServer",
         ],
         path: "Tests",
         exclude: allBut("VersaillesWindowsTests", sharedTests, in: "Tests"),
@@ -242,7 +244,7 @@ targets += [
     .executableTarget(name: "VersaillesApp", dependencies: ["VersaillesMac", "VersaillesProviders", "VersaillesCore", "VersaillesRuntime", "VersaillesPlatform"], path: "Sources/VersaillesApp"),
     .testTarget(
         name: "VersaillesMacTests",
-        dependencies: ["VersaillesMac", "VersaillesTestSupport", "VersaillesRuntime"],
+        dependencies: ["VersaillesMac", "VersaillesTestSupport", "VersaillesTestServer", "VersaillesRuntime"],
         path: "Tests/VersaillesMacTests"
     ),
 ]

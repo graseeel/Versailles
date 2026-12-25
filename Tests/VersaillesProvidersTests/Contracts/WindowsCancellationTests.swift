@@ -4,6 +4,7 @@ import FoundationNetworking
 import Testing
 import VersaillesCore
 @testable import VersaillesProviders
+import VersaillesTestServer
 
 @Test(.timeLimit(.minutes(1)))
 func windowsCancellationRacesCompletion() async throws {

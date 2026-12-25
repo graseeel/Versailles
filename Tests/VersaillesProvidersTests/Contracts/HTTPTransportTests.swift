@@ -5,6 +5,7 @@ import FoundationNetworking
 import Testing
 @testable import VersaillesProviders
 import VersaillesCore
+import VersaillesTestServer
 import VersaillesTestSupport
 
 @Test func mockHTTPTransportMatchesURLAndBodyAndRecordsRequests() async throws {

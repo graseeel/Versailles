@@ -51,6 +51,7 @@ Cada módulo implementa um protocolo daqui, no seu próprio diretório. Os contr
 | `Sources/VersaillesPlatform/` | protocolos e `EnvironmentSecretStore` |
 | `Sources/PortableAccelerate/` | as funções do Accelerate que a escuta usa, para os sistemas sem ele |
 | `Sources/VersaillesTestSupport/` | fakes dos protocolos, em `Fakes/<Area>/`; o que o Windows ainda não liga, em `Ports/` |
+| `Sources/VersaillesTestServer/` | o servidor HTTP local dos testes do transporte e das atualizações |
 | `Sources/VersaillesMac/Screen/` e `Sources/VersaillesMac/Accessibility/` | tela e acessibilidade |
 | `Sources/VersaillesMac/Input/` e `Sources/VersaillesMac/Apps/` | entrada e apps |
 | `Sources/VersaillesMac/Audio/` e `Sources/VersaillesMac/Speech/` | áudio e fala |

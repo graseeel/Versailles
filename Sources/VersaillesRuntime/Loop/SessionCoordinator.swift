@@ -5016,7 +5016,7 @@ public actor SessionCoordinator {
                     case let .action(step) where step.origin == .planner:
                         replyFromModel = true
                         replyVerbs.append(LoopDiagnostics.verb(of: step.action))
-                        replyCharacters += ((try? step.action.line)?.count ?? 0) + 1
+                        replyCharacters += ((try? step.action.line(on: system))?.count ?? 0) + 1
                     case .control(.done):
                         replyFromModel = true
                         replyVerbs.append("done")
@@ -6442,7 +6442,7 @@ public actor SessionCoordinator {
 
         // 1. Validate action and @eN references against the current snapshot.
         do {
-            try step.action.validate()
+            try step.action.validate(on: system)
         } catch {
             let reason = "Invalid action: \(String(describing: error))"
             let outcome: ActionOutcome = .failed(reason: reason)
@@ -7263,7 +7263,7 @@ public actor SessionCoordinator {
     /// What the words of a later turn may go on from: a scroll ("mais"), a change of tab ("próxima"), or this turn's
     /// request when it is one to repeat ("de novo"). Once something else is done, nothing is.
     private func noteFollowUp(of step: ActionStep) {
-        let line = try? step.action.line
+        let line = try? step.action.line(on: system)
         let done: String?
         switch step.action {
         case .scroll: done = line

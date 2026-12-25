@@ -634,7 +634,7 @@ public struct ActionExecutor: Sendable {
         }
 
         do {
-            try step.action.validate()
+            try step.action.validate(on: system)
         } catch {
             return await finish(
                 step: step,

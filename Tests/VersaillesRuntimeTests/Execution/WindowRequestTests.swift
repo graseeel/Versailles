@@ -22,7 +22,7 @@ struct WindowRequestTests {
     /// The same requests on the two systems, by the names of the Mac's keys.
     private func lines(_ request: String) -> [String]? {
         func lines(on system: HostSystem) -> [String]? {
-            WindowRequest.actions(for: request, front: Self.front, applications: Self.finder, on: system)?.compactMap { try? $0.line }
+            WindowRequest.actions(for: request, front: Self.front, applications: Self.finder, on: system)?.compactMap { try? $0.line(on: system) }
         }
         let onAMac = lines(on: .mac)
         #expect(lines(on: .windows) == onAMac?.map(Self.onWindows), "\(request)")
@@ -98,7 +98,7 @@ struct WindowRequestTests {
             let routed = try await route(request, menu: nil, on: system)
             guard case let .steps(steps, _, route) = routed.decision else { Issue.record("not local"); return }
             #expect(route == .local && steps.allSatisfy { $0.origin == .fastPath } && routed.modelCalls == 0)
-            #expect(steps.compactMap { try? $0.action.line } == (system == .mac ? expected : expected.map(Self.onWindows)))
+            #expect(steps.compactMap { try? $0.action.line(on: system) } == (system == .mac ? expected : expected.map(Self.onWindows)))
         }
     }
 
@@ -152,13 +152,16 @@ struct WindowRequestTests {
         }
     }
 
-    private func press(_ line: String, menu: Menu?, applications: FakeApplicationController = FakeApplicationController(runningApplications: [front]))
-        async throws -> (outcome: ActionOutcome, keys: [InputPrimitive]) {
+    private func press(
+        _ line: String, menu: Menu?, applications: FakeApplicationController = FakeApplicationController(runningApplications: [front]),
+        on system: HostSystem = .mac
+    ) async throws -> (outcome: ActionOutcome, keys: [InputPrimitive]) {
         let input = FakeInputDriver()
         let executor = ActionExecutor(input: input, applications: applications,
                                       accessibility: FakeAccessibilityReader(snapshots: [Self.screen()], frontmost: Self.front),
-                                      clock: RecordingClock(), menuCommand: menu, style: { ActionStyle(typingMode: .fastTyping, visibility: .foreground) })
-        let step = ActionStep(id: UUID(), action: try #require(Action(line: line) ?? Action(line: line, on: .windows)), origin: .fastPath,
+                                      clock: RecordingClock(), menuCommand: menu, style: { ActionStyle(typingMode: .fastTyping, visibility: .foreground) },
+                                      system: system)
+        let step = ActionStep(id: UUID(), action: try #require(Action(line: line, on: system)), origin: .fastPath,
                               provenance: StepProvenance(referencedElementIDs: [], textFromScreen: false, snapshotGeneration: 1))
         let result = await executor.executeStep(step, approvedTarget: nil, approvedDropTarget: nil, approvedApplication: Self.front)
         return (result.outcome, input.recordedPrimitives())
@@ -194,12 +197,12 @@ struct WindowRequestTests {
     @Test("What no key of Windows does is done to the window, and nothing is typed", arguments: WindowsCommand.allCases.filter(\.isDoneWithoutKeys))
     func withNoKey(_ command: WindowsCommand) async throws {
         let applications = FakeApplicationController(runningApplications: [Self.front]), line = "press \(command.rawValue)"
-        let done = try await press(line, menu: nil, applications: applications)
+        let done = try await press(line, menu: nil, applications: applications, on: .windows)
         #expect(done.outcome == .success && done.keys.isEmpty)
         #expect(applications.recordedCommands().map(\.command) == [command] && applications.recordedCommands().map(\.application) == [Self.front])
 
         applications.refuseCommands()
-        let refused = try await press(line, menu: nil, applications: applications)
+        let refused = try await press(line, menu: nil, applications: applications, on: .windows)
         guard case let .failed(reason) = refused.outcome else { Issue.record("not a failure"); return }
         #expect(refused.keys.isEmpty && ActionExecutor.windowNotPlaced(reason) == [.windowLeft: .left, .windowRight: .right][command])
     }
@@ -207,7 +210,7 @@ struct WindowRequestTests {
     @Test("What goes with the Windows key is typed", arguments: WindowsCommand.allCases.filter { !$0.isDoneWithoutKeys })
     func withTheWindowsKey(_ command: WindowsCommand) async throws {
         let applications = FakeApplicationController(runningApplications: [Self.front])
-        #expect(try await press("press \(command.rawValue)", menu: nil, applications: applications).keys == [.press(KeyCombo(command))])
+        #expect(try await press("press \(command.rawValue)", menu: nil, applications: applications, on: .windows).keys == [.press(KeyCombo(command))])
         #expect(applications.recordedCommands().isEmpty)
     }
 }

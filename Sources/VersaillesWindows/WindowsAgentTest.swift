@@ -206,6 +206,9 @@ extension WindowsSessionAssembly {
         var stopRecognizer: (any OnDeviceSpeechRecognizing)?
         /// Whether something is playing, when the test must not depend on the speakers of this computer.
         var playback: (any MediaPlaybackProbing)?
+        /// What the room measurement says, when the test must not depend on what this computer plays while the
+        /// whole suite runs beside it. Nil: measured from the machine, as in the app.
+        var measured: MeasuredVoice?
     }
 
     /// For the sessions built from now on.

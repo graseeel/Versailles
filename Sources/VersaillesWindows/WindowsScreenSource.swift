@@ -426,24 +426,25 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         try await Task.sleep(nanoseconds: UInt64(min(seconds, 5) * 1_000_000_000))
     }
 
-    /// The password fields of these windows, asked of their programs all at the same time. With the cache trusted
-    /// (the list before a picture) a still window's fresh answer is reused; without it (the list after the picture)
-    /// every window is asked again, because its fields may have moved inside it, and the answers renew the cache.
-    /// A window that could not be checked is covered whole; when even its frame is not safe there is no picture.
-    func cachedPasswordFields(of windows: [ShownWindow], trustCache: Bool = true) throws -> [Rect] {
+    /// The password fields of these windows, per window, asked of their programs all at the same time. With the
+    /// cache trusted (the list before a picture) a still window's fresh answer is reused; without it (the list
+    /// after the picture) every window is asked again, because its fields may have moved inside it, and the
+    /// answers renew the cache. A window that could not be checked is covered whole; when even its frame is not
+    /// safe there is no picture.
+    func passwordFieldsByWindow(of windows: [ShownWindow], trustCache: Bool = true) throws -> [HWND: [Rect]] {
         let now = ContinuousClock.now
-        var rects: [Rect] = [], missing: [ShownWindow] = []
+        var byWindow: [HWND: [Rect]] = [:], missing: [ShownWindow] = []
         passwordCacheLock.withLock {
             for window in windows {
                 if trustCache, let entry = passwordCache[window.handle], entry.frame == window.frame,
                    entry.at.duration(to: now) < Self.passwordCacheTTL {
-                    rects += entry.rects
+                    byWindow[window.handle] = entry.rects
                 } else {
                     missing.append(window)
                 }
             }
         }
-        guard !missing.isEmpty else { return rects }
+        guard !missing.isEmpty else { return byWindow }
         let asked = missing.map { UInt(bitPattern: $0.handle) }, frames = missing.map(\.frame), askedLock = NSLock()
         nonisolated(unsafe) var fresh: [(handle: HWND, frame: Rect, rects: [Rect])] = []
         nonisolated(unsafe) var unchecked = false
@@ -460,10 +461,36 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         passwordCacheLock.withLock {
             for entry in fresh {
                 passwordCache[entry.handle] = PasswordCacheEntry(frame: entry.frame, rects: entry.rects, at: at)
-                rects += entry.rects
+                byWindow[entry.handle] = entry.rects
             }
         }
         if unchecked { throw VersaillesError.system(operation: "capture.passwords", code: 0) }
+        return byWindow
+    }
+
+    /// Whether two lists of rects cover the same places, in any order.
+    func samePlaces(_ first: [Rect], _ second: [Rect]) -> Bool {
+        func key(_ rects: [Rect]) -> [(Double, Double, Double, Double)] {
+            rects.map { ($0.minX, $0.minY, $0.size.width, $0.size.height) }.sorted { $0 < $1 }
+        }
+        return key(first) == key(second)
+    }
+
+    /// What to paint for the password fields of one picture. A window whose before and after lists are not in the
+    /// same places - it moved, its page scrolled, the before list came from the cache - is covered whole: painting
+    /// only the places either list happened to name could leave a field that moved between them showing.
+    func passwordPaint(before: [HWND: [Rect]], after: [HWND: [Rect]], frames: [HWND: Rect]) -> [Rect] {
+        var rects: [Rect] = []
+        for (handle, found) in before {
+            if let fresh = after[handle] {
+                rects += samePlaces(found, fresh) ? fresh : frames[handle].map { [$0] } ?? fresh
+            } else {
+                rects += found
+            }
+        }
+        for (handle, found) in after where before[handle] == nil {
+            rects += found
+        }
         return rects
     }
 
@@ -491,7 +518,8 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         let beforeHidden = hidden(among: before, excludeOwnWindows: config.excludeOwnWindows)
         // Only the windows that appear in this display can appear in its picture: asking the others buys nothing.
         let displayRect = Rect(x: Double(display.left), y: Double(display.top), width: Double(display.width), height: Double(display.height))
-        let beforeSecrets = try cachedPasswordFields(of: before.filter { beforeHidden.toAsk.contains($0.handle) && $0.frame.intersection(displayRect) != nil })
+        let beforeWindows = before.filter { beforeHidden.toAsk.contains($0.handle) && $0.frame.intersection(displayRect) != nil }
+        let beforeSecrets = try passwordFieldsByWindow(of: beforeWindows)
         windowsMs += Self.ms(listed)
         let own = config.excludeOwnWindows ? before.filter { $0.app.pid == OwnWindows.process }.map(\.handle) : []
         let captureStarted = ContinuousClock.now
@@ -510,8 +538,10 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         // What Windows left out is already not in the picture: painting it over would cover what is behind it.
         // A window whose exclusion Windows refused is not absent, and is painted here as before.
         let beforePaint = hidden(among: before, absent: absent, excludeOwnWindows: config.excludeOwnWindows)
-        let afterSecrets = try cachedPasswordFields(of: afterShown.filter { after.toAsk.contains($0.handle) && $0.frame.intersection(displayRect) != nil }, trustCache: false)
-        pixels.paint(beforePaint.rects + after.rects + beforeSecrets + afterSecrets)
+        let afterWindows = afterShown.filter { after.toAsk.contains($0.handle) && $0.frame.intersection(displayRect) != nil }
+        let afterSecrets = try passwordFieldsByWindow(of: afterWindows, trustCache: false)
+        let frames = Dictionary((beforeWindows + afterWindows).map { ($0.handle, $0.frame) }, uniquingKeysWith: { first, _ in first })
+        pixels.paint(beforePaint.rects + after.rects + passwordPaint(before: beforeSecrets, after: afterSecrets, frames: frames))
         if config.showsCursor { pixels.drawCursor() }
         paintMs = Self.ms(paintStarted)
         lock.withLock {

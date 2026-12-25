@@ -782,6 +782,61 @@ extension SettingsLine {
         #expect(try LocalOnlyChoice.isOn(in: store) == false)
     }
 
+    @Test func oneSharedKeyOffersItsOtherUseInTheEditorOfOne() async throws {
+        let secrets = InMemorySecretStore()
+        try await secrets.setSecret(Secret("oc-key-exemplo-1234"), for: SharedKeyService.openCode.secretRef)
+        let bench = try Bench(saved: [.openCode()], secrets: secrets)
+        defer { bench.end() }
+        await bench.settings.show(welcome: false)
+
+        await bench.take("provider.edit:opencode\t")
+        #expect(await Self.providerLines(bench).contains(.button("provider.edit.otherUse", "Usar esta chave também para decidir")))
+
+        await bench.take("provider.edit.otherUse\t")
+        let saved = try bench.store.load().providers
+        #expect(saved.contains { $0.id.rawValue == "opencode-decision" && $0.enabled })
+        #expect(try await bench.key("provider.opencode.apiKey") == "oc-key-exemplo-1234")
+
+        // Both uses saved: the editor says the key is shared.
+        await bench.take("provider.edit:opencode\t")
+        #expect(await Self.providerLines(bench).contains(.note("A mesma chave também serve para decidir.")))
+    }
+
+    @Test func openCodeKeyCanBeTestedBeforeSaving() async throws {
+        let bench = try Bench()
+        defer { bench.end() }
+        await bench.settings.show(welcome: false)
+        await bench.take("provider.add\t", "provider.addKind:openCode\t")
+
+        var lines = await Self.providerLines(bench)
+        #expect(lines.contains(.button("provider.new.testKey", "Testar chave", enabled: false)))
+        #expect(lines.contains(.row("Plano do OpenCode", "O Versailles descobre ao testar ou salvar a chave.")))
+        #expect(lines.contains { if case let .row(title, detail) = $0 { title == "Chave de API" && detail.contains("opencode.ai") } else { false } })
+
+        await bench.take("provider.new.key\topencode-chave-exemplo-1234", "provider.new.testKey\t")
+        lines = await Self.providerLines(bench)
+        #expect(lines.contains(.button("provider.new.testKey", "Testar chave", enabled: true)))
+        #expect(lines.contains { if case .status(.bad, _) = $0 { true } else { false } }, "with no server answering, the failure is said")
+        #expect(try bench.store.loadIfPresent() == nil)
+    }
+
+    /// A model that cannot serve here is refused before saving, with the reason, and nothing changes.
+    @Test func aModelThatDoesNotServeIsRefusedBeforeSaving() async throws {
+        let secrets = InMemorySecretStore()
+        try await secrets.setSecret(Secret("oc-key-exemplo-1234"), for: SharedKeyService.openCode.secretRef)
+        let transport = MockHTTPTransport()
+        transport.addResponse(HTTPResponse(statusCode: 200, body: Data(ServiceModelLists.openCode.utf8)),
+                              for: try #require(URL(string: "https://opencode.ai/inference/v1/models")))
+        let bench = try Bench(saved: [.openCode()], secrets: secrets, transport: transport)
+        defer { bench.end() }
+        await bench.settings.show(welcome: false)
+
+        await bench.take("provider.edit:opencode\t", "provider.edit.model\tjev-1.16", "provider.edit.save\t")
+        #expect(await Self.providerLines(bench).contains(.status(.bad, "O modelo jev-1.16 não funciona no Versailles. Escolha um da lista.")))
+        let saved = try #require(try bench.store.load().providers.first { $0.id.rawValue == "opencode" })
+        #expect(saved.model == "claude-haiku-5-5")
+    }
+
     @Test func addingCompatibleSharedKeyAndPresetProvidersPreservesExistingOnes() async throws {
         let bench = try Bench(saved: [.jev(), .anthropic()])
         defer { bench.end() }

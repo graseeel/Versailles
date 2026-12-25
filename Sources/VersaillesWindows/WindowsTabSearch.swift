@@ -164,6 +164,10 @@ public struct WindowsTabSearchSurface: TabSearchSurface, Sendable {
         func didOpen(_ section: String?) { lock.withLock { opened = section } }
         var mayMoveKeys: Bool { lock.withLock { !isChoosing } }
         func leftTheSearch() { lock.withLock { isChoosing = false } }
+        /// The window of the panel the search was last seen in.
+        private var panel = 0
+        var panelWindow: HWND? { lock.withLock { HWND(bitPattern: panel) } }
+        func sawPanel(_ window: HWND) { lock.withLock { panel = Int(bitPattern: window) } }
         func keepOpen(_ section: String, for field: String) { lock.withLock { open = (field, section) } }
         var section: String? { lock.withLock { open?.section } }
         func openSection(for field: String) -> String? { lock.withLock { open?.field == field ? open?.section : nil } }
@@ -203,6 +207,7 @@ public struct WindowsTabSearchSurface: TabSearchSurface, Sendable {
         let holders = Self.decodeHolders(versailles_uia_holders(element.id.rawValue))
         // Opened again, Edge's search has the keys where they were left, in a row and not in the field.
         if let list = Self.list(holding: holders) {
+            keepPanel(of: app)
             if !["Edit", "ComboBox"].contains(holders[0].role), reading.mayMoveKeys {
                 await returnTheKeys(in: list)
                 return nil
@@ -234,7 +239,13 @@ public struct WindowsTabSearchSurface: TabSearchSurface, Sendable {
     /// The search in front of `app`, when it has the keys.
     private func openList(in app: AppRef) async -> Holder? {
         guard let element = await reader.focusedElement(), element.app?.pid == app.pid else { return nil }
-        return Self.list(holding: Self.decodeHolders(versailles_uia_holders(element.id.rawValue)))
+        let list = Self.list(holding: Self.decodeHolders(versailles_uia_holders(element.id.rawValue)))
+        if list != nil { keepPanel(of: app) }
+        return list
+    }
+
+    private func keepPanel(of app: AppRef) {
+        if let front = foregroundWindow(), front.pid == app.pid, Self.isPanel(front) { reading.sawPanel(front.handle) }
     }
 
     func listed(in app: AppRef) async -> [Holder] { await openList(in: app).map(Self.elements) ?? [] }
@@ -301,16 +312,20 @@ public struct WindowsTabSearchSurface: TabSearchSurface, Sendable {
         }
     }
 
-    public func leaves(_ app: AppRef) async { await Self.panelLeaves(app) }
+    /// After Return the panel is no longer in front at once, but Chromium opens no other while it still fades.
+    public func leaves(_ app: AppRef) async {
+        await Self.panelLeaves(app)
+        _ = await Self.settles { reading.panelWindow.map { !IsWindowVisible($0) } ?? true }
+    }
 
     /// With the animations of Windows on, the panel stays in front while it fades, a fifth of a second or more, and the keys sent
-    /// meanwhile are lost. It is a window of its own, that belongs to the one of the browser.
+    /// meanwhile are lost.
     static func panelLeaves(_ app: AppRef) async {
-        _ = await settles {
-            guard let front = foregroundWindow(), front.pid == app.pid else { return true }
-            return GetWindow(front.handle, UINT(GW_OWNER)) == nil
-        }
+        _ = await settles { foregroundWindow().map { $0.pid != app.pid || !isPanel($0) } ?? true }
     }
+
+    /// It is a window of its own, that belongs to the one of the browser.
+    private static func isPanel(_ window: WindowInfo) -> Bool { GetWindow(window.handle, UINT(GW_OWNER)) != nil }
 
     private func closes(_ section: String, in list: Holder) async -> Bool {
         // A name that no open tab answers to leaves the section out of the list: it comes back with the field empty.

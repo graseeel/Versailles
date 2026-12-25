@@ -184,7 +184,14 @@ extension WindowsSessionAssembly {
                 }
             },
             isForeign: { HeardLanguage.isForeign($0) },
-            wordsCount: { [uiHost] in uiHost?.invocationGivesWay() ?? true }, heard: test.heard)
+            wordsCount: { [uiHost] in uiHost?.invocationGivesWay() ?? true }, heard: test.heard,
+            soundHint: { [weak self] words in
+                guard let self, let fastPath = self.stateLock.withLock({ self.fastPath }) else { return nil }
+                return WindowsSoundHint.text(for: words, fastPath: fastPath, locale: Self.speechLocale(),
+                                             shortcut: WindowsSoundHint.shortcutName(), lastActionLine: self.recentRequest.line())
+            }, showSoundHint: { [weak self] hint in
+                _ = self?.uiOverlay?.showNotice("", hint)
+            })
         stateLock.withLock {
             voiceState.called = called
             voiceState.canListen = !(speechToText is UnavailableSpeechToTextProvider)

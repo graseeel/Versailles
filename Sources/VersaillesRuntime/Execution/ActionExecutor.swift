@@ -1144,6 +1144,7 @@ public struct ActionExecutor: Sendable {
                 await tracker.markEffectApplied()
                 return
             }
+            await focusPageBeforePageEnd(combo, in: app)
             let key = await asThisMacTakesIt(combo, in: app)
             try Task.checkCancellation()
             await tracker.use(.keys)
@@ -1158,6 +1159,9 @@ public struct ActionExecutor: Sendable {
             // Keystrokes go to whichever application is in front, not to the one that owns the element.
             try await bringTargetToFront(approvedTarget)
             _ = try await awaitFocus(focused, sameElement: acts, forKey: true)
+            if let app = approvedApplication ?? approvedTarget?.app {
+                await focusPageBeforePageEnd(combo, in: app, focused: approvedTarget)
+            }
             // The wait for the focus can take long enough for another application to come forward, or another item to be chosen.
             if let deletedItem { try await requireSame(deletedItem) }
             try await requireFront(approvedTarget)
@@ -2142,6 +2146,22 @@ public struct ActionExecutor: Sendable {
             if why is ApprovedElementError, !Self.isGone(why) || !FieldFinder.isTextField(live) { throw why }
         }
         throw why
+    }
+
+    /// A page end goes to the page: with the focus on a browser button, the key presses nothing there.
+    private func focusPageBeforePageEnd(_ combo: KeyCombo, in app: AppRef, focused known: ScreenElement? = nil) async {
+        let isPageEnd = combo.key == "home" || combo.key == "end"
+            || (combo.key == "up" || combo.key == "down") && combo.modifiers == [.command]
+        guard isPageEnd else { return }
+        let focused: ScreenElement?
+        if let known { focused = known } else { focused = try? await accessibility.focusedElementNow(in: app) }
+        guard focused?.role == .button,
+              let snapshot = try? await accessibility.snapshot(AccessibilityQuery(
+                  app: app, maxElements: 500, maxDepth: 32, interactiveOnly: false, includeOffscreen: false, maxShownInPage: 1500)),
+              let page = snapshot.elements.first(where: { $0.rawRole == "AXWebArea" })
+                  ?? snapshot.elements.first(where: { $0.role == .scrollArea })
+        else { return }
+        try? await accessibility.perform("AXFocus", on: page.id)
     }
 
     private static func isGone(_ error: any Error) -> Bool {

@@ -47,6 +47,9 @@ struct PrivateQuestionTests {
         "o que o e-mail da Ana diz", "leia a mensagem do Beto", "o que tem na planilha de demissões", "what is in the layoffs document", "o que está no contrato da Acme",
         "qual foi a última conversa com o Beto", "o que tem no arquivo de senhas", "o que diz a nota do mercado", "o que tem na agenda de amanhã",
         "read the email from Bob", "quem assinou os contratos da Acme", "tem um e-mail do Beto?", "what's on the calendar tomorrow",
+        "Chegou e-mail novo?", "que horas a Ana combinou comigo?", "que horas é a minha reunião mesmo?", "quem me ligou hoje", "o que eu tenho amanhã", "tô livre na sexta",
+        "que dia a gente marcou o jantar", "quando ficou marcada a reunião", "cadê a foto do Beto", "onde eu salvei o contrato", "did Sam write back", "am I free on Friday",
+        "what time is my flight again", "what do I have tomorrow", "where did I save the budget",
     ])
     func isNeverSearchedFor(_ request: String) { #expect(UncertainAnswer.searchPage(for: request) == nil) }
 
@@ -54,6 +57,8 @@ struct PrivateQuestionTests {
         "quem ganhou o jogo do Palmeiras ontem", "qual a previsão do tempo para amanhã", "qual a nota de corte do Enem", "que documentos preciso para tirar passaporte",
         "como escrever um contrato de aluguel", "quanto custa uma agenda", "how do I write a formal email", "what documents do I need for a visa",
         "qual a cotação do dólar", "o que é um contrato social", "who won the game last night", "qual a nota do filme Duna",
+        "que dia ficou marcado o jogo do Flamengo", "tem voo pra Lisboa amanhã", "tem jogo hoje", "chegou o iPhone novo", "quem mandou a carta de Natal do Papa",
+        "do I need a visa for Japan", "is there a pharmacy nearby",
     ])
     func aQuestionForTheWebStillIs(_ request: String) { #expect(UncertainAnswer.searchPage(for: request)?.host == "www.google.com") }
 
@@ -62,6 +67,71 @@ struct PrivateQuestionTests {
         let stream = makePlannedStream(texts.map { .answering(PlannerAnswer(text: $0)) } + [.control(.answer(PlannerAnswer(text: texts.last ?? "")))])
         for try await step in UncertainAnswer.searched(stream, for: request, generation: 1) { steps.append(step) }
         return steps
+    }
+
+    private static func search(_ words: String, on page: String = "https://www.google.com/search") throws -> PlannedStep {
+        var parts = try #require(URLComponents(string: page))
+        parts.queryItems = [URLQueryItem(name: "q", value: words)]
+        return .action(LoopTestFixtures.step(.openURL(try #require(parts.url)), origin: .planner))
+    }
+
+    private func told(_ request: String, _ planned: [PlannedStep]) async throws -> [PlannedStep] {
+        var steps: [PlannedStep] = []
+        for try await step in UncertainAnswer.searched(makePlannedStream(planned), for: request, generation: 1) { steps.append(step) }
+        return steps
+    }
+
+    /// The model searches the web for them of its own: who they meet and when is told to nobody.
+    @Test("What only the person has is not searched for by the model either", arguments: [
+        "que horas a Ana combinou comigo?", "que horas é a minha reunião mesmo?", "Chegou e-mail novo?", "procura o e-mail da Ana", "cadê a planilha de gastos", "o que eu marquei pra sexta",
+        "did Sam write back?", "when is my next flight?", "what do I have tomorrow", "find the email from Sam", "where did I save the budget",
+    ])
+    func theModelDoesNotSearchForIt(_ request: String) async throws {
+        for page in ["https://www.google.com/search", "https://google.com/search"] {
+            let said = try await told(request, [try Self.search(request, on: page), .control(.done)])
+            #expect(said == [.control(.answer(PlannerAnswer(text: SpokenMessages.notFoundOnTheScreen()))), .control(.done)])
+        }
+        // The app that keeps them is opened, and so is their mail on the web.
+        let mail = PlannedStep.action(LoopTestFixtures.step(.openURL(try #require(URL(string: "https://mail.google.com/mail/u/0/#search/ana"))), origin: .planner))
+        let calendar = PlannedStep.action(LoopTestFixtures.step(.openApplication(name: "Calendar"), origin: .planner))
+        #expect(try await told(request, [calendar, mail]) == [calendar, mail])
+    }
+
+    @Test("What anybody may know, or is asked of the web by name, is searched for as it always was", arguments: [
+        "quem ganhou o jogo ontem", "quando está marcado o jogo do Flamengo", "como recuperar arquivos apagados", "como organizar minhas fotos", "qual o melhor app pra minhas fotos",
+        "por que minhas mensagens não chegam", "procura na internet a foto da Lua", "pesquisa no google a agenda do Lula", "procura uma receita de bolo", "tem jogo hoje",
+        "how to recover deleted photos", "best app for my photos", "find a recipe for bread", "what's on TV tonight", "who won the game last night",
+        "quando foi marcada a prova do Enem", "a visita do Papa está marcada pra quando", "quantos gols a gente marcou ontem", "o que diz a nota do Banco Central", "tem WhatsApp pra iPad",
+        "tenho que fazer exame de sangue em jejum", "qual a previsão do tempo pra minha viagem", "how many goals did Messi get today", "who did the president call today",
+        "is there a free email service", "any good email apps", "do I have to pay taxes", "anota nas minhas notas quem leva o bolo", "write in my notes who brings the cake",
+    ])
+    func theModelSearchesForTheRest(_ request: String) async throws {
+        #expect(!UncertainAnswer.isOfThePerson(request))
+        let search = try Self.search("palavras do pedido")
+        #expect(try await told(request, [search]).contains(search))
+    }
+
+    @Test("A page opened for words nobody said is not opened in the middle of a message", arguments: [
+        "faz um e-mail pro Caio avisando que a reunião mudou pra sexta", "escreve um e-mail pra Ana sobre o orçamento", "me lembra de comprar pilha", "renomeia o contrato pra proposta",
+        "make an email for Paula saying I'll be late",
+    ])
+    func nothingSaidIsSearchedFor(_ request: String) async throws {
+        let click = PlannedStep.action(LoopTestFixtures.step(.click(target: .element(LoopTestFixtures.fieldE2.id), button: .left, count: 1), origin: .planner))
+        #expect(try await told(request, [try Self.search("TERMS"), click]) == [click])
+        #expect(try await told(request, [try Self.search("placeholder"), click]) == [click])
+    }
+
+    /// Told that it was not found, somebody who asked for a reminder would be left with none.
+    @Test(arguments: ["me avisa às nove que eu tenho consulta", "remind me tomorrow that I have a meeting"])
+    func aReminderOfThemIsNoQuestion(_ request: String) { #expect(!UncertainAnswer.isOfThePerson(request)) }
+
+    @Test func whatAMessageIsAboutMayBeSearchedFor() async throws {
+        for (request, words) in [("escreve um e-mail pra Ana com a cotação do dólar", "cotação dólar hoje"), ("send an email to Sam with the weather for tomorrow", "weather tomorrow"),
+                                 // What "isso" is may have been said before.
+                                 ("escreve um e-mail pra Ana sobre isso", "final da Copa"), ("quem ganhou o Oscar", "melhor filme academia")] {
+            let search = try Self.search(words)
+            #expect(try await told(request, [search]) == [search], "\(request)")
+        }
     }
 
     @Test func theAnswerSaysItIsNotOnTheScreen() async throws {
@@ -76,6 +146,9 @@ struct PrivateQuestionTests {
         // About what is in front, the model's own words are all there is to say.
         let own = try await steps("o que diz este contrato", ["Não consigo ver o fim do contrato."])
         #expect(own.last == .control(.answer(PlannerAnswer(text: "Não consigo ver o fim do contrato."))))
+        // The same of what is theirs and in front: only the search is left out.
+        let mine = try await steps("o que diz o meu último e-mail", ["Não consigo ver o fim do e-mail."])
+        #expect(mine.last == .control(.answer(PlannerAnswer(text: "Não consigo ver o fim do e-mail."))))
     }
 }
 

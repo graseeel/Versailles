@@ -176,6 +176,7 @@ open https://exemplo.com/news → open-url https://exemplo.com/news
 - "o site da/do/de X", "a página da/do X", "the X website", "X's site": site pelo nome (lista de sites e histórico), nunca o app de mesmo nome. Sem endereço conhecido ("abre o site do banco") → `planner`, com a tela, nunca a escolha de um item; o FastPath não inventa URL.
 - Pesquisa sem site (`SearchSites`, `WebSearchRouting`): "pesquisa", "googla", "search for" e "look up" abrem a busca na hora, em qualquer página. "Procura", "busca" e "find" também se dizem do que está na frente: numa página com campo de busca à vista, decide o modelo. "Nesta página", "neste site" e "nesta loja" ficam na página.
 - Com um site da tabela na frente, a busca sai nele, no país ou idioma aberto. Vão ao modelo: o que só diz qual, sem dizer o quê ("procura um mais barato", "find a red one"), e com "pesquisa", "search for" ou "na internet" só quando a frase para ali; o que é parte da página (avaliação, comentário, pedido, vendedor, tamanho); "procura um…" ouvido por um microfone aberto sem ninguém ter chamado; e "busca o Pedro…" depois das primeiras palavras de uma conversa aberta. Vão ao Google o tempo, o caminho, "perto de mim" e, fora de loja, o telefone, o endereço e o horário de um lugar, quando a busca começa por eles ou termina neles.
+- O assunto vai sem o artigo da frase (`SearchSites.withoutTheArticle`): "sobre o Arthur Morgan" procura "Arthur Morgan". Escrito com maiúscula, o artigo é do nome ("O Globo", "The Last of Us") e fica. Antes do que não é nome ("o preço do dólar") também fica, menos numa enciclopédia, onde o nome exato abre a página ("a fotossíntese").
 
 ### 3.3 Navegação de página (scroll, abas, voltar, zoom)
 
@@ -356,6 +357,8 @@ Mapeamento dos cliques locais do corpus: nas fixtures pt, `Enviar=e12`, `Salvar=
 - **Só o modelo decide** quando o pedido nomeia outro app, tem o nome de um arquivo ("teste.txt") ou precisa ler a tela antes. O recado (`missingItemNote`) diz qual app faz o item. `cannot`, só quando nenhum faz.
 
 O lugar dito vale: "escreve um poema nas notas", "faz uma lista no bloco de notas", "anota nas notas: comprar pão", "write a poem in Notes" (`TextPlace`, lido por `FastPathEngine.textPlace(in:)`). É um item novo, a não ser que o cursor já esteja num texto daquele app. "Na nota", "nessa nota" e "aqui" são o que está aberto, e "nas notas da reunião" é uma que já existe: nenhum dos dois é lido assim.
+
+Com as palavras no pedido ("cria uma nota escrito X", "que diga X", "com o texto X", "com X escrito", "cria uma nota: X", "a note that says X"), o item novo recebe X como foi dito, sem modelo (`DictatedItem`). Vão ao modelo um texto a compor, um que já existe ("o texto dessa página"), uma pergunta e um pedido com outra ordem depois. O que ele digita é conferido com o que foi dito (`DictatedItem.whole`): se faltou palavra, vale o que foi dito.
 
 O título é o que vem depois de "chamada", "com o título", "com título", "intitulada", "de nome", "titled", "called" ou "named". Ele pode ter um "e" ("Pão e leite") e acaba onde começa outro passo ou o nome do lugar.
 

@@ -117,6 +117,36 @@ struct SiteInFrontSearchTests {
         }
     }
 
+    /// "Pesquisa sobre o Arthur Morgan": the article is of the sentence. In an encyclopedia the name alone opens its page.
+    @Test("The name goes without the article of the sentence, and with its own", arguments: [
+        ("pesquisa sobre o Arthur Morgan", "Arthur Morgan"), ("Pesquisa sobre a Marie Curie.", "Marie Curie"), ("search about the Beatles", "Beatles"),
+        ("pesquisa O Senhor dos Anéis", "O Senhor dos Anéis"), ("pesquisa sobre O Globo", "O Globo"), ("search for The Last of Us", "The Last of Us"),
+    ])
+    func withoutTheArticle(_ said: String, _ name: String) async throws {
+        for page in [Self.wikipedia, Self.news, Self.youTube] {
+            for field in [nil, "", "vulcão"] {
+                let outcome = try await Self.route(said, on: page, field: field)
+                #expect(outcome.isLocal && outcome.modelCalls == 0, "\(said) on \(page.1): \(outcome)")
+                if outcome.page == nil {
+                    #expect(outcome.actions.contains { if case .setValue(_, name) = $0 { true } else if case .typeText(name, _) = $0 { true } else { false } }, "\(said) on \(page.1): \(outcome)")
+                } else {
+                    #expect(outcome.query == name, "\(said) on \(page.1): \(outcome)")
+                }
+            }
+        }
+    }
+
+    @Test("In an encyclopedia a common thing is found by its own name too", arguments: [
+        ("pesquisa sobre a fotossíntese", "fotossíntese"), ("pesquisa sobre o aquecimento global", "aquecimento global"), ("search about the solar system", "solar system"),
+        ("pesquisa o que é fotossíntese", "o que é fotossíntese"), ("pesquisa sobre a história do Brasil", "história do Brasil"), ("pesquisa sobre A Fazenda", "A Fazenda"),
+    ])
+    func commonThings(_ said: String, _ name: String) async throws {
+        for field in [nil, ""] {
+            let outcome = try await Self.route(said, on: Self.wikipedia, field: field)
+            #expect(outcome.modelCalls == 0 && (outcome.query == name || outcome.actions.first == .typeText(text: name, into: .element(ElementID(rawValue: "s9")))), "\(said): \(outcome)")
+        }
+    }
+
     @Test("What a page has of what it shows is not looked for in the site", arguments: [
         "procura uma avaliação ruim", "busca um pedido de novembro", "procura um comentário sobre a bateria", "busca um vendedor melhor",
         "procura um tamanho maior", "procura um tamanho 42", "procura uma boa avaliação", "find a review about the battery", "find a bad review",

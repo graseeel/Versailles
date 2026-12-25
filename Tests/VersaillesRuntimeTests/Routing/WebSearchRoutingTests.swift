@@ -258,7 +258,7 @@ struct WebSearchRoutingTests {
     @Test func itsEmptyFieldIsTypedInWhenItIsThere() async throws {
         let front = Self.screen("com.apple.Safari", "Wikipédia, a enciclopédia livre", [Self.text, Self.field()])
         let outcome = try await Self.route("Pesquisa sobre o Santos Dumont", on: front)
-        #expect(outcome.actions.first == .typeText(text: "o Santos Dumont", into: .element(ElementID(rawValue: "s9"))))
+        #expect(outcome.actions.first == .typeText(text: "Santos Dumont", into: .element(ElementID(rawValue: "s9"))))
     }
 
     @Test(arguments: [

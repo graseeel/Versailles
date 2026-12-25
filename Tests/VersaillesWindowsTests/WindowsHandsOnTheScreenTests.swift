@@ -9,11 +9,14 @@ import WinSDK
 private final class TouchedWindow: @unchecked Sendable {
     struct Heard { var message: UINT, wide: WPARAM, long: LPARAM }
 
-    nonisolated(unsafe) private static var heard: [Heard] = []
-    private static let lock = NSLock()
+    nonisolated(unsafe) private static var byHandle: [Int: TouchedWindow] = [:]
+    private static let table = NSLock()
+    private let lock = NSLock()
+    private var recorded: [Heard] = []
     private(set) var window: HWND!
     /// A field to write in, all over it.
     private(set) var field: HWND?
+    private let className: String
 
     /// Whether there is a desktop to touch: a service has none, and neither has a computer that is locked.
     static let hasScreen: Bool = {
@@ -24,22 +27,25 @@ private final class TouchedWindow: @unchecked Sendable {
     }()
 
     init(withField: Bool = false) {
-        Self.lock.withLock { Self.heard = [] }
+        className = "VersaillesTouchedWindow-\(UUID().uuidString)"
         let ready = DispatchSemaphore(value: 0)
         Thread.detachNewThread { [self] in
-            wideString("VersaillesTouchedWindow").withUnsafeBufferPointer { name in
+            wideString(className).withUnsafeBufferPointer { name in
                 var kind = WNDCLASSW()
                 kind.style = UINT(CS_DBLCLKS)
                 kind.lpszClassName = name.baseAddress
                 kind.hInstance = GetModuleHandleW(nil)
                 kind.lpfnWndProc = { window, message, wide, long in
-                    TouchedWindow.lock.withLock { TouchedWindow.heard.append(Heard(message: message, wide: wide, long: long)) }
+                    if let window, let owner = TouchedWindow.table.withLock({ TouchedWindow.byHandle[handleValue(window)] }) {
+                        owner.lock.withLock { owner.recorded.append(Heard(message: message, wide: wide, long: long)) }
+                    }
                     if message == UINT(WM_DESTROY) { PostQuitMessage(0) }
                     return DefWindowProcW(window, message, wide, long)
                 }
                 RegisterClassW(&kind)
                 window = CreateWindowExW(DWORD(WS_EX_TOPMOST), name.baseAddress, wideString("Versailles test"), DWORD(WS_POPUP) | DWORD(WS_VISIBLE) | DWORD(WS_MINIMIZEBOX),
                                          200, 200, 400, 300, nil, nil, GetModuleHandleW(nil), nil)
+                if let window { TouchedWindow.table.withLock { TouchedWindow.byHandle[handleValue(window)] = self } }
                 if withField {
                     field = CreateWindowExW(0, wideString("EDIT"), nil, DWORD(WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_AUTOVSCROLL), 0, 0, 400, 300,
                                             window, nil, GetModuleHandleW(nil), nil)
@@ -57,7 +63,13 @@ private final class TouchedWindow: @unchecked Sendable {
         ready.wait()
     }
 
-    func close() { PostMessageW(window, UINT(WM_CLOSE), 0, 0) }
+    func close() {
+        if let window {
+            TouchedWindow.table.withLock { TouchedWindow.byHandle[handleValue(window)] = nil }
+            PostMessageW(window, UINT(WM_CLOSE), 0, 0)
+        }
+        _ = wideString(className).withUnsafeBufferPointer { UnregisterClassW($0.baseAddress, GetModuleHandleW(nil)) }
+    }
     func focusField() { PostMessageW(window, UINT(WM_APP), 0, 0) }
 
     /// It exists before the mouse finds it, and what comes in between goes to the window behind.
@@ -67,7 +79,7 @@ private final class TouchedWindow: @unchecked Sendable {
     }
 
     var middle: Point { Point(x: 400, y: 350) }
-    var heard: [Heard] { Self.lock.withLock { Self.heard } }
+    var heard: [Heard] { lock.withLock { recorded } }
     /// Notches of the wheel, 120 each.
     var turns: [Int] { heard.filter { $0.message == UINT(WM_MOUSEWHEEL) }.map { Int(Int16(truncatingIfNeeded: $0.wide >> 16)) } }
     /// Where the cursor was, inside, at each movement with the main button down.
@@ -90,17 +102,22 @@ private final class TouchedWindow: @unchecked Sendable {
 // One after the other: there is one mouse.
 @Suite(.serialized, .enabled(if: TouchedWindow.hasScreen, "there is no desktop to touch")) struct WindowsHandsOnTheScreenTests {
     private let driver = WindowsInputDriver()
+    private let apps = WindowsApplicationController()
 
-    @Test(arguments: [(-400, -480), (-600, -720), (-100_000, -120_000), (-11, -13), (400, 480)] as [(Double, Int)])
-    func theWheelTurnsAsMuchAsWasAsked(_ points: Double, _ turned: Int) async throws {
+    /// One window after the other: argument cases of a test still share the mouse, even in a serialized suite.
+    @Test func theWheelTurnsAsMuchAsWasAsked() async throws {
         var lines: UINT = 0
         SystemParametersInfoW(UINT(SPI_GETWHEELSCROLLLINES), 0, &lines, 0)
         try #require(lines == 3)
-        let window = TouchedWindow()
-        defer { window.close() }
-        try #require(await window.isUnderTheMouse())
-        try await driver.execute(.scroll(at: window.middle, dx: 0, dy: points))
-        #expect(await window.settles { window.turns.reduce(0, +) == turned }, "\(window.turns)")
+        for (points, turned) in [(-400.0, -480), (-600.0, -720), (-100_000.0, -120_000), (-11.0, -13), (400.0, 480)] {
+            let window = TouchedWindow()
+            try #require(await window.isUnderTheMouse())
+            try await driver.execute(.moveMouse(to: window.middle))
+            try #require(await window.settles { WindowFromPoint(POINT(x: LONG(window.middle.x), y: LONG(window.middle.y))) == window.window })
+            try await driver.execute(.scroll(at: window.middle, dx: 0, dy: points))
+            #expect(await window.settles { window.turns.reduce(0, +) == turned }, "\(points): \(window.turns)")
+            window.close()
+        }
     }
 
     @Test func twoClicksAreADoubleClick() async throws {
@@ -150,5 +167,40 @@ private final class TouchedWindow: @unchecked Sendable {
         let text = String(repeating: "Pão de queijo às 9h, ação e emoção. 🥛 ", count: 25)
         try await driver.execute(.typeText(text))
         #expect(await window.settles { window.text == text }, "\(window.text.utf16.count) of \(text.utf16.count)")
+    }
+
+    /// "Volta pro Bloco de Notas" and "fecha o Bloco de Notas" used to open another window and leave the work behind.
+    @Test func askingAgainForAnOpenAppBringsTheSameWindow() async throws {
+        _ = apps.readAgain()
+        func pads() -> [WindowInfo] {
+            applicationWindows().filter { executableStem(ofPath: processExecutablePath(pid: $0.pid) ?? "").lowercased() == "notepad" }
+        }
+        let already = Set(pads().map { handleValue($0.handle) })
+        let first = try await apps.open(application: "Notepad")
+        defer {
+            for window in pads() where !already.contains(handleValue(window.handle)) {
+                PostMessageW(window.handle, UINT(WM_CLOSE), 0, 0)
+            }
+        }
+        #expect(await settles { pads().contains { $0.pid == first.pid } || !pads().isEmpty })
+        let opened = pads()
+        try #require(!opened.isEmpty)
+        if let window = opened.first { ShowWindow(window.handle, SW_MINIMIZE) }
+        #expect(await settles { opened.contains { IsIconic($0.handle) } || pads().contains { IsIconic($0.handle) } })
+        let again = try await apps.open(application: "Notepad")
+        #expect(pads().count == opened.count, "opened another Notepad: \(pads().count) instead of \(opened.count)")
+        #expect(again.pid == first.pid || pads().contains { $0.pid == again.pid && !IsIconic($0.handle) })
+        #expect(await settles {
+            guard let front = foregroundWindow() else { return false }
+            return pads().contains { handleValue($0.handle) == handleValue(front.handle) && !IsIconic($0.handle) }
+        })
+    }
+
+    private func settles(_ isDone: () -> Bool) async -> Bool {
+        for _ in 0..<300 {
+            if isDone() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return false
     }
 }

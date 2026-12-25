@@ -250,12 +250,14 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
             }
         case let .scroll(at: point, dx, dy):
             try move(to: point)
+            // The wheel goes to the window under the cursor: the move has to land first.
+            await pause(.milliseconds(16))
             // Up and left are positive for the rest of the app; for the wheel of Windows, up and right are.
-            try send(Self.wheelTurns(points: dy, linesInANotch: Self.wheelSetting(SPI_GETWHEELSCROLLLINES)).map {
-                Self.mouseInput(flags: DWORD(MOUSEEVENTF_WHEEL), data: $0, agentTag: agentTag)
-            } + Self.wheelTurns(points: -dx, linesInANotch: Self.wheelSetting(SPI_GETWHEELSCROLLCHARS)).map {
-                Self.mouseInput(flags: DWORD(MOUSEEVENTF_HWHEEL), data: $0, agentTag: agentTag)
-            })
+            // One turn at a time, with a breath between: a burst is coalesced into 16 bits and the way wraps round.
+            try await wheel(Self.wheelTurns(points: dy, linesInANotch: Self.wheelSetting(SPI_GETWHEELSCROLLLINES)),
+                            flags: DWORD(MOUSEEVENTF_WHEEL))
+            try await wheel(Self.wheelTurns(points: -dx, linesInANotch: Self.wheelSetting(SPI_GETWHEELSCROLLCHARS)),
+                            flags: DWORD(MOUSEEVENTF_HWHEEL))
         case .press(var combo):
             if combo.key.hasPrefix("volume-") { await beforeVolumeKey() }
             if combo.key == "return", combo.modifiers.isEmpty, try Self.insert("\r", into: Self.focusedWindow()) { return }
@@ -328,6 +330,15 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     }
 
     // MARK: The mouse
+
+    /// Lets the window take each turn before the next: coalesced, a hundred of −1 200 wrap in 16 bits and go the other way.
+    private func wheel(_ turns: [Int32], flags: DWORD) async throws {
+        for (index, turn) in turns.enumerated() {
+            try Task.checkCancellation()
+            if index > 0 { await pause(.milliseconds(8)) }
+            try send([Self.mouseInput(flags: flags, data: turn, agentTag: agentTag)])
+        }
+    }
 
     /// The person sees the page move by `points`. One notch of the wheel (120) is three lines, which programs show as 100
     /// points, unless the person asked for another number of lines, or for a page at a time.

@@ -15,7 +15,10 @@ final class WindowsWakeState {
     var tellHow: @MainActor () async -> Void = {}
     /// "Testar se ele me ouve", in the Voice page.
     var voiceTest = WakeVoiceTest()
-    var testStarted: ContinuousClock.Instant?
+    private(set) var testStarted: ContinuousClock.Instant?
+    var testChanged: (_ isTesting: Bool) -> Void = { _ in }
+    /// The presses of the shortcut the test was told of already: words said after one take its line away.
+    private var pressesTold = 0
 
     private(set) var controller: WakeController?
     /// What the person chose.
@@ -41,7 +44,26 @@ final class WindowsWakeState {
         // "Keep listening after a request" was turned off: the window that is open closes now, with what was being said in it.
         if !settings.followUpEnabled { controller?.endWindow() }
         (chosen, isLent) = (settings, false)
+        if !settings.isActive { setTesting(false) }
         status.settingsChanged(settings)
+    }
+
+    /// It is the listening for the name that is tested. With the name off there is none, not even while the window after a request has it:
+    /// what is said there is a request, and a test would take it for its own.
+    func setTesting(_ testing: Bool) {
+        guard !testing || chosen.isActive else { return }
+        if testing { voiceTest = WakeVoiceTest() }
+        (testStarted, pressesTold) = (testing ? .now : nil, 0)
+        status.isTesting = testing
+        testChanged(testing)
+    }
+
+    /// What the test hears now, and whether the shortcut was pressed since the last time.
+    func tellTheTest(_ settings: WakeSettings, isCommonWord: (String) -> Bool) {
+        voiceTest.hear(status.hearing, minimum: status.minimumLevel, settings: settings, isCommonWord: isCommonWord)
+        guard status.shortcutPresses != pressesTold else { return }
+        pressesTold = status.shortcutPresses
+        if pressesTold > 0 { voiceTest.shortcutPressed() }
     }
 
     func requestStarted(opensMicrophone: Bool) {
@@ -74,6 +96,7 @@ final class WindowsWakeState {
 
     func shutdown() {
         isLent = false
+        setTesting(false)
         controller?.shutdown()
     }
 

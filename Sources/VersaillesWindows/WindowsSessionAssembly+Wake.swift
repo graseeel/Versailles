@@ -62,9 +62,9 @@ extension WindowsSessionAssembly {
 
     /// The voice test of the setup has the microphone for itself.
     @MainActor
-    func voiceTestListens(_ listens: Bool) {
-        guard let controller = wakeOnMain.controller else { return }
-        if listens { controller.requestStarted(opensMicrophone: true) } else { controller.requestEnded(madeRequest: false) }
+    func voiceTestListens(_ listens: Bool) async {
+        let wake = wakeOnMain
+        if listens { wake.requestStarted(opensMicrophone: true) } else { await wake.requestEnded(goesOn: false) }
     }
 
     @MainActor
@@ -94,15 +94,14 @@ extension WindowsSessionAssembly {
     @MainActor
     func setWakeTesting(_ testing: Bool) {
         let wake = wakeOnMain
-        if wake.controller == nil { connectWake(wake) }
-        wake.status.isTesting = testing
-        if testing {
-            wake.voiceTest = WakeVoiceTest()
-            wake.testStarted = ContinuousClock.now
-        } else {
-            wake.testStarted = nil
-        }
+        if testing, wake.controller == nil { applyWakeNow(WakeSettings.load()) }
+        wake.setTesting(testing)
         updateWakeTest(wake)
+    }
+
+    /// The shortcut was pressed in the test of the name: it opens nothing, and the page says it is not needed.
+    func shortcutInTheNameTest() {
+        Task { @MainActor in _ = self.wakeOnMain.status.takesTheShortcut() }
     }
 
     @MainActor
@@ -129,17 +128,11 @@ extension WindowsSessionAssembly {
 
     @MainActor
     private func updateWakeTest(_ wake: WindowsWakeState) {
-        let settings = WakeSettings.load()
-        wake.voiceTest.hear(wake.status.hearing, minimum: wake.status.minimumLevel, settings: settings,
-                            isCommonWord: WindowsWakeTestSnapshot.isCommonWord)
-        if wake.status.shortcutPresses > 0 { wake.voiceTest.shortcutPressed() }
+        wake.tellTheTest(.load(), isCommonWord: WindowsWakeTestSnapshot.isCommonWord)
         if let started = wake.testStarted {
             let elapsed = started.duration(to: ContinuousClock.now)
             if elapsed >= WakeVoiceTest.patience { wake.voiceTest.patienceEnded() }
-            if elapsed >= WakeVoiceTest.limit {
-                wake.status.isTesting = false
-                wake.testStarted = nil
-            }
+            if elapsed >= WakeVoiceTest.limit { wake.setTesting(false) }
         }
     }
 
@@ -224,6 +217,7 @@ extension WindowsSessionAssembly {
         controller.callLevel = { [weak self] level in self?.uiHost?.setAudioLevel(level) }
         controller.callEnded = { [weak self] in self?.uiHost?.overlayHide() }
         controller.callHeld = { [weak self] in self?.uiHost?.overlayShow(stateCode: 1) }
+        wake.testChanged = { [weak self] on in self?.stateLock.withLock { self?.voiceState.testsTheName = on } }
         wake.hearsHere = { [weak self] in self?.hearsHere == true }
         wake.tellHow = { [weak self] in
             if let session = self?.currentSession() { await self?.tellHowToSpeakAgain(session) }

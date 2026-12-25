@@ -352,7 +352,8 @@ struct WindowsOpenConversationStopTests {
         // Duplicate "para" queued immediately ahead of the next request is consumed in FIFO order and ignored.
         stt.emit(text: "para")
         stt.emit(text: "abre a calculadora")
-        await awaitWhileDraining(audio) { router.asked.value.count < 2 }
+        // The step runs after the router answered: both are waited for.
+        await awaitWhileDraining(audio) { router.asked.value.count < 2 || executor.executed.value < 2 }
 
         #expect(router.asked.value == ["faz uma tarefa longa", "abre a calculadora"])
         #expect(executor.executed.value == 2)
@@ -620,8 +621,14 @@ struct WindowsOpenConversationStopTests {
         stt.emit(text: "para", isFinal: true)
         await awaitWhileDraining(audio) { !seenFinal.value }
 
+        // The recognizer's words leave with the next piece of audio. Half a second of silence at most is fed: a little
+        // more ends the sentence, and under load the wait for the watcher fed that much.
         stt.emit(text: "abre o bloco de notas", isFinal: false)
-        await awaitWhileDraining(audio) { !seenPartial.value }
+        for _ in 0..<25 where !seenPartial.value {
+            audio.emitSilence(milliseconds: 20)
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        await pollWhile { !seenPartial.value }
         #expect(await live.isMidSentence)
 
         called.goOn()

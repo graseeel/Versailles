@@ -38,4 +38,14 @@ struct WindowsSessionPortsTests {
             #expect(seen > 0, "\(type)")
         }
     }
+
+    /// Rewrite and go on, and revise a text there already: the router of a session has both, with the text model of the session.
+    @Test func rewritingAndRevisingATextThereAlready() async throws {
+        let bench = try await SessionBench([.jev(), .anthropic()])
+        let text = "um texto inventado para o teste"
+        #expect(bench.router.directTextStream(instruction: "deixa mais curto", rewriting: text, goingOn: false, locale: "pt-BR") != nil)
+        #expect(bench.router.directTextStream(instruction: "continua daqui", rewriting: text, goingOn: true, locale: "pt-BR") != nil)
+        #expect(bench.router.directTextStream(instruction: "corrige só o final", revising: text, isAgain: false, locale: "pt-BR") != nil)
+        #expect(bench.router.directTextStream(instruction: "corrige de novo", revising: text, isAgain: true, locale: "pt-BR") != nil)
+    }
 }

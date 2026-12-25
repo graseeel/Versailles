@@ -12,7 +12,7 @@ final class SessionBench {
     private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("versailles-win-tests-\(UUID().uuidString)", isDirectory: true)
     let transport = MockHTTPTransport()
     let assembly: WindowsSessionAssembly
-    let router: WindowsInvokedRouter
+    let router: InvokedRouter
 
     /// `welcome`: what is in the file of the welcome, when there is one.
     init(_ providers: [ConfiguredProvider], hasKeys: Bool = true, welcome: Data? = nil) async throws {
@@ -24,7 +24,7 @@ final class SessionBench {
         }
         try welcome?.write(to: folder.appendingPathComponent("onboarding.json"))
         assembly = WindowsSessionAssembly(secrets: secrets, transport: transport, configurationStore: store)
-        router = try #require(await assembly.makeRouter(registry: assembly.buildRegistry()) as? WindowsInvokedRouter)
+        router = try #require(await assembly.makeRouter(registry: assembly.buildRegistry()) as? InvokedRouter)
     }
 
     deinit { try? FileManager.default.removeItem(at: folder) }

@@ -12,7 +12,7 @@ import VersaillesRuntime
 /// configuration; `start()` after `stop()` does the same.
 ///
 /// Here it is put together, started, stopped and built again. The ports of each part, what it keeps and where it is
-/// connected are in a file of its own: `+Voice`, `+Screen`, `+Providers` and, for the router, `WindowsInvokedRouter`.
+/// connected are in a file of its own: `+Voice`, `+Screen`, `+Providers` and `+Router`.
 public final class WindowsSessionAssembly: @unchecked Sendable {
     // MARK: - Platform ports (public so the app shell and CLI can reach them)
 

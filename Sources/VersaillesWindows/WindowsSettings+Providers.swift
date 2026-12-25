@@ -987,6 +987,22 @@ extension WindowsSettings {
                 }
                 return text("O Windows não guardou a chave, e nada foi alterado.", "Windows did not store the key, and nothing was changed.")
             }
+            do {
+                for ref in uniqueRefs {
+                    let confirmed = try await secrets.secret(for: ref)
+                    guard confirmed == key else {
+                        throw VersaillesError.providerUnavailable("The credential manager did not confirm the saved key")
+                    }
+                }
+            } catch {
+                if hadBefore, let before {
+                    try? store.save(before)
+                } else {
+                    try? FileManager.default.removeItem(at: store.fileURL)
+                }
+                return text("O Windows não confirmou a chave no Gerenciador de Credenciais. Nada foi alterado; tente salvar de novo.",
+                            "Windows could not confirm the key in Credential Manager. Nothing was changed; try saving again.")
+            }
         }
 
         // Invalidate stored connection records for changed providers or changed key owners.

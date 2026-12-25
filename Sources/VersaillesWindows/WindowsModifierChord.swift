@@ -128,6 +128,6 @@ struct WindowsModifierChord {
     mutating func interrupt() -> Signal { state.interrupt() }
     mutating func releaseLost(current: WindowsModifierFlags) -> Signal { state.releaseLost(current: current) }
 
-    /// The saved shortcut representation: MOD_* and no ordinary key.
-    var shortcut: WindowsShortcut { WindowsShortcut(modifiers: flags.modifiers, key: 0) }
+    /// The saved shortcut representation: MOD_* and no ordinary key, with the physical mask that tells AltGr apart.
+    var shortcut: WindowsShortcut { WindowsShortcut(chord: flags) }
 }

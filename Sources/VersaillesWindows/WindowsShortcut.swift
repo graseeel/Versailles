@@ -8,6 +8,8 @@ struct WindowsShortcut: Equatable, Sendable {
     let modifiers: UInt32
     /// `VK_*`. None when only the modifiers reached the window: another program has the combination.
     let key: UInt32
+    /// The physical keys of an explicitly chosen modifier-only chord. Nil keeps the legacy `key == 0` "taken" meaning.
+    let physicalModifiers: WindowsModifierFlags?
 
     static let defaultsKey = "Versailles.hotkey"
     static let (alt, control, shift, windows) = (UInt32(1), UInt32(2), UInt32(4), UInt32(8))
@@ -16,16 +18,34 @@ struct WindowsShortcut: Equatable, Sendable {
     /// The second is for when another program has the first (Claude, for one).
     static let factory = [WindowsShortcut(modifiers: control | alt, key: space), WindowsShortcut(modifiers: control | shift, key: space)]
 
-    init(modifiers: UInt32, key: UInt32) { (self.modifiers, self.key) = (modifiers, key) }
-
-    /// As it is saved and as the window says it: "3,32".
-    init?(_ text: String) {
-        let numbers = text.split(separator: ",", omittingEmptySubsequences: false).map { UInt32($0) }
-        guard numbers.count == 2, let modifiers = numbers[0], let key = numbers[1], modifiers < 16, key < 255 else { return nil }
-        self.init(modifiers: modifiers, key: key)
+    init(modifiers: UInt32, key: UInt32) {
+        (self.modifiers, self.key, self.physicalModifiers) = (modifiers, key, nil)
     }
 
-    var text: String { "\(modifiers),\(key)" }
+    init(chord: WindowsModifierFlags) {
+        (self.modifiers, self.key, self.physicalModifiers) = (chord.modifiers, 0, chord)
+    }
+
+    /// As it is saved and as the window says it: "3,32". A chord has its physical mask in a third field: "3,0,5".
+    init?(_ text: String) {
+        let parts = text.split(separator: ",", omittingEmptySubsequences: false)
+        let numbers = parts.map { UInt32($0) }
+        guard (numbers.count == 2 || numbers.count == 3), let modifiers = numbers[0], let key = numbers[1],
+              modifiers < 16, key < 255 else { return nil }
+        if numbers.count == 3 {
+            guard key == 0, let mask = numbers[2], mask > 0, mask <= WindowsModifierFlags.relevant.rawValue else { return nil }
+            let chord = WindowsModifierFlags(rawValue: UInt16(mask))
+            guard chord.modifiers == modifiers else { return nil }
+            self.init(chord: chord)
+        } else {
+            self.init(modifiers: modifiers, key: key)
+        }
+    }
+
+    var text: String {
+        guard let physicalModifiers else { return "\(modifiers),\(key)" }
+        return "\(modifiers),\(key),\(physicalModifiers.rawValue)"
+    }
 
     enum Refusal: Equatable { case keys, types(String), taken }
 
@@ -34,6 +54,12 @@ struct WindowsShortcut: Equatable, Sendable {
     func refusal(types: (WindowsShortcut) -> String? = { $0.typed }) -> Refusal? {
         let held = modifiers.nonzeroBitCount
         if modifiers & Self.windows != 0 { return .keys }
+        if let physicalModifiers {
+            return switch physicalModifiers.refusal {
+            case .some(.singleModifier), .some(.systemKey): .keys
+            case .some(.altGr), .some(.changesKeyboardLanguage), .none: .taken
+            }
+        }
         if key == 0 { return held > 1 ? .taken : .keys }
         let isShort = key == Self.space && (modifiers == Self.control || modifiers == Self.alt)
         guard held > 1 || isShort || held == 0 && Self.functions.contains(key), key != Self.f12, keyName([]) != nil else { return .keys }

@@ -550,6 +550,10 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     private static func rawRole(of element: ElementJSON) -> String {
         // What no one can write in is a text: the columns of a list of files are told as fields.
         if element.role == "Edit", element.readOnly == true, !element.focusable, !element.password { return "AXStaticText" }
+        // A button of the taskbar is a Dock item: pressing it opens or brings forward an application, so the
+        // wait after it is the full one, as on the Mac.
+        if (element.role == "Button" || element.role == "SplitButton"),
+           element.className.lowercased().contains("taskbar") { return "AXDockItem" }
         return rawRole(controlType: element.role, isPage: element.web, isMultiline: element.multiline, scrolls: element.scrolls)
     }
 

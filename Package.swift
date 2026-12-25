@@ -198,6 +198,8 @@ targets += [
             .linkedLibrary("dxgi"),
             .linkedLibrary("windowsapp"),
             .linkedLibrary("runtimeobject"),
+            .linkedLibrary("wintrust"),
+            .linkedLibrary("crypt32"),
         ]
     ),
     .target(name: "VersaillesWindows", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "PortableAccelerate", "CWinUIA", "CWinNative"], path: "Sources", exclude: allBut("VersaillesWindows", shared, in: "Sources"), sources: ["VersaillesWindows"] + shared),

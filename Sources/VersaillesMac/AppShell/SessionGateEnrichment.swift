@@ -11,10 +11,14 @@ public struct ApplicationDeclaration: Sendable, Hashable {
     public var category: String?
     /// It declares a document type it edits (`CFBundleDocumentTypes`, role Editor).
     public var editsDocuments: Bool
+    /// It is one of the system's own programs, known the hard way: on Windows, in the Windows folder and signed by
+    /// Microsoft. Never by name alone.
+    public var isSystemProgram: Bool
 
-    public init(category: String?, editsDocuments: Bool = false) {
+    public init(category: String?, editsDocuments: Bool = false, isSystemProgram: Bool = false) {
         self.category = category
         self.editsDocuments = editsDocuments
+        self.isSystemProgram = isSystemProgram
     }
 
     init(info: [String: Any]) {
@@ -80,19 +84,23 @@ public struct SessionGateEnrichment: StepGateContextEnrichmentProvider {
     private let readDeclaration: DeclarationReader
     private let readAddress: AddressReader
     private let readAgain: AgainReader
+    /// Whose system programs the declaration tells apart: Apple's own there, Windows' own here.
+    private let system: HostSystem
 
     public init(
         readClipboard: @escaping ClipboardReader = SessionGateEnrichment.generalPasteboardText,
         readPage: @escaping PageReader = WebPageReader.read,
         readDeclaration: @escaping DeclarationReader = ApplicationDeclaration.installed,
         readAddress: @escaping AddressReader = { _ in nil },
-        readAgain: @escaping AgainReader = { _, _ in nil }
+        readAgain: @escaping AgainReader = { _, _ in nil },
+        system: HostSystem = .current
     ) {
         self.readAgain = readAgain
         self.readClipboard = readClipboard
         self.readPage = readPage
         self.readDeclaration = readDeclaration
         self.readAddress = readAddress
+        self.system = system
     }
 
     #if canImport(AppKit)
@@ -138,13 +146,20 @@ public struct SessionGateEnrichment: StepGateContextEnrichmentProvider {
         let isWebPage = WebPageReader.isBrowser(snapshot.app, snapshot: snapshot)
         var isConversationApp = snapshot.app.bundleID.map(Self.messagingBundles.contains) ?? false
         var mayBeConversation = false
-        if !isConversationApp, !isWebPage, Self.declarationMatters(snapshot.app) {
+        if !isConversationApp, !isWebPage, declarationMatters(snapshot.app) {
             let declared = await readDeclaration(snapshot.app)
-            isConversationApp = declared?.isSocial == true
-            mayBeConversation = declared?.editsDocuments != true
+            // One of the system's own programs (in the Windows folder and signed by Microsoft there) is known not
+            // to be a conversation, whatever its name might declare.
+            if declared?.isSystemProgram == true {
+                isConversationApp = false
+                mayBeConversation = false
+            } else {
+                isConversationApp = declared?.isSocial == true
+                mayBeConversation = declared?.editsDocuments != true
+            }
             if !isConversationApp, !mayBeConversation { result.sensitiveFlows.insert(.documentEditing) }
         }
-        if case .click(.point, _, _) = step.action, !isConversationApp, !isWebPage, !Self.declarationMatters(snapshot.app),
+        if case .click(.point, _, _) = step.action, !isConversationApp, !isWebPage, !declarationMatters(snapshot.app),
            await readDeclaration(snapshot.app)?.worksOnOwnThings == true {
             // One of the system's own: the category tells Notes and the Finder from a store, an installer and a call.
             result.sensitiveFlows.insert(.documentEditing)
@@ -181,7 +196,7 @@ public struct SessionGateEnrichment: StepGateContextEnrichmentProvider {
         }
         // An e-mail goes to people, and in its text Return only breaks the line. Of the system's own that write to people, the one that
         // says it is made for work and not for talking is no chat. Another developer's may say so of a chat.
-        if isConversationApp, !isWebPage, !Self.declarationMatters(snapshot.app), result.sensitiveFlows.contains(.messaging),
+        if isConversationApp, !isWebPage, !declarationMatters(snapshot.app), result.sensitiveFlows.contains(.messaging),
            ConversationTarget(step.action, in: snapshot).fieldThatGetsReturn != nil, await readDeclaration(snapshot.app)?.worksOnOwnThings == true {
             result.sensitiveFlows.insert(.plainReturn)
         }
@@ -191,7 +206,7 @@ public struct SessionGateEnrichment: StepGateContextEnrichmentProvider {
            let field = ConversationTarget(step.action, in: snapshot).fieldThatGetsReturn,
            !ComposerNeighborhood.isSearchField(field) {
             // The system's own applications and the ones that say they edit documents are known not to send.
-            let isKnown = !isWebPage && (result.sensitiveFlows.contains(.documentEditing) || !Self.declarationMatters(snapshot.app))
+            let isKnown = !isWebPage && (result.sensitiveFlows.contains(.documentEditing) || !declarationMatters(snapshot.app))
             if isKnown {
                 result.sensitiveFlows.insert(.plainReturn)
             } else if ComposerNeighborhood.hasSendButton(for: field, in: snapshot) {
@@ -204,10 +219,12 @@ public struct SessionGateEnrichment: StepGateContextEnrichmentProvider {
     }
 
     /// The system's own applications are known: their conversations are in the list. Browsers show pages, judged
-    /// by the page.
-    private static func declarationMatters(_ app: AppRef) -> Bool {
+    /// by the page. On Windows the declaration is always read for a program of the Windows folder: only the
+    /// signature decides whether it is the system's own, never the path alone.
+    private func declarationMatters(_ app: AppRef) -> Bool {
         guard let id = app.bundleID?.lowercased() else { return false }
-        return !id.hasPrefix("com.apple.") && !KnownApplications.isBrowser(id)
+        if KnownApplications.isBrowser(id) { return false }
+        return system == .windows || !id.hasPrefix("com.apple.")
     }
 
     /// The element a step clicks or presses. Return follows the link in focus.

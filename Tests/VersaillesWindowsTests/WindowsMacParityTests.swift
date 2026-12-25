@@ -1,6 +1,8 @@
 import CWinNative
+import CWinUIA
 import Foundation
 import Testing
+import WinSDK
 @testable import VersaillesCore
 import VersaillesPlatform
 @testable import VersaillesRuntime
@@ -157,6 +159,25 @@ import VersaillesPlatform
 
     // MARK: screen
 
+    /// A button of the taskbar reads as a Dock item, so pressing it waits for the application it opens.
+    @Test func aTaskbarButtonReadsAsADockItem() async throws {
+        let tray = try #require(FindWindowW(nil, wideString("Shell_TrayWnd")), "no taskbar on this machine")
+        var rect = RECT()
+        #expect(GetWindowRect(tray, &rect) != 0)
+        let reader = WindowsAccessibilityReader()
+        let midY = Double(rect.top + rect.bottom) / 2
+        var button: ScreenElement?
+        var x = Double(rect.left) + 4
+        while x < Double(rect.right) - 4, button == nil {
+            let hit = try await reader.element(at: Point(x: x, y: midY))
+            if hit?.role == .button { button = hit }
+            x += 10
+        }
+        let found = try #require(button, "no taskbar button along the tray")
+        let json = nativeString(versailles_uia_element_from_point(Int32(found.frame?.center.x ?? x), Int32(midY))) ?? "-"
+        #expect(found.rawRole == "AXDockItem", "\(found.rawRole) \(String(json.prefix(300)))")
+    }
+
     @Test func rolesHaveTheNamesThePortableCodeReads() {
         #expect(WindowsAccessibilityReader.rawRole(controlType: "Document", isPage: true) == "AXWebArea")
         #expect(WindowsAccessibilityReader.rawRole(controlType: "Document") == "AXTextArea")
@@ -197,6 +218,46 @@ import VersaillesPlatform
         let paste = Action.press(try KeyCombo(key: "v", modifiers: [.command]))
         #expect(await enrichment(paste, app: "c:\\notepad.exe", field: field, clipboard: "sudo rm -rf /").clipboard?.containsShellSyntax == true)
         #expect(await enrichment(paste, app: "c:\\notepad.exe", field: field).clipboard == nil)
+    }
+
+    /// One of the system's own: in the Windows folder and signed by Microsoft. A signed copy elsewhere is not,
+    /// and neither is an unsigned (or absent) program that merely sits in the folder.
+    @Test func aSystemProgramIsKnownByFolderAndSignature() async throws {
+        let calc = #"C:\Windows\System32\calc.exe"#
+        #expect(versailles_win_is_microsoft_signed(calc) == 1, "calc.exe of this Windows is signed by Microsoft")
+        #expect(versailles_win_is_microsoft_signed(Bundle.main.executablePath) == 0, "this test program is not")
+        let declared = await ApplicationDeclaration.installed(AppRef(bundleID: calc, name: "Calculator", pid: 1))
+        #expect(declared?.isSystemProgram == true)
+        #expect(declared?.editsDocuments == true)
+
+        let copy = FileManager.default.temporaryDirectory.appendingPathComponent("calc-\(UUID().uuidString).exe")
+        try FileManager.default.copyItem(atPath: calc, toPath: copy.path)
+        defer { try? FileManager.default.removeItem(at: copy) }
+        #expect(versailles_win_is_microsoft_signed(copy.path) == 1, "the signature travels with the copy")
+        let copied = await ApplicationDeclaration.installed(AppRef(bundleID: copy.path, name: "Calculator", pid: 1))
+        #expect(copied?.isSystemProgram != true, "outside the folder, a signature alone is not the system's own")
+
+        let absent = await ApplicationDeclaration.installed(
+            AppRef(bundleID: #"C:\Windows\System32\versailles-not-there.exe"#, name: "Nope", pid: 1))
+        #expect(absent == nil, "in the folder without Microsoft's signature is not the system's own")
+    }
+
+    /// With the declaration that says "system program", the gate learns no conversation; without one it still asks.
+    @Test func aSystemProgramIsNotCountedAsConversation() async {
+        func enriched(_ declared: ApplicationDeclaration?) async -> StepGateContextEnrichment {
+            let snapshot = AccessibilitySnapshot(
+                app: AppRef(bundleID: #"C:\Windows\System32\calc.exe"#, name: "Calculator", pid: 1), windowTitle: "x",
+                elements: [field], capturedAt: .now, focusedElement: field.id)
+            return await SessionGateEnrichment(
+                readClipboard: { nil }, readPage: { _ in nil }, readDeclaration: { _ in declared }, system: .windows
+            ).enrichment(for: ActionStep(id: UUID(), action: .typeText(text: "oi", into: nil), rationale: "", origin: .planner),
+                         snapshot: snapshot)
+        }
+        let system = await enriched(.init(category: nil, editsDocuments: true, isSystemProgram: true))
+        #expect(system.sensitiveFlows.contains(.documentEditing))
+        #expect(!system.sensitiveFlows.contains(.messaging))
+        let unknown = await enriched(nil)
+        #expect(!unknown.sensitiveFlows.contains(.documentEditing))
     }
 
     // MARK: sound and history

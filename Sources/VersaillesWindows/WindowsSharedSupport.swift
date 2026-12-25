@@ -94,6 +94,12 @@ extension ApplicationDeclaration {
 
     @Sendable
     public static func installed(_ app: AppRef) async -> ApplicationDeclaration? {
+        // One of the system's own: in the Windows folder and signed by Microsoft — never by name. A signed copy in
+        // Downloads is not one, and an unsigned program sitting in the folder is not one either.
+        if let path = app.bundleID, KnownApplications.comesWithWindows(path) {
+            guard versailles_win_is_microsoft_signed(path) == 1 else { return nil }
+            return .init(category: nil, editsDocuments: true, isSystemProgram: true)
+        }
         let stem = executableStem(ofPath: app.bundleID ?? app.name).lowercased()
         if conversations.contains(stem) { return .init(category: "public.app-category.social-networking") }
         if editors.contains(stem) { return .init(category: "public.app-category.productivity", editsDocuments: true) }

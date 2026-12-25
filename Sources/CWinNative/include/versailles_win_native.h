@@ -25,6 +25,7 @@
 #include "versailles_win_keys.h"
 #include "versailles_win_loopback.h"
 #include "versailles_win_settings.h"
+#include "versailles_win_signature.h"
 #include "versailles_win_speech.h"
 #include "versailles_win_time.h"
 #include "versailles_win_tray.h"

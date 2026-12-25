@@ -11,9 +11,9 @@ import WinSDK
 /// Time that jumps to whatever is waited for, up to `end`, and there stands still until it is let go.
 private final class JumpingClock: AgentTestAudioClock, @unchecked Sendable {
     private let lock = NSLock()
-    private let end: Duration
+    private var end: Duration
     private var time = Duration.zero
-    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var waiting: [(until: Duration, wake: CheckedContinuation<Void, Never>)] = []
     private var over = false
 
     init(until end: Duration) { self.end = end }
@@ -24,7 +24,7 @@ private final class JumpingClock: AgentTestAudioClock, @unchecked Sendable {
         await withCheckedContinuation { wake in
             let goesOn = lock.withLock {
                 guard over || deadline <= end else {
-                    waiting.append(wake)
+                    waiting.append((deadline, wake))
                     return false
                 }
                 time = max(time, deadline)
@@ -34,13 +34,25 @@ private final class JumpingClock: AgentTestAudioClock, @unchecked Sendable {
         }
     }
 
+    /// What comes next in the recording may be heard now, up to `end`.
+    func goOn(until end: Duration) {
+        let ready = lock.withLock {
+            self.end = end
+            let ready = waiting.filter { $0.until <= end }
+            waiting.removeAll { $0.until <= end }
+            time = ready.map(\.until).max().map { max(time, $0) } ?? time
+            return ready
+        }
+        for sleeper in ready { sleeper.wake.resume() }
+    }
+
     func letGo() {
         let left = lock.withLock {
             defer { waiting = [] }
             over = true
             return waiting
         }
-        for wake in left { wake.resume() }
+        for sleeper in left { sleeper.wake.resume() }
     }
 }
 
@@ -89,6 +101,31 @@ struct WindowsAgentTestTests {
 
         func recording() -> AgentTestAudioInput {
             AgentTestAudioInput(room: AgentTestRoom(recording: Self.voice, clock: clock, hostTime: WindowsAudioInput.hostTimeNanos))
+        }
+
+        func write(_ wav: AgentTestWAV) throws -> URL {
+            let samples = wav.samples
+            var data = Data("RIFF".utf8)
+            func put(_ value: Int, _ width: Int) { for index in 0..<width { data.append(UInt8((value >> (8 * index)) & 0xFF)) } }
+            put(36 + samples.count * 2, 4)
+            data.append(Data("WAVEfmt ".utf8))
+            for (value, width) in [(16, 4), (1, 2), (1, 2), (16_000, 4), (32_000, 4), (2, 2), (16, 2)] { put(value, width) }
+            data.append(Data("data".utf8))
+            put(samples.count * 2, 4)
+            for sample in samples { put(Int(UInt16(bitPattern: sample)), 2) }
+            let url = folder.appendingPathComponent("fala.wav")
+            try data.write(to: url)
+            return url
+        }
+
+        /// Silence, a voice, and then a pause and another voice, `times` over; silence. 16 kHz.
+        static func speech(silenceMs: Int, voiceMs: Int, pauseMs: Int, thenVoiceMs: Int, times: Int = 1, afterMs: Int) -> AgentTestWAV {
+            let again = pauseMs + thenVoiceMs, first = silenceMs + voiceMs
+            return AgentTestWAV(samples: (0..<(first + again * times + afterMs) * 16).map { index in
+                let ms = index / 16
+                let speaks = ms < first ? ms >= silenceMs : ms < first + again * times && (ms - first) % again >= pauseMs
+                return speaks ? Int16(8_000 * sin(Double(index) * 2 * .pi * 440 / 16_000)) : 0
+            })
         }
     }
 
@@ -184,8 +221,142 @@ struct WindowsAgentTestTests {
         #expect(app.isIdle)
         let report = try #require(await app.audioReport())
         #expect(report.transcripts.map(\.text) == ["que horas são"])
-        #expect(report.release == nil, "nothing ends at the release yet")
+        #expect(report.release == nil, "the microphone never opened, so nothing ended at a release")
         #expect(app.listeningProblem != nil)
+    }
+
+    @Test("holding through a pause keeps the request; the release sends it", .timeLimit(.minutes(1)))
+    @MainActor func holdingSendsTheRequestAtTheRelease() async throws {
+        let bench = try Bench(), clock = JumpingClock(until: .milliseconds(2_750))
+        defer { bench.end(); clock.letGo() }
+        let wav = Bench.speech(silenceMs: 200, voiceMs: 500, pauseMs: 1_200, thenVoiceMs: 500, afterMs: 300)
+        let recording = AgentTestAudioInput(room: AgentTestRoom(recording: wav, clock: clock, hostTime: WindowsAudioInput.hostTimeNanos))
+        let host = WindowsUIHost()
+        defer { host.stop() }
+        let assembly = WindowsSessionAssembly(uiHost: host, secrets: InMemorySecretStore(),
+                                              configurationStore: ConfigurationStore(fileURL: bench.folder.appendingPathComponent("providers.json")),
+                                              microphone: recording)
+        let heard = OSAllocatedUnfairLock<[String]>(initialState: []), hands = HandsThatOnlyCount()
+        var hooks = WindowsSessionAssembly.TestHooks()
+        hooks.recognizer = WindowsParakeetProvider(hear: { _ in "quanto é 2 mais 2" }, reserve: nil)
+        hooks.heard = { event in if case let .transcript(words) = event, words.isFinal { heard.withLock { $0.append(words.text) } } }
+        (hooks.observer, hooks.executor, hooks.silent) = (NotepadInFront(), hands, true)
+        assembly.use(hooks)
+        await assembly.start()
+        let hold = Self.follow(host, assembly), pressed = WindowsAudioInput.hostTimeNanos()
+        host.onShortcut?(.pressed, pressed)
+        await Self.until { recording.positionMs >= 2_700 }
+        #expect(heard.withLock { $0 } == [], "the pause did not end the hold")
+        // In the time of the recording, which went by in a moment.
+        host.onShortcut?(.released, pressed + 2_750_000_000)
+        await Self.until { !heard.withLock { $0 }.isEmpty }
+        #expect(heard.withLock { $0 } == ["quanto é 2 mais 2"])
+        #expect((recording.openedSpans.first?.endMs ?? 0) >= 2_700)
+        _ = hold
+        await assembly.leaveConversation()
+        await assembly.stop()
+        await recording.stop()
+    }
+
+    @Test("a spoken yes in silence approves the question", .timeLimit(.minutes(1)))
+    @MainActor func theQuestionHearsAYes() async throws {
+        // What the pill says to say.
+        try await Self.answerTheQuestion(saying: "confirmar", playing: false, staysAsking: false, approves: true)
+    }
+
+    @Test("a spoken no refuses the question", .timeLimit(.minutes(1)))
+    @MainActor func theQuestionHearsANo() async throws {
+        try await Self.answerTheQuestion(saying: "não", playing: false, staysAsking: false)
+    }
+
+    @Test("a yes over sound may be the sound's, and approves nothing", .timeLimit(.minutes(1)))
+    @MainActor func theQuestionDoesNotTakeAYesOverSound() async throws {
+        try await Self.answerTheQuestion(saying: "confirmar", playing: true, staysAsking: true)
+    }
+
+    @MainActor private static func follow(_ host: WindowsUIHost, _ assembly: WindowsSessionAssembly) -> WindowsHoldToTalk {
+        let box = OSAllocatedUnfairLock<WindowsHoldToTalk?>(initialState: nil)
+        box.withLock {
+            $0 = host.followShortcut(for: assembly, situation: { .init(canHold: assembly.hearsSpeech) }, act: { action in
+                switch action {
+                case .open:
+                    Task {
+                        if await assembly.listenForTheBar(held: true) { box.withLock { $0 }?.opened() }
+                        else { box.withLock { $0 }?.closed() }
+                    }
+                case .end(.talk):
+                    Task { await assembly.finishHeldUtterance() }
+                case .end(.tap), .cancel:
+                    Task { await assembly.endListening() }
+                default: break
+                }
+            })
+        }
+        return box.withLock { $0 }!
+    }
+
+    @MainActor private static func answerTheQuestion(saying answer: String, playing: Bool, staysAsking: Bool, approves: Bool = false) async throws {
+        let bench = try Bench(), clock = JumpingClock(until: .milliseconds(900)), hands = HandsThatOnlyCount()
+        defer { bench.end(); clock.letGo() }
+        // The request, and nothing more until the question is there. Then the answer, over and over: whenever the microphone of the
+        // question opens, one comes whole.
+        let wav = Bench.speech(silenceMs: 200, voiceMs: 600, pauseMs: 1_500, thenVoiceMs: 700, times: 30, afterMs: 0)
+        let recording = AgentTestAudioInput(room: AgentTestRoom(recording: wav, clock: clock, hostTime: WindowsAudioInput.hostTimeNanos))
+        let host = WindowsUIHost()
+        defer { host.stop() }
+        let assembly = WindowsSessionAssembly(uiHost: host, secrets: InMemorySecretStore(),
+                                              configurationStore: ConfigurationStore(fileURL: bench.folder.appendingPathComponent("providers.json")),
+                                              microphone: recording)
+        var hooks = WindowsSessionAssembly.TestHooks()
+        hooks.recognizer = WindowsParakeetProvider(hear: { _ in "arruma a janela" }, reserve: nil)
+        (hooks.router, hooks.observer, hooks.executor) = (AsksBeforeQuitting(), NotepadInFront(), hands)
+        hooks.stopRecognizer = WindowsOnDeviceParakeetProvider(inference: HearsOnly(text: answer))
+        hooks.playback = SoundPlaying(playing)
+        hooks.silent = true
+        assembly.use(hooks)
+        await assembly.start()
+        let session = try #require(assembly.currentSession()), hold = follow(host, assembly)
+        let events = await assembly.eventBus.subscribe()
+        let pressed = WindowsAudioInput.hostTimeNanos()
+        host.onShortcut?(.pressed, pressed)
+        await until { recording.positionMs >= 850 }
+        // In the time of the recording, which went by in a moment.
+        host.onShortcut?(.released, pressed + 900_000_000)
+        await until { await session.hasPendingConfirmation }
+        let ending = Task {
+            for await event in events { if case let .stepFinished(_, outcome) = event { return Optional(outcome) } }
+            return nil
+        }
+        defer { ending.cancel() }
+        let saying = Task {
+            for step in 1...650 where !Task.isCancelled {
+                clock.goOn(until: .milliseconds(900 + 100 * step))
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        defer { saying.cancel() }
+        if staysAsking {
+            // It was heard, and the pill says what does answer.
+            await until { assembly.uiOverlay?.presentedHint == SpokenMessages.howToConfirm(shortcut: nil, saying: nil) }
+            #expect(await session.state == .awaitingConfirmation, "a yes over sound must not approve")
+            await assembly.interrupt()
+        } else {
+            await until { await !session.hasPendingConfirmation }
+            // Nobody answering ends the question too: only the reason tells a no that was heard.
+            if !approves { #expect(await ending.value == .skipped(reason: "confirmation declined")) }
+        }
+        await until { await session.state != .awaitingConfirmation }
+        if approves { await until { await hands.steps == 1 } }
+        #expect(await hands.steps == (approves ? 1 : 0))
+        _ = hold
+        await assembly.leaveConversation()
+        await assembly.stop()
+        await recording.stop()
+    }
+
+    /// Only the time limit of the test ends a wait for what never comes.
+    @MainActor private static func until(_ condition: @MainActor () async -> Bool) async {
+        while await !condition(), !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) }
     }
 
     @Test @MainActor func aTestIsNeverHeardInTheRoom() async throws {
@@ -280,4 +451,45 @@ struct WindowsAgentTestTests {
         }
         return code
     }
+}
+
+/// Nobody asked to quit anything, so the real gate asks, whatever the settings of this computer.
+private struct AsksBeforeQuitting: TurnRouter {
+    func route(transcript: Transcript, context: RoutingContext) async throws -> TurnRoute {
+        .local(steps: [ActionStep(id: UUID(), action: .press(try KeyCombo(key: "q", modifiers: [.command])), origin: .planner)])
+    }
+}
+
+/// The same screen on every computer.
+struct NotepadInFront: Observer {
+    func currentObservation() async throws -> ObservationUpdate {
+        ObservationUpdate(snapshot: AccessibilitySnapshot(app: AppRef(bundleID: "notepad", name: "Bloco de notas", pid: 7), elements: [], capturedAt: Date()))
+    }
+    func reobserve(after action: Action) async throws -> ObservationUpdate { try await currentObservation() }
+}
+
+/// Counts what it is asked to do, and does nothing.
+actor HandsThatOnlyCount: StepExecutor {
+    private(set) var steps = 0
+    func executeStep(_ step: ActionStep, approvedTarget: ScreenElement?) async -> ActionExecutionResult {
+        steps += 1
+        return ActionExecutionResult(step: step, outcome: .success, duration: .zero, effectApplied: true)
+    }
+    func resetInterruptState() async {}
+    nonisolated func stopMonitoring() {}
+}
+
+/// The voice of this computer as it is, with a model that hears one thing in any voice.
+struct HearsOnly: ParakeetTranscribing {
+    let text: String
+    func transcribe(_ samples: [Float]) async throws -> (text: String, confidence: Double?) {
+        (samples.contains { abs($0) > 0.03 } ? text : "", nil)
+    }
+}
+
+private struct SoundPlaying: MediaPlaybackProbing {
+    let playing: Bool
+    init(_ playing: Bool) { self.playing = playing }
+    func isAudioPlaying() async -> Bool? { playing }
+    func isAnySoundPlaying() async -> Bool? { playing }
 }

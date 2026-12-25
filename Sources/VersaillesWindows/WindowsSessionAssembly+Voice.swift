@@ -67,6 +67,8 @@ extension WindowsSessionAssembly {
         var following: Task<Void, Never>?
         /// Active spoken-test pipeline on step 6 of the setup.
         var spokenTestCapture: SpokenTestCapture?
+        /// Reads `CalledVoiceIO` for the session. The Mac panel does this, so the coordinator starts with `monitorVoice: false`.
+        var hearing: Task<Void, Never>?
 
         /// The person may call before the first session is ready, which tells it for sure.
         init(models: WindowsVoiceModels, configurationStore: ConfigurationStore) {
@@ -84,15 +86,26 @@ extension WindowsSessionAssembly {
     // MARK: - In a session
 
     func connectVoice(to dependencies: inout SessionCoordinator.Dependencies) {
-        dependencies.mediaPlayback = CoreAudioPlaybackProbe()
+        let test = stateLock.withLock { self.test }
+        dependencies.mediaPlayback = test.playback ?? CoreAudioPlaybackProbe()
         dependencies.voiceFailureMessage = { [weak self] error in
             guard let self, let trouble = self.voiceTrouble(for: error) else { return nil }
             self.lastVoiceTrouble.keep(trouble)
             return trouble.why
         }
         dependencies.measureVoice = { await VoiceInTheRoom.measure($0, at: $1) }
+        // The same microphone as the request, only for "para", the answer to a question, and a long scroll.
+        // Recognition stays on this computer: a cloud recognizer cannot serve `StopOnlyListener`. As on the Mac,
+        // it opens only when the person already allowed the real microphone; a recording is always there.
+        let realMicrophone = microphone is WindowsAudioInput
+        if let recognizer = test.stopRecognizer ?? onDeviceSpeechToText() {
+            dependencies.stopListener = StopOnlyListener(
+                audioInput: listening.commands, recognizer: recognizer,
+                mayOpenMicrophone: { !realMicrophone || !WindowsPermissionsProvider.isMicrophoneConsentDenied() },
+                names: { WakePhraseDetector(settings: .load()) }, diagnostics: { WindowsTrace.log($0) },
+                hostTime: { WindowsAudioInput.hostTimeNanos() }, onCommand: { [tail] in tail.begin() })
+        }
         // PORT: `mayTakeWordsInDoubt`, together with the words in doubt of `CalledVoiceIO`.
-        // PORT: `stopListener`, the microphone that hears "para" in a long action.
     }
 
     /// The same `VoiceTrouble` Settings already keeps: why the voice failed, in the words of the pill.
@@ -233,9 +246,22 @@ extension WindowsSessionAssembly {
         stateLock.withLock { voiceState.following = following }
     }
 
+    /// The coordinator does not read the request microphone (`monitorVoice: false`), so the answer microphone can open.
+    func hear(_ coordinator: SessionCoordinator) {
+        let (before, called) = stateLock.withLock { (voiceState.hearing, voiceState.called) }
+        before?.cancel()
+        guard let called else { return }
+        let hearing = Task {
+            for await event in called.events { await coordinator.handleVoiceEvent(event) }
+        }
+        stateLock.withLock { voiceState.hearing = hearing }
+    }
+
     /// No session any more: nobody listens on, and the sound of the computer comes back.
     func stopFollowing() {
-        stateLock.withLock { voiceState.following }?.cancel()
+        let (following, hearing) = stateLock.withLock { (voiceState.following, voiceState.hearing) }
+        following?.cancel()
+        hearing?.cancel()
         voice.volume.giveBackBeforeQuitting()
     }
 
@@ -302,11 +328,9 @@ extension WindowsSessionAssembly {
     /// There is a recognizer for what the person says.
     public var hearsSpeech: Bool { stateLock.withLock { voiceState.canListen } }
 
-    /// True while the current session is actively listening to the microphone.
-    public var isListening: Bool { get async { await currentSession()?.state == .listening } }
-
-    /// The bar opened to speak or type: listens at once, unless a request is under way.
-    public func listenForTheBar(held: Bool = false) async {
+    /// The bar opened to speak or type: listens at once, unless a request is under way. False: nothing is listening.
+    @discardableResult
+    public func listenForTheBar(held: Bool = false) async -> Bool {
         // A held shortcut already opened it on key down. A plain invocation may still be waiting for the first session.
         let opening = !held && hearsSpeech ? Task { await listening.openAhead(WindowsHoldToTalk.inputOfARequest) } : nil
         await ensureSession()
@@ -314,9 +338,10 @@ extension WindowsSessionAssembly {
         guard let state = await currentSession()?.state, [.idle, .interrupted, .error].contains(state), hearsSpeech else {
             await opening?.value
             await listening.closeIfUnused()
-            return
+            return false
         }
         await startListening(held: held)
+        return await currentSession()?.state == .listening
     }
 
     /// The release ends a held request through the same recognizer as the press.

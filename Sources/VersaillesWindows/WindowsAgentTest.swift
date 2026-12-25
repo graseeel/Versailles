@@ -104,7 +104,15 @@ public struct WindowsAgentTest: Sendable {
     @MainActor
     public func run(_ assembly: WindowsSessionAssembly, on ui: WindowsUIHost) async {
         // The shortcut itself, from where Windows tells of it.
-        let app = WindowsAgentTestHost(self, assembly, press: { ui.onAction?(.hotkeyPressed) }) { code in
+        let app = WindowsAgentTestHost(self, assembly, press: {
+            if let shortcut = ui.onShortcut {
+                shortcut(.pressed, WindowsAudioInput.hostTimeNanos())
+            } else {
+                ui.onAction?(.hotkeyPressed)
+            }
+        }, release: {
+            ui.onShortcut?(.released, WindowsAudioInput.hostTimeNanos())
+        }) { code in
             // Whatever a request under way is waiting for.
             DispatchQueue.global().asyncAfter(deadline: .now() + 3) { exit(code) }
             await assembly.stop()
@@ -165,6 +173,16 @@ extension WindowsSessionAssembly {
         /// All that the microphone brings, also what the open conversation then leaves out.
         var heard: (@Sendable (VoiceEvent) async -> Void)?
         var timing: (@Sendable (LoopTimingEvent) async -> Void)?
+        /// In the place of the router of Settings, so a recording can reach a question.
+        var router: (any TurnRouter)?
+        /// In the place of the screen of this computer, and of the hands on it: a question can be answered to the end with nothing done.
+        /// What asks is always the real gate.
+        var observer: (any Observer)?
+        var executor: (any StepExecutor)?
+        /// In the place of the voice on this computer, for "para" and the answer. Never a cloud recognizer.
+        var stopRecognizer: (any OnDeviceSpeechRecognizing)?
+        /// Whether something is playing, when the test must not depend on the speakers of this computer.
+        var playback: (any MediaPlaybackProbing)?
     }
 
     /// For the sessions built from now on.
@@ -198,6 +216,7 @@ final class WindowsAgentTestHost: AgentTestHost, AgentTestVoiceSurface {
     private let test: WindowsAgentTest
     private let assembly: WindowsSessionAssembly
     private let press: @Sendable () -> Void
+    private let release: @Sendable () -> Void
     private let quit: @Sendable (Int32) async -> Void
     private var timeline = AgentTestVoiceTimeline()
     private var state = AgentState.idle
@@ -211,8 +230,9 @@ final class WindowsAgentTestHost: AgentTestHost, AgentTestVoiceSurface {
     private let answer = OSAllocatedUnfairLock<String?>(initialState: nil)
 
     init(_ test: WindowsAgentTest, _ assembly: WindowsSessionAssembly, press: @escaping @Sendable () -> Void,
+         release: @escaping @Sendable () -> Void = {},
          quit: @escaping @Sendable (Int32) async -> Void) {
-        (self.test, self.assembly, self.press, self.quit) = (test, assembly, press, quit)
+        (self.test, self.assembly, self.press, self.release, self.quit) = (test, assembly, press, release, quit)
     }
 
     // MARK: - The request
@@ -336,8 +356,10 @@ final class WindowsAgentTestHost: AgentTestHost, AgentTestVoiceSurface {
         press()
     }
 
-    // PORT: the release of the shortcut, once the app hears of it. Until then the request ends at the pause, held or not.
-    func releaseShortcut() {}
+    func releaseShortcut() {
+        guard !stopped else { return }
+        release()
+    }
 
     /// "Falar agora", in the tray, is the shortcut.
     func activateListening() { pressShortcut() }
@@ -371,10 +393,7 @@ final class WindowsAgentTestHost: AgentTestHost, AgentTestVoiceSurface {
 
     func audioReport() async -> AgentTestAudioReport? {
         guard let audio = test.options.audio, let recording = test.recording else { return nil }
-        var report = timeline.report(options: audio, recording: recording.recording, microphone: recording.openedSpans)
-        // Nothing ends at the release yet (`releaseShortcut`), so no time counts from it.
-        report.release = nil
-        return report
+        return timeline.report(options: audio, recording: recording.recording, microphone: recording.openedSpans)
     }
 
     func extraTimeout() async -> Duration {

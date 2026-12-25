@@ -82,7 +82,7 @@ import WinSDK
         let keyboard = Keyboard()
         keyboard.press()
         keyboard.windowsHas([])
-        for moment in 3..<9 { #expect(keyboard.look(Self.bothLetGoByAgent, at: moment) == 1) }
+        for moment in UInt64(3)..<9 { #expect(keyboard.look(Self.bothLetGoByAgent, at: moment) == 1) }
         keyboard.windowsHas([Self.control, Self.alt])
         #expect(keyboard.look(Self.both, at: 9) == 1)
         #expect(keyboard.told() == ["pressed 2"])

@@ -436,4 +436,18 @@ struct WindowsLiveSpeechTests {
         #expect(bench.opened == [Self.notepad])
         await bench.end()
     }
+
+    /// As on the Mac: the hand on the shortcut tells the person from what plays.
+    @Test func overSoundTheShortcutHeldStillRunsTheFirstPart() async throws {
+        let bench = try await Bench([(1.5, "abre o bloco de notas e")], finals: [Self.twoOrders], soundPlaying: true)
+        await bench.press(held: true)
+        await bench.opens(1)
+        #expect(bench.opened == [Self.notepad])
+        #expect(bench.recording.position <= .seconds(2), "the person is still talking")
+        await bench.isListening()
+        await bench.voice.finishUtterance()
+        await bench.opens(2)
+        #expect(bench.opened == [Self.notepad, Self.painting])
+        await bench.end()
+    }
 }

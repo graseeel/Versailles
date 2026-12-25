@@ -150,7 +150,8 @@ final class WindowsLiveSpeech {
         guard transcript.text.contains(where: \.isLetter), await session.pendingQuestion == nil, isOpen else { return false }
         isMidSentence = true
         var words = transcript
-        if soundPlaying {
+        // The hand on the shortcut says whose words they are, with something playing too.
+        if soundPlaying, !isHeld {
             words.conversation = .playing
         } else if words.origin != .shortcut {
             words.conversation = .silence

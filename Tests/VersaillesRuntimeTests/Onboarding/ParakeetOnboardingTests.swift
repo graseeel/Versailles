@@ -210,6 +210,48 @@ struct ParakeetOnboardingTests {
         #expect(parakeet?.note?.contains("8 GB") == true)
     }
 
+    @Test func parakeetMemoryThresholdDiffersBetweenMacAndWindows() {
+        #expect(SpeechRecommendation.parakeetMinimumMemoryGiB(on: .mac) == 7.5)
+        #expect(SpeechRecommendation.parakeetMinimumMemoryGiB(on: .windows) == 5.5)
+
+        let bytes = { (gib: Double) in UInt64(gib * 1_073_741_824.0) }
+        let macSeven = HardwareInfo(
+            chip: "Apple M2", architecture: "arm64", physicalMemoryBytes: bytes(7.0),
+            hasNeuralEngine: true, osName: "macOS", osVersion: OSVersion(major: 15, minor: 4, patch: 0)
+        )
+        let macRec = SpeechRecommendation.recommend(for: macSeven, locale: .ptBR)
+        #expect(macRec.recommended == .cloudBYOK)
+        #expect(macRec.options.first { $0.option == .parakeetLocal }?.isAvailableNow == false)
+        #expect(macRec.options.first { $0.option == .parakeetLocal }?.note?.contains("8 GB") == true)
+
+        // Windows 8 GB PCs often report ~7.4 GiB (or as low as 5.5 GiB) once integrated graphics reserves memory.
+        for gib in [5.5, 6.0, 7.4] {
+            let pc = HardwareInfo(
+                chip: "Intel Core i5", architecture: "x86_64", physicalMemoryBytes: bytes(gib),
+                hasNeuralEngine: false, osName: "Windows", osVersion: OSVersion(major: 10, minor: 0, patch: 26_100)
+            )
+            let rec = SpeechRecommendation.recommend(for: pc, locale: .ptBR)
+            #expect(rec.recommended == .parakeetLocal, "Windows at \(gib) GiB should allow Parakeet")
+            #expect(rec.options.first { $0.option == .parakeetLocal }?.isAvailableNow == true)
+            #expect(rec.options.contains { $0.option == .appleSpeech } == false)
+        }
+
+        let pcLow = HardwareInfo(
+            chip: "Intel Core i3", architecture: "x86_64", physicalMemoryBytes: bytes(5.0),
+            hasNeuralEngine: false, osName: "Windows", osVersion: OSVersion(major: 10, minor: 0, patch: 26_100)
+        )
+        let pcLowPt = SpeechRecommendation.recommend(for: pcLow, locale: .ptBR)
+        #expect(pcLowPt.recommended == .cloudBYOK)
+        #expect(pcLowPt.options.first { $0.option == .parakeetLocal }?.isAvailableNow == false)
+        #expect(pcLowPt.options.first { $0.option == .parakeetLocal }?.note?.contains("6 GB") == true)
+        #expect(pcLowPt.reason.contains("6 GB"))
+
+        let pcLowEn = SpeechRecommendation.recommend(for: pcLow, locale: .en)
+        #expect(pcLowEn.recommended == .cloudBYOK)
+        #expect(pcLowEn.options.first { $0.option == .parakeetLocal }?.note?.contains("6 GB") == true)
+        #expect(pcLowEn.reason.contains("6 GB"))
+    }
+
     @Test func measureModelDirectorySumsNestedFilesAndSkipsSymlinks() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }

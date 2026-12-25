@@ -68,7 +68,7 @@ func showUpdate() {
     case .available: action = (text.openPage, "general.updates.page")
     default: action = (text.lookNow, "general.updates.look")
     }
-    settings.showUpdates(status: status, action: action.0, actionId: action.1, automatic: updates.automatic)
+    settings.showUpdates(status: status, action: action.0, actionId: action.1, automatic: updates.automatic, canReplace: updates.canReplace)
 }
 
 MainActor.assumeIsolated {

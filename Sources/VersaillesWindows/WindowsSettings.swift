@@ -511,16 +511,17 @@ public actor WindowsSettings {
     func text(_ portuguese: String, _ english: String) -> String { appText(portuguese, english, preferredLanguages: languages) }
 
     /// What the General page shows of the updates, as last told.
-    public nonisolated func showUpdates(status: String, action: String, actionId: String, automatic: Bool) {
-        turns.yield { await $0.applyUpdates(status: status, action: action, actionId: actionId, automatic: automatic) }
+    public nonisolated func showUpdates(status: String, action: String, actionId: String, automatic: Bool, canReplace: Bool) {
+        turns.yield { await $0.applyUpdates(status: status, action: action, actionId: actionId, automatic: automatic, canReplace: canReplace) }
     }
 
-    private func applyUpdates(status: String, action: String, actionId: String, automatic: Bool) {
+    func applyUpdates(status: String, action: String, actionId: String, automatic: Bool, canReplace: Bool) {
         general.hasUpdates = true
         general.updateStatus = status
         general.updateAction = action
         general.updateActionId = actionId
         general.automatic = automatic
+        general.canReplace = canReplace
         showChanges()
     }
 

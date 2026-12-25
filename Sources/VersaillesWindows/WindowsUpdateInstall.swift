@@ -54,6 +54,8 @@ struct WindowsUpdateInstall: Sendable {
 
     func readyVersion() throws -> AppVersionNumber? {
         guard !folder.isSwapped(folder.ready) else { throw UpdateRefusal.swappedFolder }
+        // It is made only when one is brought: with none there is nothing ready, and the one to bring is asked for next.
+        guard FileManager.default.fileExists(atPath: folder.ready.path) else { return nil }
         guard let name = try FileManager.default.contentsOfDirectory(atPath: folder.ready.path)
             .first(where: { $0.hasPrefix("Versailles-Setup-") && $0.hasSuffix(".exe") }) else { return nil }
         let installer = folder.installer(named: name)

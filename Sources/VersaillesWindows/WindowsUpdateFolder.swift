@@ -165,7 +165,7 @@ struct WindowsUpdateFolder: Sendable {
 
     func clean() throws {
         guard !isSwapped(root) else { throw UpdateRefusal.swappedFolder }
-        guard exchange == nil else { return }
+        guard exchange == nil, FileManager.default.fileExists(atPath: root.path) else { return }
         let left = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
         for item in left where item.lastPathComponent.hasPrefix(Self.prefix) { try Self.remove(item) }
     }

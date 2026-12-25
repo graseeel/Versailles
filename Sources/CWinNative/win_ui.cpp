@@ -1711,18 +1711,17 @@ void* versailles_win_ui_start(int enable_shell, int portuguese, versailles_win_u
     return e;
 }
 
-void versailles_win_ui_stop(void* handle) {
+int versailles_win_ui_stop(void* handle, uint32_t wait_ms) {
     UiEngine* e = static_cast<UiEngine*>(handle);
-    if (!e) return;
+    if (!e) return 1;
     e->stopRequested.store(true);
     if (e->hostHwnd) {
         PostThreadMessageW(e->threadId, WM_QUIT, 0, 0);
     }
-    if (e->thread) {
-        WaitForSingleObject(e->thread, 5000);
-        CloseHandle(e->thread);
-    }
+    if (WaitForSingleObject(e->thread, wait_ms) != WAIT_OBJECT_0) return 0;
+    CloseHandle(e->thread);
     delete e;
+    return 1;
 }
 
 void versailles_win_ui_overlay_show(void* handle, int state_code, const char* title_utf8, const char* detail_utf8) {

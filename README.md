@@ -119,7 +119,8 @@ in System Settings.
 The portable targets (`VersaillesCore`, `VersaillesProviders`,
 `VersaillesPlatform`, `VersaillesRuntime`, `versailles-mcp`) build on
 Windows, along with a full Windows platform layer, a desktop app, and a
-CLI agent.
+CLI agent. It runs on Windows 10 version 1709 or later and Windows 11, on a
+64-bit Intel or AMD processor, or on ARM with Windows 11.
 
 Prerequisites: Visual Studio 2022 (any edition) with the **C++ workload**
 and a Windows 11 SDK, plus Swift 6.4+ (`winget install --id Swift.Toolchain`).

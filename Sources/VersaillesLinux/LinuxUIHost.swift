@@ -11,13 +11,36 @@ import VersaillesRuntime
 /// in the order it was asked.
 public final class LinuxUIHost: @unchecked Sendable {
     private let lock = NSLock()
-    private let shell = GnomeShell()
+    private let shell: GnomeShell
     private let shown: Attached
     private var subscriptions: [SessionBus.Subscription] = []
     private var shortcut: Keys?, theme = PillTheme.liquidGlass
     private var settings: LinuxSettingsWindow?
+    private var action: (@Sendable (WindowsUIAction) -> Void)?
+    /// What was told before there was who hears it.
+    private var early: [ShellMessage] = []
+    /// What the extension said last. Nil until it says something.
+    private var here: Bool?
+    /// When the last question was asked, in the time of `ShellMessage.at`.
+    private var asked: UInt64 = 0
     /// Called for everything the person does, out of any actor.
-    public var onAction: (@Sendable (WindowsUIAction) -> Void)?
+    public var onAction: (@Sendable (WindowsUIAction) -> Void)? {
+        get { lock.withLock { action } }
+        set {
+            let early = lock.withLock {
+                action = newValue
+                defer { if newValue != nil { self.early = [] } }
+                return newValue == nil ? [] : self.early
+            }
+            for message in early where message.isCurrent() { answer(message) }
+        }
+    }
+    /// Nobody is while the screen is locked or the extension is off.
+    private var isPersonHere: Bool { lock.withLock { here } ?? shell.answersNow() }
+    private let telling = NSLock()
+
+    /// Says whether the person is there, as it is now: what is said last is always what holds, whoever asks and whenever the news came.
+    public func tellPresence() { telling.withLock { act(isPersonHere ? .personReturned : .personLeft) } }
 
     private struct Attached: Encodable, Sendable { var portuguese: Bool, icon: Bool }
     private struct Keys: Encodable, Sendable { var accelerator: String, name: String }
@@ -30,20 +53,16 @@ public final class LinuxUIHost: @unchecked Sendable {
     private struct Theme: Encodable, Sendable { var theme: String }
 
     /// - Parameter enableShell: with the icon by the clock. Everything else exists either way.
-    public init(enableShell: Bool = false, languages: [String] = Locale.preferredLanguages) {
+    public convenience init(enableShell: Bool = false, languages: [String] = Locale.preferredLanguages) {
+        self.init(enableShell: enableShell, languages: languages, shell: GnomeShell())
+    }
+
+    init(enableShell: Bool = false, languages: [String] = Locale.preferredLanguages, shell: GnomeShell) {
+        self.shell = shell
         // Settings may close while it is being told something: that must not end the app.
         signal(SIGPIPE, SIG_IGN)
         shown = Attached(portuguese: appText("pt", "en", preferredLanguages: languages) == "pt", icon: enableShell)
-        subscriptions = [
-            shell.events { [weak self] kind, details in self?.heard(kind, details) },
-            // The extension leaves when the screen locks and comes back after: it knows nothing of us then.
-            SessionBus.session.listen(from: "org.freedesktop.DBus", interface: "org.freedesktop.DBus", member: "NameOwnerChanged") { [weak self] signal in
-                if signal.values[0]?.text == GnomeShell.name, signal.values[2]?.text?.isEmpty == false {
-                    self?.attach()
-                    self?.act(.personReturned)
-                }
-            },
-        ]
+        subscriptions = [shell.events { [weak self] in self?.heard($0) }]
         attach()
     }
 
@@ -57,31 +76,34 @@ public final class LinuxUIHost: @unchecked Sendable {
         LinuxInputDriver.watchAgain()
     }
 
-    private struct Details: Decodable { var id: String?, text: String? }
-
-    private func heard(_ kind: String, _ data: Data) {
-        let details = try? JSONDecoder().decode(Details.self, from: data)
-        let action: WindowsUIAction
-        switch kind {
-        case "stop": action = .stopRequested
-        case "approved": action = .confirmationResolved(requestID: details?.id ?? "", approved: true)
-        case "denied": action = .confirmationResolved(requestID: details?.id ?? "", approved: false)
-        case "shortcut": action = .hotkeyPressed
-        case "text": action = .invocationTextSubmitted(details?.text ?? "")
-        case "voice": action = .invocationVoiceToggle
-        case "settings": action = .openSettings
-        case "welcome": action = .openOnboarding
-        case "quit": action = .quitRequested
-        case "cancelled": action = .invocationCancelled
-        case "quiet": action = .invocationListeningStopped
-        case "opened": action = .invocationOpened
-        case "left": action = .personLeft
-        default: return
+    private func heard(_ message: ShellMessage) {
+        let hasWho = lock.withLock {
+            switch message.event {
+            case .window, .focus, .input, .takenBack: return false
+            case let .presence(absence): here = absence == nil
+            case .action, .gesture: break
+            }
+            if action == nil { early.append(message) }
+            return action != nil
         }
-        act(action)
+        if hasWho { answer(message) }
     }
 
-    private func act(_ action: WindowsUIAction) { lock.withLock { onAction }?(action) }
+    private func answer(_ message: ShellMessage) {
+        switch message.event {
+        // Written before the question was there to be read, it is no answer to it.
+        case .action(.invocationTextSubmitted) where message.at < lock.withLock({ asked }): break
+        case let .action(action): act(action)
+        case let .gesture(gesture): if let phase = gesture.phase { act(.shortcut(phase, at: message.at)) }
+        case let .presence(absence):
+            // The extension took everything away meanwhile.
+            if absence == nil { attach() }
+            tellPresence()
+        case .window, .focus, .input, .takenBack: break
+        }
+    }
+
+    private func act(_ action: WindowsUIAction) { onAction?(action) }
 
     public var isRunning: Bool { lock.withLock { !subscriptions.isEmpty } }
 
@@ -91,7 +113,7 @@ public final class LinuxUIHost: @unchecked Sendable {
             return (self.subscriptions, self.settings)
         }
         settings?.close()
-        // The extension takes everything away as soon as this program leaves the bus.
+        // The extension takes everything away as soon as this program leaves.
         withExtendedLifetime(subscriptions) {}
     }
 
@@ -111,6 +133,7 @@ public final class LinuxUIHost: @unchecked Sendable {
     public func pointerUpdate(x: Double, y: Double, mode: Int) { shell.send("Point", Place(x: x, y: y, mode: mode)) }
 
     public func overlayConfirm(requestID: String, summary: String, risk: String, timeoutSeconds: Int) {
+        lock.withLock { asked = DispatchTime.now().uptimeNanoseconds }
         shell.send("Ask", Question(id: requestID, summary: summary, seconds: timeoutSeconds))
     }
 
@@ -172,7 +195,7 @@ public final class LinuxUIHost: @unchecked Sendable {
     }
 }
 
-/// The program that draws Settings, and the lines the two exchange through its pipes.
+/// The program that draws Settings, and the lines the two exchange, by a socket that nothing else can open.
 final class LinuxSettingsWindow: @unchecked Sendable {
     struct Message: Encodable {
         struct Question: Encodable { var title: String, body: String, yes: String }
@@ -180,7 +203,7 @@ final class LinuxSettingsWindow: @unchecked Sendable {
     }
 
     private let program = Process()
-    private let input = Pipe(), output = Pipe()
+    private let way: FileHandle
     private let lock = NSLock()
     private let changed: @Sendable (String) -> Void
     private var heard = Data()
@@ -194,16 +217,22 @@ final class LinuxSettingsWindow: @unchecked Sendable {
 
     /// Nil when it did not start. `changed`: one thing done in the window, `"id\tvalue"`.
     init?(changed: @escaping @Sendable (String) -> Void) {
+        var ends: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, Int32(SOCK_STREAM.rawValue | SOCK_CLOEXEC.rawValue), 0, &ends) == 0 else { return nil }
+        way = FileHandle(fileDescriptor: ends[0], closeOnDealloc: true)
         self.changed = changed
         program.executableURL = URL(fileURLWithPath: "/usr/bin/gjs")
         program.arguments = ["-m", Self.script]
-        (program.standardInput, program.standardOutput) = (input, output)
-        output.fileHandleForReading.readabilityHandler = { [weak self] in self?.read($0.availableData) }
+        let end = FileHandle(fileDescriptor: ends[1], closeOnDealloc: true)
+        (program.standardInput, program.standardOutput) = (end, end)
+        way.readabilityHandler = { [weak self] in self?.read(Self.data(from: $0.fileDescriptor)) }
         program.terminationHandler = { [weak self] _ in self?.answer(false) }
         do { try program.run() } catch {
             WindowsTrace.log("settings: the window did not open")
             return nil
         }
+        // Only the window keeps it: while it is ours too, nothing tells that the window is gone, and what is said to it piles up.
+        try? end.close()
     }
 
     var isOpen: Bool { program.isRunning }
@@ -211,7 +240,7 @@ final class LinuxSettingsWindow: @unchecked Sendable {
     func tell(_ message: Message) {
         guard var line = try? JSONEncoder().encode(message) else { return }
         line.append(0x0A)
-        try? input.fileHandleForWriting.write(contentsOf: line)
+        try? way.write(contentsOf: line)
     }
 
     func ask(_ title: String, _ body: String, yes: String) async -> Bool {
@@ -227,8 +256,17 @@ final class LinuxSettingsWindow: @unchecked Sendable {
         lock.withLock { defer { question = nil }; return question }?.resume(returning: yes)
     }
 
+    /// What has arrived, or nothing once the other end is gone. `availableData` ends the app instead when that end left with something
+    /// of ours still unread, which is how a closed window leaves.
+    static func data(from end: Int32) -> Data {
+        var bytes = [UInt8](repeating: 0, count: 65_536)
+        var count = Glibc.read(end, &bytes, bytes.count)
+        while count < 0, errno == EINTR { count = Glibc.read(end, &bytes, bytes.count) }
+        return Data(bytes.prefix(max(0, count)))
+    }
+
     private func read(_ data: Data) {
-        guard !data.isEmpty else { return output.fileHandleForReading.readabilityHandler = nil }
+        guard !data.isEmpty else { return way.readabilityHandler = nil }
         let lines = lock.withLock { () -> [Data] in
             heard += data
             let lines = heard.split(separator: 0x0A, omittingEmptySubsequences: false)
@@ -241,5 +279,5 @@ final class LinuxSettingsWindow: @unchecked Sendable {
         }
     }
 
-    func close() { try? input.fileHandleForWriting.close() }
+    func close() { shutdown(way.fileDescriptor, Int32(SHUT_WR)) }
 }

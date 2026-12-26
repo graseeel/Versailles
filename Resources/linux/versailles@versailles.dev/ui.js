@@ -22,9 +22,14 @@ const STATES = [
 const BARS = 5;
 const ANSWER_WIDTH = 400, ANSWER_HEIGHT = 300;
 
+/** Whether it came from a mouse or a keyboard that does not exist: the ones the compositor makes for who asks, this program's too. */
+export const isVirtual = event => /^Virtual \w+ device for /.test((event.get_source_device() ?? event.get_device())?.get_device_name() ?? '');
+
+const {KEY_PRESS, KEY_RELEASE, BUTTON_PRESS, BUTTON_RELEASE, TOUCH_BEGIN, TOUCH_END, TOUCH_CANCEL, IM_COMMIT} = Clutter.EventType;
+
 export class Interface {
     /**
-     * @param {(kind: string, details?: object) => void} tell what the person did
+     * @param {(kind: string, details?: object, lasts?: number) => void} tell what the person did, and for how many ms it holds
      * @param {(event: Clutter.Event) => boolean} isOwnInput whether the program itself did it
      * @param {string} folder of the extension
      */
@@ -194,7 +199,27 @@ export class Interface {
             }
         });
         this._deny = this._button('versailles-plain', '', null, null, () => this._answerQuestion('denied'));
-        this._approve = this._button('versailles-main', this._say('Confirmar', 'Confirm'), null, null, () => this._answerQuestion('approved'));
+        this._approve = this._button('versailles-main', this._say('Confirmar', 'Confirm'), null, null, () => {
+            const isYes = this._hand?.up && this._hand.question === this._question;
+            this._hand = null;
+            if (isYes) this._answerQuestion('approved');
+        });
+        // As on the Mac, a yes is only a click of the person's own mouse or finger, down and up on the same question. No key, no other
+        // program and no virtual device gives one.
+        this._approve.connect('captured-event', (_b, event) => {
+            const kind = event.type();
+            if (kind === KEY_PRESS || kind === KEY_RELEASE) return Clutter.EVENT_STOP;
+            if (kind === TOUCH_CANCEL) this._hand = null;
+            const isDown = kind === BUTTON_PRESS || kind === TOUCH_BEGIN;
+            if (!isDown && kind !== BUTTON_RELEASE && kind !== TOUCH_END) return Clutter.EVENT_PROPAGATE;
+            if (!event.get_source_device() || isVirtual(event)) return Clutter.EVENT_STOP;
+            if (kind !== TOUCH_BEGIN && kind !== TOUCH_END && event.get_button() !== Clutter.BUTTON_PRIMARY) return Clutter.EVENT_STOP;
+            if (isDown) this._hand = {question: this._question, up: false};
+            else if (this._hand) this._hand.up = true;
+            // What this release does not press, nothing later does.
+            if (!isDown) this._after('hand', 0, () => { this._hand = null; });
+            return Clutter.EVENT_PROPAGATE;
+        });
         for (const actor of [this._mark, this._meter, words, this._stop, this._deny, this._approve]) {
             actor.y_align = Clutter.ActorAlign.CENTER;
             this._pill.add_child(actor);
@@ -305,9 +330,10 @@ export class Interface {
     }
 
     _answerQuestion(answer) {
-        const id = this._question;
+        const id = this._question, left = this._deadline * 1000 - GLib.get_monotonic_time() / 1000;
         this._endQuestion();
-        if (id) this._tell(answer, {id});
+        // A yes is worth nothing after the time the question gave for it. A no always is.
+        if (id) this._tell(answer, {id}, answer === 'approved' ? left : undefined);
     }
 
     _endQuestion() {
@@ -404,13 +430,20 @@ export class Interface {
         for (const actor of [this._barMeter, this._status, voice, close]) top.add_child(actor);
         this._entry = new St.Entry({style_class: 'versailles-entry', hint_text: this._say('Digite aqui…', 'Type here…'), can_focus: true, x_expand: true});
         this._entry.clutter_text.connect('activate', () => {
+            // Enter is a key: another program may run this without one.
+            if (Clutter.get_current_event()?.type() !== KEY_PRESS) return;
             const text = this._entry.text.trim();
             this._stopListening();
             // First, so that the request finds the person's program in front.
             this.closeBar();
-            if (text) this._tell('text', {text});
+            // Nor is a yes written by another program one. The question is still there.
+            if (this._question && this._isWrittenByProgram) this._appear(this._pill);
+            else if (text) this._tell('text', {text});
         });
         this._entry.clutter_text.connect('text-changed', () => {
+            // By no key: through accessibility, or from the clipboard.
+            if (!this._entry.text) this._isWrittenByProgram = false;
+            else if (![KEY_PRESS, IM_COMMIT].includes(Clutter.get_current_event()?.type())) this._isWrittenByProgram = true;
             if (this._bar.visible && this._entry.text) this._stopListening();
         });
         this._bar.add_child(top);
@@ -422,12 +455,14 @@ export class Interface {
         if (this._bar.visible) return;
         this._barHears = voice;
         this._entry.text = '';
+        this._isWrittenByProgram = false;
         this._setBarListening(false);
         this._leave(this._pill);
         this._appear(this._bar);
         this._grab = Main.pushModal(this._bar, {actionMode: Shell.ActionMode.POPUP});
         this._entry.grab_key_focus();
         this._bar.connectObject('captured-event', (_b, event) => {
+            if (event.type() === KEY_PRESS && isVirtual(event)) this._isWrittenByProgram = true;
             const outside = event.type() === Clutter.EventType.BUTTON_PRESS && !this.holds(...event.get_coords());
             const escape = event.type() === Clutter.EventType.KEY_PRESS && event.get_key_symbol() === Clutter.KEY_Escape;
             if (!outside && !escape) return Clutter.EVENT_PROPAGATE;

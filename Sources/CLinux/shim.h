@@ -5,9 +5,13 @@
 #include <libsecret/secret.h>
 #include <png.h>
 #include <turbojpeg.h>
+#include <sys/prctl.h>
 
 // The C library shows it only to who defines _GNU_SOURCE, which a module cannot.
 extern int memfd_create(const char *name, unsigned int flags);
+
+// No other program of the person may read the memory or the files of this one, nor take its descriptors, however the system was set up.
+static inline void versailles_keep_to_itself(void) { prctl(PR_SET_DUMPABLE, 0, 0, 0, 0); }
 
 // The keyring. Its functions take a list of any length, which Swift cannot call. Each secret has one name; the errors carry
 // no secret.

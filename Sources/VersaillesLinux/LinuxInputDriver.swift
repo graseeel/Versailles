@@ -54,17 +54,14 @@ public final class LinuxInputDriver: InputDriver, @unchecked Sendable {
         watchingLock.withLock { if watching.isOn { GnomeShell().send("Watch", Watch(on: true)) } }
     }
 
-    private struct Place: Decodable { var x: Double, y: Double }
-
     public var userActivityWithPoint: AsyncStream<(UserInputEvent, Point?)> {
         AsyncStream { [shell] continuation in
-            let subscription = shell.events { kind, details in
-                let place = (try? JSONDecoder().decode(Place.self, from: details)).map { Point(x: $0.x, y: $0.y) }
-                switch kind {
-                case "escape": continuation.yield((.escapePressed(Date()), nil))
-                case "key": continuation.yield((.keyPressed, nil))
-                case "click": continuation.yield((.mouseClicked, place))
-                default: break
+            let subscription = shell.events { message in
+                guard case let .input(input, place) = message.event else { return }
+                switch input {
+                case .escape: continuation.yield((.escapePressed(Date()), nil))
+                case .key: continuation.yield((.keyPressed, nil))
+                case .click: continuation.yield((.mouseClicked, place))
                 }
             }
             Self.watch { $0.streams += 1 }

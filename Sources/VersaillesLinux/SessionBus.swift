@@ -1,5 +1,6 @@
 import CLinux
 import Foundation
+import Synchronization
 import VersaillesCore
 
 /// What a program answered through the bus.
@@ -173,6 +174,7 @@ final class SessionBus: @unchecked Sendable {
     // MARK: What the programs tell by themselves
 
     struct Signal: Sendable {
+        /// Empty on a connection with one other side only.
         var sender: String
         var path: String
         var interface: String
@@ -192,14 +194,33 @@ final class SessionBus: @unchecked Sendable {
         let id = g_dbus_connection_signal_subscribe(
             connection, sender, interface, member, nil, nil, GDBusSignalFlags(rawValue: 0),
             { _, sender, path, interface, member, values, context in
-                guard let sender, let path, let interface, let member, let values, let context else { return }
+                guard let path, let interface, let member, let values, let context else { return }
                 Unmanaged<Listener>.fromOpaque(context).takeUnretainedValue().heard(Signal(
-                    sender: String(cString: sender), path: String(cString: path), interface: String(cString: interface),
+                    sender: sender.map { String(cString: $0) } ?? "", path: String(cString: path), interface: String(cString: interface),
                     member: String(cString: member), values: BusValue(values)))
             },
             Unmanaged.passRetained(Listener(heard)).toOpaque(),
             { Unmanaged<Listener>.fromOpaque($0!).release() })
         return Subscription { [self] in g_dbus_connection_signal_unsubscribe(self.connection, id) }
+    }
+
+    /// The other side closed it, or is gone. Told once.
+    func onClose(_ work: @escaping @Sendable () -> Void) {
+        guard let connection else { return }
+        let closed: @convention(c) (UnsafeMutableRawPointer?, gboolean, UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) -> Void = { _, _, _, context in
+            Unmanaged<Closing>.fromOpaque(context!).takeUnretainedValue().tell()
+        }
+        let closing = Closing(work)
+        g_signal_connect_data(UnsafeMutableRawPointer(connection), "closed", unsafeBitCast(closed, to: GCallback.self),
+                              Unmanaged.passRetained(closing).toOpaque(), { context, _ in Unmanaged<Closing>.fromOpaque(context!).release() },
+                              GConnectFlags(rawValue: 0))
+        if g_dbus_connection_is_closed(connection) != 0 { closing.tell() }
+    }
+
+    private final class Closing: Sendable {
+        private let work: Mutex<(@Sendable () -> Void)?>
+        init(_ work: @escaping @Sendable () -> Void) { self.work = Mutex(work) }
+        func tell() { work.withLock { defer { $0 = nil }; return $0 }?() }
     }
 
     final class Subscription: Sendable {

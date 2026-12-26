@@ -108,6 +108,45 @@ struct AzougueCursorTests {
         #expect(!cursor.isAnimating)
     }
 
+    /// Shows the real cursor panel.
+    @Test(.enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly))
+    func typingSurvivesTheEndOfTheTripAndItsLateClick() async throws {
+        let cursor = AzougueCursor(reduceMotion: { false })
+        defer { cursor.hide() }
+        cursor.show(at: CGPoint(x: 100, y: 100))
+        cursor.move(to: CGPoint(x: 700, y: 200), milliseconds: 100)
+        cursor.typing()
+        #expect(cursor.travel != nil)
+        try await waitUntil { cursor.travel == nil }
+        #expect(cursor.currentState == .typing)
+        cursor.click()
+        #expect(cursor.currentState == .typing)
+        cursor.move(to: CGPoint(x: 300, y: 200), milliseconds: 0)
+        cursor.click()
+        #expect(cursor.currentState == .click)
+    }
+
+    /// Shows the real cursor panel.
+    @Test(.enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly), arguments: [true, false])
+    func aNewTripStartsOnThePreviousPath(immediate: Bool) async throws {
+        let cursor = AzougueCursor(reduceMotion: { false })
+        defer { cursor.hide() }
+        cursor.show(at: CGPoint(x: 100, y: 600))
+        try await Task.sleep(for: .milliseconds(60))
+        cursor.move(to: CGPoint(x: 700, y: 200), milliseconds: 500)
+        if !immediate { try await Task.sleep(for: .milliseconds(150)) }
+        cursor.move(to: .zero)
+        let from = try #require(cursor.travel?.fromValue as? CGPoint)
+        let to = try #require(cursor.travel?.toValue as? CGPoint)
+        let start = CGPoint(x: from.x - to.x, y: from.y - to.y)
+        if immediate {
+            #expect(hypot(start.x - 100, start.y - 600) < 0.5)
+        } else {
+            #expect(start.x > 100 && start.x < 700)
+            #expect(abs((start.x - 100) * 2 + (start.y - 600) * 3) < 1)
+        }
+    }
+
     private func waitUntil(_ condition: () -> Bool) async throws {
         var turns = 0
         while !condition(), turns < 80 {

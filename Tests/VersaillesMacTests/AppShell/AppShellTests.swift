@@ -1937,7 +1937,7 @@ struct AppShellTests {
         draft.key = UUID().uuidString
         draft.entry.model = "zeta"
         draft.submit(.save, model: model) {}
-        await pollWhile(every: .milliseconds(10)) { model.busy }
+        await waitWhile(every: .milliseconds(10)) { model.busy }
         #expect(model.configuration.providers.first { $0.id == entry.id }?.model == "zeta")
         #expect(try await fixture.secrets.secret(for: sessionRef) == original)
         #expect(await model.availableModels(draft.entry, key: nil) == ["zeta", "alpha"])

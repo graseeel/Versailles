@@ -46,7 +46,7 @@ usar, `scripts/package-app.sh --install` e `open ~/Applications/Versailles.app`.
 - Issue e PR em português ou inglês. Código e commits em inglês: `fix(overlay): keep confirmation prompt visible`.
 - Os testes do PR só começam depois que alguém do projeto olha o código. É proteção, não erro. Rodam no GitHub.
 - Sem prazo de resposta. A `main` anda rápido: podemos pedir para atualizar, ou terminar nós mesmos, com o seu nome no commit.
-- Pode usar IA, se você leu, testou e sabe explicar o que mandou. Diga numa linha qual ferramenta usou.
+- Pode usar IA, se você leu, testou e sabe explicar o que mandou. Commit não leva coautoria de IA.
   O agente de código lê o [AGENTS.md](AGENTS.md).
 - O que você manda entra com a licença do projeto, Apache 2.0. Não há termo para assinar.
 
@@ -106,7 +106,7 @@ To use it, `scripts/package-app.sh --install`, then `open ~/Applications/Versail
 - Tests on your pull request only start after someone from the project reads the code. That is a protection, not an error.
   They run on GitHub.
 - No reply deadline. `main` moves fast: we may ask you to update, or finish it ourselves, with your name on the commit.
-- You may use AI if you have read and tested what you send and can explain it. Say in one line which tool you used.
+- You may use AI if you have read and tested what you send and can explain it. Commits carry no AI co-author.
   A coding agent reads [AGENTS.md](AGENTS.md).
 - What you send comes in under the project's license, Apache 2.0. There is nothing to sign.
 

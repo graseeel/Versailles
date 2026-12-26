@@ -10,7 +10,7 @@ private let step: UInt64 = 20_000_000
 /// The microphone of the name, whose sound also goes to the line that the next one starts from.
 private final class TailedAudio: WakeAudioSource, @unchecked Sendable {
     let tail: MicrophoneTail
-    private let output = Box<AsyncStream<WakeAudioFrame>.Continuation?>(nil)
+    private let output = Box<WatchedStream<WakeAudioFrame>?>(nil)
     private let place = Box(UInt64(50))
 
     init(_ tail: MicrophoneTail) { self.tail = tail }
@@ -18,9 +18,9 @@ private final class TailedAudio: WakeAudioSource, @unchecked Sendable {
     var now: UInt64 { place.value * step }
 
     func startWakeListening() async throws -> AsyncStream<WakeAudioFrame> {
-        let (stream, output) = AsyncStream<WakeAudioFrame>.makeStream()
+        let output = WatchedStream<WakeAudioFrame>()
         self.output.value = output
-        return stream
+        return AsyncStream(unfolding: { await output.next() })
     }
     func stopWakeListening() async {}
     func yieldWakeMicrophone() {}
@@ -35,10 +35,12 @@ private final class TailedAudio: WakeAudioSource, @unchecked Sendable {
         for _ in 0..<Int((seconds / 0.02).rounded()) {
             place.update { $0 += 1 }
             for heard in tail.take(Self.chunk(level, endingAt: now), level: level, from: .wake, keeps: true) {
-                output.value?.yield(WakeAudioFrame(chunk: heard.chunk, level: level))
+                output.value?.give(WakeAudioFrame(chunk: heard.chunk, level: level))
             }
         }
     }
+
+    func allTaken() async { await output.value?.allTaken() }
 }
 
 private func eventually(_ condition: () async -> Bool) async -> Bool {
@@ -86,8 +88,7 @@ struct UnwrittenCallTests {
         for (seconds, level) in sounds {
             for _ in 0..<Int((seconds / 0.02).rounded()) {
                 audio.hear(0.02, level)
-                await Task.yield()
-                try? await Task.sleep(for: .microseconds(300))
+                await audio.allTaken()
             }
         }
     }

@@ -115,7 +115,7 @@ struct SeenDone {
     }
 
     /// Only the address that was asked, as a browser writes it. One that led to another may still be on its way.
-    private static func isPage(_ url: URL, on screen: AccessibilitySnapshot) -> Bool {
+    static func isPage(_ url: URL, on screen: AccessibilitySnapshot) -> Bool {
         guard let page = screen.pageFingerprint, var asked = URLComponents(url: url, resolvingAgainstBaseURL: false), let host = asked.host else { return false }
         if asked.path.isEmpty { asked.path = "/" }
         return [host, "www." + host].contains { name in

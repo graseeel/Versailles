@@ -175,6 +175,17 @@ final class SpeculativePlannerStream: @unchecked Sendable {
                         action.action = settled
                         acted = true
                         continuation.yield(.action(action))
+                    case .named(var named):
+                        if let text = named.text {
+                            guard case let .typeText(said, _)? = Self.settled(.typeText(text: text, into: nil), partial: partialText, final: final) else {
+                                onCut("text")
+                                continuation.finish()
+                                return
+                            }
+                            named.text = said
+                        }
+                        acted = true
+                        continuation.yield(.named(named))
                     case .control(.done) where acted || !screenChanged:
                         continuation.yield(step)
                     case let .answering(answer) where !answer.readsScreen, let .control(.answer(answer)) where !answer.readsScreen:

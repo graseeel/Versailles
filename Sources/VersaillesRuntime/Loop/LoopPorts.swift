@@ -542,10 +542,14 @@ public protocol StepGate: Sendable {
     /// What a line break is where `step`, a text with one in it, would be typed. Nothing is allowed or recorded by it. From a gate that
     /// does not tell (the default) no line break is plain, and each text is judged as it comes.
     func lineBreaks(typedBy step: ActionStep, context: StepGateContext) async -> LineBreakRule
+    /// Whether `step` may act on a screen the model has not seen (`StepByName`): only what nobody is ever asked about, whatever the person
+    /// said and chose in Ajustes. Nothing is allowed or recorded by it. A gate that does not tell (the default) lets none.
+    func runsUnseen(_ step: ActionStep, context: StepGateContext) async -> Bool
 }
 
 extension StepGate {
     public func lineBreaks(typedBy step: ActionStep, context: StepGateContext) async -> LineBreakRule { LineBreakRule() }
+    public func runsUnseen(_ step: ActionStep, context: StepGateContext) async -> Bool { false }
 }
 
 /// A text the assistant typed, as the field holds it now.

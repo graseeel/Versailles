@@ -406,7 +406,7 @@ enum PlannerRoundPolicy {
             }
         case .control(.done):
             return "done"
-        case .control, .lineError, .answering:
+        case .control, .lineError, .answering, .named:
             return nil
         }
     }
@@ -440,7 +440,7 @@ enum PlannerRoundPolicy {
                             if writesLongText(action.action) { answerWroteLongText = true }
                             written.append(action.action)
                             continuation.yield(step)
-                        case .lineError, .answering:
+                        case .lineError, .answering, .named:
                             continuation.yield(step)
                         }
                     }

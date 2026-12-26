@@ -30,6 +30,8 @@ public struct PlannerPromptConfiguration: Hashable, Sendable {
     public var searchSites: [SearchSite]
     /// The model is told that this is Windows, and is shown its shortcuts instead of the Mac's.
     public var isWindows: Bool
+    /// The model may go on, by name, on the screen a step of its answer brings (`StepByName`).
+    public var namesAhead: Bool
 
     public init(
         snapshotTokenBudget: Int = 1_200,
@@ -46,8 +48,10 @@ public struct PlannerPromptConfiguration: Hashable, Sendable {
         reasoningEffort: String? = nil,
         stopSequences: [String] = [],
         searchSites: [SearchSite] = SearchSites.standard,
-        isWindows: Bool = HostSystem.current == .windows
+        isWindows: Bool = HostSystem.current == .windows,
+        namesAhead: Bool = NamesAheadSettings.isEnabled()
     ) {
+        self.namesAhead = namesAhead
         self.snapshotTokenBudget = snapshotTokenBudget
         self.promptTokenBudget = promptTokenBudget
         self.transcriptTokenBudget = transcriptTokenBudget
@@ -446,9 +450,14 @@ public struct PlannerPromptBuilder: Sendable {
         guard configuration.promptTokenBudget >= Self.taskHintsMinimumPromptBudget else { return "" }
         return """
 
-        - You can do any multi-step task here; the safety gate checks risky steps. Write every step this screen allows, one per line (each runs on arrival); stop without done when the next needs the screen an action leaves (you get it); else end with done. <history> lists steps done: never repeat them. Web search: open-url a page below, TERMS filled in; in a browser, press \(configuration.isWindows ? "ctrl" : "cmd")+l to type an address. Content or a service this screen lacks: go there, unasked. Only if no app, site or search can do it, end with cannot "REASON" (short, specific).\(searchPages)
+        - You can do any multi-step task here; the safety gate checks risky steps. Write every step this screen allows, one per line (each runs on arrival); stop without done when the next needs the screen an action leaves (you get it); else end with done.\(configuration.namesAhead ? Self.namesAheadRule : "") <history> lists steps done: never repeat them. Web search: open-url a page below, TERMS filled in; in a browser, press \(configuration.isWindows ? "ctrl" : "cmd")+l to type an address. Content or a service this screen lacks: go there, unasked. Only if no app, site or search can do it, end with cannot "REASON" (short, specific).\(searchPages)
         """
     }
+
+    /// Only with the development switch on (`NamesAheadSettings`).
+    private static let namesAheadRule = " Instead of stopping, after open, open-url or a click that brings another screen, you may go on when sure what it "
+        + "shows, naming each target as it reads there, with its role: click \"NAME\" button, type \"TEXT\" \"NAME\" textField. Exact name, in the "
+        + "language of the screen. Never so to send, publish, buy or delete. Unsure of a name: stop without done."
 
     /// The search pages of `configuration.searchSites`, one per line, generated from the table: no site is
     /// named in the prompt's own text. Part of the fixed prefix, so it never depends on the request.

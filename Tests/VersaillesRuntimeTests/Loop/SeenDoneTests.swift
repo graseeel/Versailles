@@ -233,14 +233,18 @@ struct MacInFront {
     /// How many times something was copied, which no step changes; nil when nobody can tell.
     var copies: Int?
     var fails: @Sendable (Action) -> Bool = { _ in false }
+    var gate: any StepGate = FakeStepGate()
+    /// Steps told by name on a screen the model has not seen (`StepByName`).
+    var namesAhead = false
 
-    static func engine(_ writer: ScriptedAnswers) -> TurnRouterEngine {
+    static func engine(_ writer: ScriptedAnswers, namesAhead: Bool = false) -> TurnRouterEngine {
         let names = ["TextEdit": "TextEdit", "calculator": "Calculator", "Notes": "Notes"]
         let catalog = InstalledAppsCatalog(initialApps: apps.map { app in
             InstalledApp(displayName: app.name, bundleID: app.bundleID ?? "", path: "/System/Applications/\(app.name).app",
                          alternateNames: names.filter { app.bundleID?.hasSuffix($0.key) == true }.map(\.value))
         })
-        var engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: catalog, system: .mac), generator: writer, plannerSpeculationEnabled: false)
+        var engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: catalog, system: .mac), generator: writer,
+                                      planParser: StreamingPlanParser(configuration: StreamingPlanParserConfiguration(namesAhead: namesAhead)), plannerSpeculationEnabled: false)
         engine.textModelWait = TextModelWaitLimits(firstText: .seconds(60), betweenText: .seconds(60), firstTextBeforeNewTry: .seconds(60))
         return engine
     }
@@ -336,7 +340,7 @@ struct MacInFront {
         let coordinator = SessionCoordinator(
             dependencies: SessionCoordinator.Dependencies(
                 // As the app of each system hands it to the loop, and not the engine by itself.
-                router: InvokedRouter(engine: Self.engine(writer), agent: AgentProcessIdentity(), isOfOnePress: false, log: { _ in }), gate: FakeStepGate(), executor: executor, observer: observer, voice: FakeVoiceIO(), overlay: overlay,
+                router: InvokedRouter(engine: Self.engine(writer, namesAhead: namesAhead), agent: AgentProcessIdentity(), isOfOnePress: false, log: { _ in }), gate: gate, executor: executor, observer: observer, voice: FakeVoiceIO(), overlay: overlay,
                 journal: ActionJournal(), eventBus: EventBus(), userActivity: activity, diagnostics: log.append, clipboardChanges: changes),
             configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(20), reopenListeningOnAsk: false),
             system: .mac, timeSource: time.source)

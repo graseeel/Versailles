@@ -5174,6 +5174,8 @@ public actor SessionCoordinator {
             var modelStepsRunThisAnswer = 0
             // What of this answer already ran, and the fields it typed into since a step that can move things.
             var ranThisAnswer: [Action] = []
+            // This answer went on, by name, on a screen the model has not seen (`StepByName`).
+            var goesByName = false
             var writtenFields: [ScreenElement] = []
             // M8: the unreadable lines of this answer, and what came after the first one (held, not run).
             var unreadableLines: [PlannerLineError] = []
@@ -5209,7 +5211,7 @@ public actor SessionCoordinator {
                             // Talk, and not an answer that could not be read.
                             unreadableLines.removeAll()
                             break reading
-                        case .action, .answering, .control:
+                        case .action, .named, .answering, .control:
                             switch await take(wordsInDoubt: transcript, on: routedScreen, isUnaddressed: &isUnaddressed, generation: generation) {
                             case .goesOn: break
                             case .turnOver: return
@@ -5225,6 +5227,9 @@ public actor SessionCoordinator {
                         replyFromModel = true
                         replyVerbs.append(LoopDiagnostics.verb(of: step.action))
                         replyCharacters += ((try? step.action.line(on: system))?.count ?? 0) + 1
+                    case let .named(step):
+                        replyFromModel = true
+                        replyVerbs.append("named-" + step.verb)
                     case .control(.done):
                         replyFromModel = true
                         replyVerbs.append("done")
@@ -5295,11 +5300,21 @@ public actor SessionCoordinator {
                         case .control(.done):
                             heldAfterUnreadable.append(plannedStep)
                             break reading
+                        case .named:
+                            // The screen it is for comes from steps that did not run.
+                            break reading
                         case .control, .lineError, .answering:
                             // `ask`, `answer` and `cannot` end the turn with words of their own, as before.
                             heldAfterUnreadable.removeAll()
                             unreadableLines.removeAll()
                         }
+                    }
+
+                    // Written before the screen was there, `done` stands only when the loop sees it is so: else it is as if it was not written.
+                    if goesByName, case .control(.done) = plannedStep,
+                       !isSeenDone(parts, worked, before: screenBeforeLastActed), worked.last?.changedScreen != true || doubt(.done, ends, worked: worked) != nil {
+                        diagnose("planner round=\(iteration) done written ahead of the screen and not seen; one new round")
+                        break reading
                     }
 
                     // An end the screen does not bear out never reaches the person: one new round. `done` waits for the
@@ -5363,6 +5378,21 @@ public actor SessionCoordinator {
 
                     case let .action(step):
                         stepToTake = step
+
+                    case let .named(named):
+                        goesByName = true
+                        stepToTake = stepFound(for: named, after: worked.last, leaving: screenBeforeLastActed)
+                    }
+                    if goesByName, !sawTerminal {
+                        var refusal: String? = stepToTake == nil ? "notThere" : nil
+                        if let stepToTake, await !runsUnseen(stepToTake) { refusal = "risk" }
+                        guard activeTurnGeneration == generation else { return }
+                        if let refusal {
+                            diagnose("planner round=\(iteration) cut: step by name reason=\(refusal); one new round")
+                            pendingPlannerNote = PlannerRoundPolicy.joinedNotes(pendingPlannerNote, PlannerRoundPolicy.cutAnswerNote(ran: ranThisAnswer))
+                            shouldReplan = true
+                            break reading
+                        }
                     }
 
                     let take: (ActionStep, inout Int) async -> PlannedStepEnd = { [self] planned, executedSteps in
@@ -5866,9 +5896,7 @@ public actor SessionCoordinator {
 
             // The model wrote no `done`, and none is needed: it ends as if it had.
             if !sawTerminal, !shouldReplan, unreadableLines.isEmpty, actedThisAnswer, untoldRefusal == nil, unrecoveredFailure == nil,
-               pendingPlannerNote == nil, parts?.isDone(.init(
-                   local: turnLocalSteps, worked: worked, written: lastStepWrittenField, opened: turnOpenedApplication,
-                   before: screenBeforeLastActed, now: currentObservation?.snapshot)) == true, doubt(.done, ends, worked: worked) == nil {
+               pendingPlannerNote == nil, isSeenDone(parts, worked, before: screenBeforeLastActed), doubt(.done, ends, worked: worked) == nil {
                 diagnose("planner round=\(iteration) every part of the request was seen done; turn finished")
                 sawTerminal = true
             }
@@ -6356,6 +6384,27 @@ public actor SessionCoordinator {
               let selected = TabStrip.strips(in: now).flatMap(\.tabs).first(where: TabStrip.isSelected),
               TabStrip.score(selected, name: TabStrip.words(name)) == 0 else { return nil }
         return .nothingChanged
+    }
+
+    /// Whether every part of the request was seen done (`SeenDone`).
+    private func isSeenDone(_ parts: SeenDone?, _ worked: [RepeatedStepGuard.Worked], before: AccessibilitySnapshot?) -> Bool {
+        parts?.isDone(.init(local: turnLocalSteps, worked: worked, written: lastStepWrittenField, opened: turnOpenedApplication,
+                            before: before, now: currentObservation?.snapshot)) == true
+    }
+
+    /// The step told by name, on the screen the one before it left; nil when that is not the screen it was written for (`NamesAhead`).
+    private func stepFound(for named: StepByName, after last: RepeatedStepGuard.Worked?, leaving before: AccessibilitySnapshot?) -> ActionStep? {
+        guard !observationIsPartial, !observationIsGlance, !observationIsControls, observationIsAfterTyping == nil,
+              let now = currentObservation, let generation = now.generation,
+              NamesAhead.mayLook(on: now.snapshot, after: last, leaving: before, opened: turnOpenedApplication) else { return nil }
+        return named.step(on: now.snapshot, generation: generation, system: system)
+    }
+
+    /// Whether the gate lets `step` act before the model has seen the screen in front. It is judged once more when it runs, as any other.
+    private func runsUnseen(_ step: ActionStep) async -> Bool {
+        let screen = currentObservation?.snapshot, target = step.provenance?.referencedElementIDs.first
+        let element = screen?.elements.first { $0.id == target }.map { ListItemName.named($0, in: screen) }
+        return await dependencies.gate.runsUnseen(step, context: makeGateContext(for: step, resolvedElement: element, screenTextInPrompt: true))
     }
 
     /// The tab a request asks for by name, as the grammar reads it on the screen in hand.

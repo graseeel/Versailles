@@ -134,6 +134,28 @@ struct EchoCancellerTests {
         #expect(level(changed, 2..<4) < 0.35 * level(recording.voice, 2..<4))
     }
 
+    /// Next to nothing takes the whole way, and what it adds is too small to change a sample.
+    @Test("A pause of zeros is what a pause of next to nothing is, sample by sample, while it lasts and after it",
+          arguments: [1e-30, Float.leastNonzeroMagnitude])
+    func zerosTakeAShorterWayToTheSamePlace(almost: Float) {
+        let zeros = Recording(seconds: 6, delay: 752, voice: 2.5..<3.5, silent: 2..<4)
+        var faint = zeros
+        for index in faint.left.indices where faint.left[index] == 0 && faint.right[index] == 0 {
+            (faint.left[index], faint.right[index]) = (almost, -almost)
+        }
+        // In the pause the volume changes, and the microphone closes for some blocks.
+        func result(_ recording: Recording, pause: Float) -> Result {
+            let canceller = EchoCanceller(), played = [Float](repeating: pause, count: Self.block)
+            return run(canceller, recording) { index in
+                if index == 170 { canceller.outputGainChanged(by: 0.5) }
+                if index == 200 { for _ in 0..<3 { canceller.playedUnheard(left: played, right: played) } }
+            }
+        }
+        let short = result(zeros, pause: 0), whole = result(faint, pause: almost)
+        #expect(short.output == whole.output)
+        #expect(short.reports == whole.reports)
+    }
+
     @Test("Says somebody is speaking only when there is a voice")
     func noticesTheVoice() {
         let result = run(EchoCanceller(), Recording(seconds: 5, delay: 752, voice: 3..<5))

@@ -49,6 +49,9 @@ public struct ScreenObserverConfiguration: Hashable, Sendable {
     /// How old the last reading may be for listening to start before an action: an older screen may differ for
     /// reasons of its own.
     public var listeningSnapshotAge = Duration.seconds(1)
+    /// The same for a screen whose application would have announced a change and announced none since
+    /// (`isStillAsRead`): a model takes longer than the other limit to choose a step.
+    public var unchangedSnapshotAge = Duration.seconds(3)
     /// How long an application that announces its changes must say nothing, after one, for the wait to end
     /// (`showsNewContent`); also the least time between two readings of the same wait.
     public var quietAfterChange = Duration.milliseconds(100)
@@ -322,6 +325,8 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
     private var latestIsControlsOnly = false
     /// `latestObservation` was read without the picture a model would be sent (`tree`).
     private var latestLacksPicture = false
+    /// The application of `latestObservation` was already announcing its changes as that reading began.
+    private var latestWasListenedTo = false
     private var latestHitTestIndex: RawHitTestIndex?
     private var latestSnapshotInstant: ContinuousClock.Instant?
     private var latestGenerationInvalidated = false
@@ -332,7 +337,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
     private var frameMonitorTask: Task<Void, Never>?
     private var frameMonitorID: UInt64 = 0
     /// One change stream per application the requests touch, only while active.
-    private var accessibilityMonitors: [Int32: Task<Void, Never>] = [:]
+    private var accessibilityMonitors: [Int32: (app: AppRef, task: Task<Void, Never>)] = [:]
     private var activeSince: ContinuousClock.Instant?
     private var nextMonitorID: UInt64 = 0
     private var idleStopTask: Task<Void, Never>?
@@ -388,7 +393,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
     deinit {
         inflightObservation?.task.cancel()
         frameMonitorTask?.cancel()
-        for task in accessibilityMonitors.values { task.cancel() }
+        for monitor in accessibilityMonitors.values { monitor.task.cancel() }
         idleStopTask?.cancel()
         activityController.stop()
         pageScans.removeAll()
@@ -709,12 +714,22 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         pagePart?.cancel()
         guard !stopped, let latestObservation, !latestGenerationInvalidated, !latestIsControlsOnly else { return }
         // A screen read long ago may differ for reasons of its own, which would pass for the action's effect.
-        guard let latestSnapshotInstant, latestSnapshotInstant.duration(to: clock.now) <= configuration.listeningSnapshotAge
-        else { return }
+        guard let age = latestSnapshotInstant?.duration(to: clock.now),
+              age <= configuration.listeningSnapshotAge
+                || (age <= configuration.unchangedSnapshotAge && isStillAsRead(latestObservation)) else { return }
         listening = ActionListening(
             before: latestObservation.update.snapshot, generation: generation,
             frameSequence: latestFrameReceptionSequence, baseline: settleBaseline()
         )
+    }
+
+    /// Whether the application, listened to since before `reading`, would have said that its screen changed after it.
+    /// A page may change without a word.
+    private func isStillAsRead(_ reading: ScreenObservation) -> Bool {
+        let snapshot = reading.update.snapshot
+        return latestWasListenedTo && accessibilityReader.observesChanges(of: snapshot.app) == true
+            && !signalled(since: reading.measurement.snapshotStartedAt)
+            && !snapshot.elements.contains { $0.rawRole == "AXWebArea" }
     }
 
     /// How often, and how many times in a row, the next step's conditions must hold.
@@ -1154,6 +1169,12 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
             listening = nil
             earlyReader = nil
         }
+        // Listened to before it is read, an application just opened may be trusted to have stayed as it was read.
+        if case .openApplication = action, case let .external(front) = await FrontmostApplicationLookup(
+            accessibilityReader: accessibilityReader, timeout: configuration.frontmostLookupTimeout, clock: clock
+        ).value() {
+            observeChanges(of: front)
+        }
         if let app, let observation = try await readOnceReady(
             app, startedAt: operationStartedAt, staleFrameSequence: staleFrameSequence, picture: picture
         ) {
@@ -1405,7 +1426,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
 
     /// Whether a screen gone quiet already shows what a key, a text or a button brought: elements that came, went or were
     /// renamed, or a new text. Focus and selection do not count, and neither does a scroll, a press on a row or a tab, or
-    /// something that says it is busy: what they bring comes later, and an application need not announce that it is coming.
+    /// something that says it is busy, with an indicator or in words: what they bring comes later, and an application need not announce that it is coming.
     static func showsNewContent(
         from before: AccessibilitySnapshot, to after: AccessibilitySnapshot, after action: Action
     ) -> Bool {
@@ -1418,8 +1439,12 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         default:
             break
         }
+        // Some only say it in words: "Salvando…".
         func busy(_ snapshot: AccessibilitySnapshot) -> Int {
-            snapshot.elements.count { ["AXBusyIndicator", "AXProgressIndicator"].contains($0.rawRole) }
+            snapshot.elements.count { element in
+                ["AXBusyIndicator", "AXProgressIndicator"].contains(element.rawRole)
+                    || [element.value, element.title, element.label].contains { $0?.hasSuffix("…") == true || $0?.hasSuffix("...") == true }
+            }
         }
         guard busy(after) <= busy(before) else { return false }
         guard before.elements.count == after.elements.count else { return true }
@@ -1497,6 +1522,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         if let reason = screenSource.outOfReach { throw reason }
         let operationEpoch = invalidationEpoch
         let snapshotStarted = clock.now
+        let listenedTo = accessibilityMonitors.filter { accessibilityReader.observesChanges(of: $0.value.app) == true }
         let frontmostLookup = FrontmostApplicationLookup(
             accessibilityReader: accessibilityReader,
             timeout: configuration.frontmostLookupTimeout,
@@ -1623,6 +1649,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         latestObservation = observation
         latestIsControlsOnly = query?.controlsOnly == true
         latestLacksPicture = !wantsPicture && configuration.includeImageInUpdates && screenSource.isCaptureAllowed
+        latestWasListenedTo = listenedTo[observation.update.snapshot.app.pid] != nil
         // The application this request opened or brought forward is listened to from its first reading on.
         observeChanges(of: observation.update.snapshot.app)
         latestHitTestIndex = hitTestIndex
@@ -1840,17 +1867,18 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
             return
         }
         let stream = accessibilityReader.changes(for: app)
-        accessibilityMonitors[app.pid] = Task { [weak self] in
+        accessibilityMonitors[app.pid] = (app, Task { [weak self] in
             for await change in stream {
                 guard !Task.isCancelled else { break }
                 await self?.ingestAccessibilityChange(change)
             }
-        }
+        })
     }
 
     private func cancelAccessibilityMonitors() {
-        for task in accessibilityMonitors.values { task.cancel() }
+        for monitor in accessibilityMonitors.values { monitor.task.cancel() }
         accessibilityMonitors = [:]
+        latestWasListenedTo = false
         activeSince = nil
     }
 

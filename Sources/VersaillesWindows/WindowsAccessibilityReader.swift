@@ -223,14 +223,14 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
             // offscreen for UI Automation, and is the first result asked for.
             let windowFrame = rootWindow?.frame
             elements = zip(elements, decoded.elements).filter { element, raw in
-                !raw.offscreen || (windowFrame.map { window in
+                element.isFocused || !raw.offscreen || (windowFrame.map { window in
                     guard let frame = element.frame else { return false }
                     return frame.maxX > window.minX && frame.minX < window.maxX && frame.maxY > window.minY && frame.minY < window.maxY
                 } ?? false)
             }.map(\.0)
         }
         if let roles = query.roles {
-            elements = elements.filter { roles.contains($0.role) }
+            elements = elements.filter { $0.isFocused || roles.contains($0.role) }
         }
 
         let rootPid = decoded.elements.first?.pid ?? Int(rootWindow?.pid ?? 0)

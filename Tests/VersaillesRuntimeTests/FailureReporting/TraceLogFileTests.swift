@@ -101,18 +101,48 @@ struct TraceLogFileTests {
     @Test func aLineQueuedBeforeTurningOffDoesNotRecreateTheFileAfterDelete() throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let enabled = LockedBox(true)
+        let enabled = LockedBox(false)
         let active = directory.appendingPathComponent(TraceLogFile.activeFilename)
         let file = TraceLogFile(directoryURL: directory, isEnabled: { enabled.get() })
 
-        // The line enters the queue; it is still waiting there when the option turns off and the file is erased.
+        // The queue is held by a line that is not kept, or this one could be asked about before the option turns off.
+        let holds = DispatchSemaphore(value: 0), goesOn = DispatchSemaphore(value: 0)
+        file.append("segura a fila") { _ in
+            holds.signal()
+            goesOn.wait()
+        }
+        holds.wait()
+        enabled.set(true)
+        try Data("a".utf8).write(to: active)
         file.append("anota antes de desligar")
         enabled.set(false)
-        try? FileManager.default.removeItem(at: active)
-        #expect(!FileManager.default.fileExists(atPath: active.path))
+        try FileManager.default.removeItem(at: active)
+        goesOn.signal()
         file.flush()
 
         #expect(!FileManager.default.fileExists(atPath: active.path))
+    }
+
+    /// As the app erases: a line that was already found on when the option turned off is written, and goes with the file.
+    @Test func turnedOffAndErasedInTheMiddleOfALineNothingIsLeft() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let enabled = LockedBox(true)
+        let file = TraceLogFile(directoryURL: directory, isEnabled: { enabled.get() })
+
+        let holds = DispatchSemaphore(value: 0), goesOn = DispatchSemaphore(value: 0)
+        file.append("no meio da escrita") { _ in
+            holds.signal()
+            goesOn.wait()
+        }
+        holds.wait()
+        file.append("atras dela na fila")
+        enabled.set(false)
+        goesOn.signal()
+        file.removeAllFiles()
+        file.flush()
+
+        #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent(TraceLogFile.activeFilename).path))
     }
 
     @Test func nothingIsCreatedWhileDisabled() throws {

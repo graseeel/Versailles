@@ -42,7 +42,7 @@ struct VoiceThatIsNotThePersonTests {
 
     /// Who speaks in a call by name while one process plays, media or not.
     private static func speaker(whilePlaying isMedia: Bool) -> RequestSpeaker {
-        let heard = CoreAudioPlaybackProbe.counts(.init(pid: 9, isRunning: true), as: .anySound, ownPID: 7) { _ in isMedia }
+        let heard = CoreAudioPlaybackProbe.counts(.init(pid: { 9 }, isRunning: true), as: .anySound, ownPID: 7) { _ in isMedia }
         return RequestOrigin.wakePhrase.speaker(soundPlaying: heard)
     }
 

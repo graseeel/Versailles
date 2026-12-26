@@ -66,8 +66,22 @@ picks all --filter NothingLikeThis
 picks all --filter OtherTests.SeedTests
 picks all --filter
 picks all --filter SeedTests --build-system native
+# The other package has tests of its own, which are not in this tree.
+picks all --package-path ../other --filter SeedTests
+picks all --filter SeedTests --package-path=../other
 # Linux has no way yet to build the runner of a single target.
 SYSTEM=Linux picks all --filter SeedTests
+
+# A filtered run leaves the other targets as they were, so --skip-build says that they may be old.
+for arguments in '--skip-build' '--skip-build --filter SeedTests'; do
+    # shellcheck disable=SC2086 # two words on purpose
+    message=$(PATH="$WORK/bin:$PATH" "$WORK/scripts/test.sh" $arguments 2>&1 >/dev/null)
+    case "$message" in
+        *building*) echo "  FAIL: $arguments says that it builds" >&2; FAIL=1 ;;
+        *'last built'*) echo "  PASS: $arguments warns" ;;
+        *) echo "  FAIL: $arguments does not warn" >&2; FAIL=1 ;;
+    esac
+done
 
 [ "$FAIL" -eq 0 ] || exit 1
 echo 'test filter tests passed'

@@ -84,7 +84,7 @@ struct KeychainPersistenceTests {
         #expect(await store.resolvedImplementation() == nil)
         do {
             _ = try await store.secret(for: SecretRef(name: "provider.jev.apiKey"))
-        } catch {
+        } catch where !Self.hasUnlockedDefaultKeychain() {
             try Test.cancel("Login keychain unavailable in this session: \(error)")
         }
         _ = try await store.secret(for: SecretRef(name: "provider.gemini.apiKey"))

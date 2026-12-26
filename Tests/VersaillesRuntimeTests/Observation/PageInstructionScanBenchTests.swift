@@ -155,24 +155,6 @@ struct PageInstructionScanBenchTests {
         #expect(result.median < limit, "median \(result.median) ms")
     }
 
-    /// The text size decides the cost: the same 2,000 elements with short labels (a typical app, not a long article).
-    @Test func shortLabelsOf2000Elements() {
-        let clock = ContinuousClock()
-        var samples: [Double] = []
-        for run in 0..<30 {
-            var snapshot = Self.page(title: "Lista \(run)", elements: 2_000, injection: false)
-            for index in snapshot.elements.indices where snapshot.elements[index].value != nil {
-                snapshot.elements[index].value = "Item \(index)"
-            }
-            let started = clock.now
-            _ = ScreenInstructionDetector.assess(snapshot: snapshot)
-            samples.append(Self.milliseconds(started.duration(to: clock.now)))
-        }
-        let result = Self.summary(samples)
-        print(String(format: "BENCH detector-short elements=2000 runs=30 median=%.2fms p95=%.2fms max=%.2fms",
-                     result.median, result.p95, result.max))
-    }
-
     /// The cost follows the size of the page: four times the elements, about four times the time, on a clean
     /// page and on one with an order to the agent (which opens many rules' prefilters).
     @Test func costGrowsLinearlyWithThePage() async {

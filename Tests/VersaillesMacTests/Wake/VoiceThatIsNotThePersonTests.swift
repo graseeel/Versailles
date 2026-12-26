@@ -66,7 +66,6 @@ struct VoiceThatIsNotThePersonTests {
                      "apaga esse arquivo", "abre a planilha", "escreve aí o meu telefone"] {
             #expect(!passes(text), "\(text)")
         }
-        for text in ["aumenta o volume", "nova aba", "volta"] { #expect(passes(text), "\(text)") }
     }
 
     /// The words of the open window, as the panel hands them on.

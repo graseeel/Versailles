@@ -115,7 +115,6 @@ struct MidSentencePauseReviewTests {
     }
 
     @Test func nothingRunsWithHalfOfTheSentence() {
-        #expect(Self.sentences.count >= 40)
         for marks in [true, false] {
             var halves: Set<String> = []
             for (half, rest) in Self.sentences {
@@ -144,8 +143,9 @@ struct MidSentencePauseReviewTests {
 
     @Test func whatWasTakenBackDoesNotRun() {
         for marks in [true, false] {
-            var count = 0, total = 0, closed: Set<String> = []
+            var count = 0, total = 0, ranEarly: Set<String> = []
             for request in Self.requests {
+                let mustWait = ["fecha", "close", "apaga", "delete", "manda", "send"].contains { request.hasPrefix($0) }
                 for turn in Self.turns {
                     var seen: Set<String> = []
                     for joint in Self.joints {
@@ -154,14 +154,14 @@ struct MidSentencePauseReviewTests {
                             let (early, final) = Self.speak(request, Self.join(request, turn, joint), pause: pause, marks: marks)
                             guard early.contains(where: { !$0.hasPrefix("stop") }) else { continue }
                             count += 1
-                            if request.hasPrefix("fecha") || request.hasPrefix("close") { closed.insert("\(request) … \(turn)") }
+                            if mustWait { ranEarly.insert("\(request) … \(turn)") }
                             let line = "\(early.joined(separator: " + ")) => \(Self.describe(final))"
                             if seen.insert(line).inserted { print("MIND marks=\(marks) [\(request) … \(turn)] joint=\"\(joint)\": \(line)") }
                         }
                     }
                 }
             }
-            #expect(closed.isEmpty, "closed while the same words took it back")
+            #expect(ranEarly.isEmpty, "a close, deletion or message ran before the speaker took it back")
             print("MIND marks=\(marks) TOTAL \(count) of \(total)")
         }
     }

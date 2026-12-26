@@ -139,8 +139,6 @@ struct SessionCoordinatorR4Tests {
         await harness.coordinator.stop()
     }
 
-    // MARK: Item 2 — F6 residual (concurrent double interrupt publishes once)
-
     // MARK: Item 3a — decision route carries screenTextInPrompt
 
     @Test("Decision route marks screenTextInPrompt when observation carries screen text")
@@ -260,6 +258,4 @@ struct SessionCoordinatorR4Tests {
         #expect(await executor.executedSteps.map(\.action) == [.wait(milliseconds: 1)])
         await harness.coordinator.stop()
     }
-
-    // MARK: Item 3e — non-cooperative watchdog
 }

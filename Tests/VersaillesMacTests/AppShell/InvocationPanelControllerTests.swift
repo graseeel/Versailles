@@ -55,7 +55,7 @@ private actor InvocationCoordinatorFake: InvocationTurnCoordinating {
 @Suite(.timeLimit(.minutes(3))) @MainActor
 struct InvocationPanelControllerTests {
     @Test func realPipelineTypingWinsBeforeCoordinatorCanReceiveVoice() async throws {
-        let microphone = FakeAudioInput()
+        let microphone = FakeAudioInput(staysOpen: true)
         let speech = FakeSpeechToText()
         let pipeline = VoicePipeline(dependencies: .init(audioInput: microphone, speechToText: speech))
         let session = SessionCoordinator(dependencies: .init(
@@ -65,18 +65,25 @@ struct InvocationPanelControllerTests {
                 accessibility: FakeAccessibilityReader()),
             observer: InvocationObserverFake(), voice: pipeline, overlay: FakeOverlay(),
             journal: ActionJournal(), eventBus: EventBus()))
-        await session.start()
         let model = InvocationPanelModel()
         let controller = InvocationPanelController(
             model: model, voice: await InvocationVoiceAdapter(pipeline: pipeline),
             coordinator: InvocationCoordinatorAdapter(session: session),
             idleTimeout: UnexercisedClocks.idleTimeout, watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: {}, dismiss: {}, announce: { _ in })
+        await controller.prepareVoice()
         controller.open()
         await waitWhile(every: .milliseconds(1)) { await !pipeline.isListeningNow }
         #expect(await pipeline.isListeningNow)
         #expect(microphone.recordedConfigurations().count == 1)
         model.draft = "abre o Finder"
+        await pipeline.emitForInvocationTest(.userSpeechStarted)
+        await pipeline.emitForInvocationTest(.transcript(transcript()))
+        await pipeline.emitForInvocationTest(.endpointReached)
+        await waitUntil("microphone stop after typing") { microphone.stopCount() == 1 }
+        #expect(await session.invocationVoicePipeline?.isListeningNow == false)
+        #expect(model.phase == .typing)
+        #expect(await session.state == .idle)
         await controller.shutdown()
         await session.stop()
         #expect(await session.state == AgentState.idle)

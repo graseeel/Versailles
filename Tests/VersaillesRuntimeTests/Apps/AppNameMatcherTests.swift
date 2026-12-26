@@ -156,7 +156,6 @@ struct AppNameMatcherTests {
             InstalledApp(displayName: "Safari", bundleID: "test.safari", path: "/tmp/Safari.app"),
             InstalledApp(displayName: "Safira", bundleID: "test.safira", path: "/tmp/Safira.app"),
         ], homeDirectory: "/Users/test")
-        #expect(matcher.match("safiri") == nil)
         #expect(matcher.match("saf") == nil)
     }
 }

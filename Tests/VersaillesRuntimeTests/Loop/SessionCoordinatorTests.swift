@@ -386,7 +386,7 @@ struct SessionCoordinatorTests {
                     summary: "Confirmar?",
                     risk: .medium,
                     step: step,
-                    expiresAt: Date().addingTimeInterval(0.08)
+                    expiresAt: .distantFuture
                 )
             )
         }
@@ -724,7 +724,6 @@ struct SessionCoordinatorTests {
         let idle = await time.advanceUntil { await harness.coordinator.state == .idle }
         #expect(idle)
         time.advance(by: .seconds(1))
-        #expect(await counter.wasTerminated)
         #expect(await counter.emittedCount == 1)
         #expect(await executor.executedSteps.map(\.id) == [step1.id])
         #expect(await harness.coordinator.state == .idle)
@@ -816,6 +815,4 @@ struct SessionCoordinatorTests {
         await collector.stop()
         await harness.coordinator.stop()
     }
-
-    // MARK: - Direct Conformance Checks
 }

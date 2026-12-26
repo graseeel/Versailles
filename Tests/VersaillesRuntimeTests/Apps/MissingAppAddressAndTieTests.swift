@@ -252,7 +252,10 @@ struct MissingAppAddressAndTieTests {
             snapshot: nil, screenImage: nil,
             context: RouterSessionContext(sessionOpen: true), speculated: nil
         )
-        guard case let .steps(steps, _, _) = route, let step = steps.first else { return }
+        guard case let .steps(steps, _, _) = route, let step = steps.first, case .openURL = step.action else {
+            Issue.record("Expected a URL step to evaluate at the safety gate")
+            return
+        }
         let evaluation = SafetyGate().evaluate(
             step: step, context: SafetyContext(target: TargetContext(), now: Date()), taint: .clean,
             bundleIdentifier: nil, applicationDisplayName: nil, applicationNameFromUserRequest: false

@@ -789,8 +789,6 @@ struct MultiStepLocalWritingTests {
         let executed = await h.executor.executedSteps.map(\.action)
         #expect(executed == [.openApplication(name: "Notas"), .press(try KeyCombo(key: "n", modifiers: [.command]))])
     }
-
-    // MARK: 3. Measured
 }
 
 @Suite("DirectWriteBuffer and text cleanup")

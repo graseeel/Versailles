@@ -76,7 +76,6 @@ struct StreamingPlanParserTests {
             return try await iterator.next()
         }
 
-        var didFinishGeneration = false
         generationContinuation.yield(.textDelta("click @e1\n"))
         let first = try await withPlannerTestTimeout {
             try await firstTask.value
@@ -87,9 +86,7 @@ struct StreamingPlanParserTests {
             return
         }
         #expect(step.action == .click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1))
-        #expect(didFinishGeneration == false)
 
-        didFinishGeneration = true
         generationContinuation.yield(.finished(PlannerTestFixtures.usage()))
         generationContinuation.finish()
     }

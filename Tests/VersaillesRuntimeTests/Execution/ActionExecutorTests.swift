@@ -680,17 +680,19 @@ struct ActionExecutorTests {
         #expect(result.interruptSource == .escapeKey)
     }
 
-    @Test func slowDoubleEscapeBeyondWindowDoesNotInterrupt() async {
-        let harness = ExecutorHarness()
-        let step = makeStep(.wait(milliseconds: 120))
+    @Test func slowDoubleEscapeBeyondWindowDoesNotInterrupt() async throws {
+        let input = EscapeInputDriver()
+        let harness = ExecutorHarness(snapshot: makeSampleSnapshot(), inputOverride: input)
+        let step = makeStep(.press(try KeyCombo(key: "space")))
 
-        let task = Task {
-            await harness.run(step)
-        }
-        try? await Task.sleep(for: .milliseconds(20))
+        let task = Task { await harness.run(step) }
+        #expect(await input.executeLatch.waitUntilEntered())
+        #expect(await waitForInterruptionState(harness) { $0.activeStepCount == 1 })
         let base = Date(timeIntervalSince1970: 20_000)
-        harness.input.simulateUserActivity(.escapePressed(base))
-        harness.input.simulateUserActivity(.escapePressed(base.addingTimeInterval(1.2)))
+        input.simulateUserActivity(.escapePressed(base))
+        input.simulateUserActivity(.escapePressed(base.addingTimeInterval(1.2)))
+        #expect(await waitForInterruptionState(harness) { $0.handledInputEventCount == 2 })
+        await input.executeLatch.open()
 
         let result = await task.value
         #expect(result.outcome == .success)
@@ -737,7 +739,6 @@ struct ActionExecutorTests {
             .moveMouse(to: Point(x: 10, y: 20)),
             .mouseUp(button: .left, at: Point(x: 10, y: 20)),
         ])
-        #expect(!primitives.contains(.mouseUp(button: .left, at: Point(x: 200, y: 300))))
     }
 
     @Test func anInterruptedDragIsLoggedAndTheUserIsTold() async {

@@ -912,7 +912,10 @@ struct WhereThePartsMeetTests {
             return
         }
         #expect(flow.read(screen("Obrigado")) == .wait)
-        guard case let .run(.performElementAction(pressed, _)) = flow.read(screen("Obrigado", sends: true)) else { return }
+        guard case let .run(.performElementAction(pressed, _)) = flow.read(screen("Obrigado", sends: true)) else {
+            Issue.record("Expected a press once the reply button was ready")
+            return
+        }
         #expect(PostScreens.name(pressed) == "reply.send")
     }
 }

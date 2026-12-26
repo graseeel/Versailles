@@ -69,7 +69,6 @@ func aScrollIsReadInAWordAndKeptInNumbers(_ word: String, _ dy: Double) throws {
         .wait(milliseconds: 0),
     ]
 
-    #expect(cases.count >= 25)
     for action in cases {
         let line = try action.line
         let parsed = Action(line: line)

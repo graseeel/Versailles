@@ -106,6 +106,8 @@ final class EchoCanceller {
     private var blocksWithMusic = 0
     /// In a row, up to now, with the microphone and the reference.
     private var blocksHeard = 0
+    /// Blocks of the reference in a row, up to now, that are all zeros: an app that was paused keeps its output open.
+    private var blocksOfZeros = 0
     /// Blocks from the reference to the first partition; nil until the delay is found.
     private var delayBlocks: Int?
     private var candidate: Int?
@@ -163,6 +165,7 @@ final class EchoCanceller {
         head = 0
         blocksWithMusic = 0
         blocksHeard = 0
+        blocksOfZeros = 0
         blocksLearned = 0
         delayBlocks = nil
         candidate = nil
@@ -215,14 +218,14 @@ final class EchoCanceller {
         memcpy(microphoneFrames + head * block, microphone, block * MemoryLayout<Float>.size)
         if playing { followDelay(microphone: microphone) }
 
-        guard let delayBlocks else {
-            memmove(output, microphone, block * MemoryLayout<Float>.size)
-            var remaining: Float = 0
-            vDSP_rmsqv(output, 1, &remaining, length)
-            transform(output, into: errorSpectrum[0])
-            errorSpectrum[0].squaredMagnitudes(into: power)
-            let speaking = detector.judge(left: power, echo: nil, doubt: nil, playing: playing)
-            return Report(remaining: remaining, echo: 0, personSpeaking: speaking)
+        guard let delayBlocks else { return pass(microphone, into: output, playing: playing) }
+        // Each spectrum is of a block and the one before it. With only zeros in all that the filter sees there is no echo to
+        // predict: what follows would work out zeros.
+        guard blocksOfZeros <= delayBlocks + Self.partitions else {
+            var report = pass(microphone, into: output, playing: false)
+            vDSP_vclr(gain, 1, vDSP_Length(Self.bins))
+            report.voice = detector.trace(reference: gain)
+            return report
         }
 
         // The echo the learned room predicts for this block.
@@ -255,10 +258,27 @@ final class EchoCanceller {
         return Report(remaining: remaining, echo: echo, personSpeaking: speaking, voice: voice)
     }
 
+    /// The microphone as it came: there is no echo to take out of it.
+    private func pass(_ microphone: UnsafePointer<Float>, into output: UnsafeMutablePointer<Float>, playing: Bool) -> Report {
+        memmove(output, microphone, Self.blockSize * MemoryLayout<Float>.size)
+        var remaining: Float = 0
+        vDSP_rmsqv(output, 1, &remaining, vDSP_Length(Self.blockSize))
+        transform(output, into: errorSpectrum[0])
+        errorSpectrum[0].squaredMagnitudes(into: power)
+        return Report(remaining: remaining, echo: 0,
+                      personSpeaking: detector.judge(left: power, echo: nil, doubt: nil, playing: playing))
+    }
+
     private static func isUsable(_ samples: UnsafePointer<Float>) -> Bool {
         var energy: Float = 0
         vDSP_svesq(samples, 1, &energy, vDSP_Length(blockSize))
         return energy.isFinite
+    }
+
+    private static func isZeros(_ samples: UnsafePointer<Float>) -> Bool {
+        var loudest: Float = 0, index: vDSP_Length = 0
+        vDSP_maxmgvi(samples, 1, &loudest, &index, vDSP_Length(blockSize))
+        return loudest == 0
     }
 
     // MARK: - Reference
@@ -267,6 +287,12 @@ final class EchoCanceller {
     private func pushReference(left: UnsafePointer<Float>, right: UnsafePointer<Float>) -> Bool {
         let block = Self.blockSize, length = vDSP_Length(block)
         head = (head + 1) & (Self.historyBlocks - 1)
+        blocksOfZeros = Self.isZeros(left) && Self.isZeros(right) ? blocksOfZeros + 1 : 0
+        if blocksOfZeros > 1 {
+            vDSP_vclr(referenceFrames, 1, vDSP_Length(Self.channels * Self.fftSize))
+            for channel in 0..<Self.channels { history[channel * Self.historyBlocks + head].clear() }
+            return false
+        }
         var half: Float = 0.5
         var loudest: Float = 0
         for channel in 0..<Self.channels {

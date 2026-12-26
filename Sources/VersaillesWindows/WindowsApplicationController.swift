@@ -115,8 +115,8 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
             .providerUnavailable(ApplicationOpenFailure.launchFailedReason(settings.displayName, detail: detail))
         }
         do {
-            // shortcut: the Settings of Windows 10 have no heading to read, so there the page is only asked for.
-            if ProcessInfo.processInfo.operatingSystemVersion.patchVersion < 22000 {
+            // shortcut: with no heading to read, the page is only asked for.
+            if !Self.settingsHaveHeading {
                 Self.letWhatOpensComeForward()
                 try shellExecute(page)
             } else {
@@ -135,6 +135,9 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
         guard let pid = await Self.awaitWindow(of: settings, launched: 0, besides: []) else { throw failure("no window") }
         return Self.reference(to: settings, pid: pid)
     }
+
+    /// Since Windows 11 (build 22000). Windows 10 and Server 2022 have the Settings of before.
+    static let settingsHaveHeading = ProcessInfo.processInfo.operatingSystemVersion.patchVersion >= 22000
 
     private static func heading(of settings: ResolvedApplication) -> String? {
         openWindow(of: settings).flatMap { WindowsAccessibilityReader.settingsHeading(in: $0.handle) }

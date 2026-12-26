@@ -130,7 +130,7 @@ function Get-App { Get-Process Versailles -ErrorAction SilentlyContinue | Where-
 function Test-IsOpen { [Win]::Exists("VersaillesTray") }
 function Get-Version { (Get-Content "$App\version.txt").Trim() }
 function Get-OnTheScreen { (@("VersaillesInvocationBar", "VersaillesSettingsWindow") | Where-Object { [Win]::Shown($_).Count }) -join " " }
-function Test-IsInFront([string]$kind) { [Win]::IsFront(([Win]::Shown($kind) | Select-Object -First 1)) }
+function Test-IsInFront([string]$kind) { $window = [Win]::Shown($kind) | Select-Object -First 1; $window -and [Win]::IsFront($window) }
 function Wait-ForTheApp { [bool](Wait-For { Test-IsOpen }) }
 # It decides what to show right after it opens.
 function Test-ShowsNothing { Start-Sleep -Milliseconds 1500; (Test-IsOpen) -and -not (Get-OnTheScreen) }
@@ -259,7 +259,7 @@ try {
     Start-Setup 1 "/LANG=brazilianportuguese /TASKS=desktopicon,autostart" | Out-Null
     $pages = @(Step-Through "install")
     Say "       pages: $($pages.Count)"
-    Check "goes straight to Install, with no license or choices" ($pages.Count -eq 1 -and $pages[0] -notmatch "license|licença|I accept|Eu aceito")
+    Check "goes straight to Install and then to Finish, with no license or choices" ($pages.Count -eq 2 -and $pages[0] -match "Clique em Instalar" -and $pages[1] -match "Clique em Concluir" -and -not ($pages -match "licen|I accept|Eu aceito"))
     Check "opens at the end and shows what is missing, in front" ((Wait-For { (Get-OnTheScreen) -eq "VersaillesSettingsWindow" -and (Test-IsInFront "VersaillesSettingsWindow") }))
     Check "starts with Windows without showing itself" ((Get-StartWithWindows) -eq "`"$Exe`" --quiet")
     Check "has its two icons" ((Test-Path $Icon) -and (Test-Path $MenuIcon))

@@ -10,3 +10,10 @@ foreach ($option in @(@{ Configuration = "debug" }, @{ BreakApp = $true })) {
         if ($_.Exception.Message -notlike "*-ForRelease requires*") { throw }
     }
 }
+
+try {
+    & $package -Version 0.0.1 -SkipBuild -ScratchPath $scratch -ReportUrl "https://example.invalid/relat$([char]0xf3)rio"
+    throw "Accepted a report URL that would change when saved."
+} catch {
+    if ($_.Exception.Message -notlike "*ASCII*") { throw }
+}

@@ -56,6 +56,9 @@ if ($ForRelease -and $ReportUrl -eq "") {
     throw "[package-windows] ERROR: a release package needs a report address. Pass -ReportUrl or set VERSAILLES_REPORT_URL (omit -ForRelease for a test build); nothing was built."
 }
 if ($ReportUrl -ne "") {
+    if ($ReportUrl -match '[^\x00-\x7F]') {
+        throw "[package-windows] ERROR: use an ASCII report address with an encoded host and path."
+    }
     $valid = $false
     if ($ReportUrl -notmatch '\s') {
         try {

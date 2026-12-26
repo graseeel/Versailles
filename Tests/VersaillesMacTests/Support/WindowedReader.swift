@@ -21,6 +21,47 @@ func waitUntil(
     try #require(came(), what, sourceLocation: sourceLocation)
 }
 
+/// A clock that stands still until it is told how much time went by.
+final class HandClock: Clock, Sendable {
+    typealias Instant = RecordingClock.Instant
+    private struct State {
+        var now = RecordingClock().now
+        var sleeping: [UUID: (until: Instant, wake: CheckedContinuation<Void, any Error>)] = [:]
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    var now: Instant { state.withLock { $0.now } }
+    var minimumResolution: Duration { .nanoseconds(1) }
+    var sleepers: Int { state.withLock { $0.sleeping.count } }
+
+    func sleep(until deadline: Instant, tolerance _: Duration?) async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (wake: CheckedContinuation<Void, any Error>) in
+                let ended: Result<Void, any Error>? = state.withLock {
+                    if Task.isCancelled { return .failure(CancellationError()) }
+                    if deadline <= $0.now { return .success(()) }
+                    $0.sleeping[id] = (deadline, wake)
+                    return nil
+                }
+                if let ended { wake.resume(with: ended) }
+            }
+        } onCancel: {
+            state.withLock { $0.sleeping.removeValue(forKey: id)?.wake }?.resume(throwing: CancellationError())
+        }
+    }
+
+    func move(by time: Duration) {
+        let due = state.withLock { state in
+            state.now = state.now.advanced(by: time)
+            let due = state.sleeping.filter { $0.value.until <= state.now }
+            for id in due.keys { state.sleeping[id] = nil }
+            return due.values.map(\.wake)
+        }
+        for wake in due { wake.resume() }
+    }
+}
+
 /// Reads as the model does: window by window, through `ParakeetWindowing`, with a decoder that is written in place. Each
 /// piece depends on every sample before it, on the person's words and on whether the audio goes on, so a window left out,
 /// read out of turn or gone on from the wrong place changes the text. Counts the windows it reads.
@@ -51,9 +92,12 @@ final class WindowedReader: ParakeetWindowReading, ParakeetRuntime {
     private let keepsState: Bool
     private let cost: Duration
     private let clock: RecordingClock
+    private let limit: HandClock
 
+    /// `limit`: the clock that says when a window is taking too long.
     init(held: Set<Int> = [], failing: Set<Int> = [], keepsState: Bool = true,
-         cost: Duration = .zero, clock: RecordingClock = RecordingClock()) {
+         cost: Duration = .zero, clock: RecordingClock = RecordingClock(), limit: HandClock = HandClock()) {
+        self.limit = limit
         self.keepsState = keepsState
         self.held = held
         self.failing = failing
@@ -64,6 +108,7 @@ final class WindowedReader: ParakeetWindowReading, ParakeetRuntime {
     var started: [Range<Int>] { log.withLock { $0.started } }
     var ended: Int { log.withLock { $0.ended } }
     var mostAtOnce: Int { log.withLock { $0.mostAtOnce } }
+    var isReading: Bool { log.withLock { $0.running > 0 } }
     /// Whether anybody still has what the windows read ahead left.
     var isKept: Bool { log.withLock { $0.progress != nil } }
     func isHeld(_ index: Int) -> Bool { log.withLock { $0.gates[index] != nil } }
@@ -101,7 +146,9 @@ final class WindowedReader: ParakeetWindowReading, ParakeetRuntime {
             totalSamples: samples.count, progress: progress,
             fingerprint: { ParakeetWindowing.fingerprint(samples[$0]) }, decoder: { self.keepsState ? decoder.value : nil }
         ) { range, isLast, startFrame in
-            try await self.decode(samples[range], at: range, isLast: isLast, startFrame: startFrame, words: words, decoder: decoder)
+            try await ParakeetWait.window(by: self.limit) {
+                try await self.decode(samples[range], at: range, isLast: isLast, startFrame: startFrame, words: words, decoder: decoder)
+            }
         }
         return ParakeetReading(
             text: pieces.map { String($0.id) }.joined(separator: " "),
@@ -120,7 +167,9 @@ final class WindowedReader: ParakeetWindowReading, ParakeetRuntime {
             fingerprint: { _ in ParakeetWindowing.fingerprint(window[...]) }, decoder: { self.keepsState ? decoder.value : nil }
         ) { range, startFrame in
             #expect(window.count == range.count)
-            return try await self.decode(window[...], at: range, isLast: false, startFrame: startFrame, words: words, decoder: decoder)
+            return try await ParakeetWait.window(by: self.limit) {
+                try await self.decode(window[...], at: range, isLast: false, startFrame: startFrame, words: words, decoder: decoder)
+            }
         }
     }
 

@@ -268,7 +268,7 @@ actor ParakeetCoreMLInference {
             // Whoever waited keeps the result before going on: the watcher task above may run later, and the reading
             // would return with no model kept and no idle timer, or a retry would join the load that just failed.
             do {
-                let loaded = try await ParakeetLoadWait.wait(for: task)
+                let loaded = try await ParakeetWait.load(task)
                 finishLoading(task, .success(loaded))
                 return loaded
             } catch {
@@ -377,27 +377,31 @@ private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
 
     func readAhead(_ window: [Float], words: PersonalWords, progress: ParakeetProgress) async throws {
         let list = list(words), reader = ParakeetWindowReader(load: loadID, words: words)
-        guard var state = try progress.resumeAhead(by: reader, from: DecoderState(), DecoderState.init(_:)) else { return }
+        guard let first = try progress.resumeAhead(by: reader, from: DecoderState(), DecoderState.init(_:)) else { return }
+        let state = ReadingState(first)
         try await ParakeetWindowing.decodeNextWindow(
             after: progress.windows, of: progress,
-            fingerprint: { _ in ParakeetWindowing.fingerprint(window[...]) }, decoder: { try state.carried() }
+            fingerprint: { _ in ParakeetWindowing.fingerprint(window[...]) }, decoder: { try state.decoder.carried() }
         ) { _, startFrame in
-            try await runWindow(window[...], isLast: false, startFrame: startFrame, list: list, state: &state)
+            try await ParakeetWait.window {
+                try await self.runWindow(window[...], isLast: false, startFrame: startFrame, list: list, state: &state.decoder)
+            }
         }
     }
 
     func read(_ input: [Float], words: PersonalWords, progress: ParakeetProgress) async throws -> ParakeetReading {
         guard !input.isEmpty else { return ParakeetReading(text: "") }
         let samples = ParakeetReading.filledToOneSecond(input)
-        var state = try DecoderState()
         let list = list(words)
         let reader = ParakeetWindowReader(load: loadID, words: words)
-        state = progress.resume(by: reader, over: samples, DecoderState.init(_:)) ?? state
+        let state = ReadingState(try progress.resume(by: reader, over: samples, DecoderState.init(_:)) ?? DecoderState())
         let merged = try await ParakeetWindowing.decodeUtterance(
             totalSamples: samples.count, progress: progress,
-            fingerprint: { ParakeetWindowing.fingerprint(samples[$0]) }, decoder: { try state.carried() }
+            fingerprint: { ParakeetWindowing.fingerprint(samples[$0]) }, decoder: { try state.decoder.carried() }
         ) { range, isLast, startFrame in
-            try await runWindow(samples[range], isLast: isLast, startFrame: startFrame, list: list, state: &state)
+            try await ParakeetWait.window {
+                try await self.runWindow(samples[range], isLast: isLast, startFrame: startFrame, list: list, state: &state.decoder)
+            }
         }
         let confidence = merged.isEmpty ? nil : Double(merged.reduce(0) { $0 + $1.probability } / Float(merged.count))
         // Words only: the pieces inside them say nothing new, and a full stop is placed in the silence after them. A
@@ -659,6 +663,14 @@ struct DecoderState {
     }
 }
 
+/// The decoder of one reading. A window that was given up may still write here: its reading is over, and nobody looks.
+///
+/// `@unchecked Sendable` justification: one window at a time touches it, and the next one begins after it ended.
+private final class ReadingState: @unchecked Sendable {
+    var decoder: DecoderState
+    init(_ decoder: DecoderState) { self.decoder = decoder }
+}
+
 private struct EncoderFrames {
     let array: MLMultiArray
     let timeAxis: Int
@@ -703,9 +715,8 @@ private extension Array {
     subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
 }
 
-/// Waits for a load task but can be abandoned: cancelling the waiter cancels the task and resumes
-/// the waiter at once with `CancellationError`, without waiting for a non-interruptible load.
-private enum ParakeetLoadWait {
+/// Waits that end even when what they wait for does not.
+enum ParakeetWait {
     private final class Gate<Value: Sendable>: @unchecked Sendable {
         // Justification: all state is guarded by `lock`; the continuation is resumed exactly once.
         private let lock = NSLock()
@@ -736,7 +747,37 @@ private enum ParakeetLoadWait {
         }
     }
 
-    static func wait<Value: Sendable>(for task: Task<Value, Error>) async throws -> Value {
+    /// Far past any window: 0.3 s on the slow cores of an M1. Three of them still fit in the 45 s that the pill gives the
+    /// words to come (`InvocationConfiguration.speechLimit`).
+    static let windowLimit: Duration = .seconds(10)
+
+    /// One window. A call of the model may never answer (seen once, 26/12/2026), and cancelling it does not bring it back:
+    /// past the limit it is left behind, and what it still gives goes nowhere. A cancellation before that waits for it all
+    /// the same, so that no other window runs beside it. The clock stops while the Mac sleeps.
+    static func window<Value: Sendable>(
+        by clock: any Clock<Duration> = SuspendingClock(), _ read: @escaping @Sendable () async throws -> Value
+    ) async throws -> Value {
+        let task = Task { try await read() }, gate = Gate<Value>()
+        let timer = Task {
+            try await clock.sleep(for: windowLimit)
+            // First the answer: cancelled first, it could pass for a window that was only cancelled.
+            gate.finish(.failure(VersaillesError.timeout))
+            task.cancel()
+        }
+        defer { timer.cancel() }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                gate.install(continuation)
+                Task { gate.finish(await task.result) }
+            }
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    /// A load, which can be abandoned: cancelling the waiter cancels the task and resumes the waiter at once with
+    /// `CancellationError`, without waiting for a non-interruptible load.
+    static func load<Value: Sendable>(_ task: Task<Value, Error>) async throws -> Value {
         let gate = Gate<Value>()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in

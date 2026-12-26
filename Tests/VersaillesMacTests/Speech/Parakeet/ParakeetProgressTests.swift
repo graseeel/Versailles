@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 import VersaillesCore
 import VersaillesTestSupport
@@ -11,7 +12,7 @@ struct ParakeetProgressTests {
     private static let second = 16_000
 
     /// Partials up to `limit` of audio, and windows ahead of the final up to `aheadLimit`.
-    private func session(_ reader: WindowedReader, partialsUpTo limit: Duration? = .zero, aheadUpTo aheadLimit: Duration? = nil,
+    private func session(_ reader: any ParakeetTranscribing, partialsUpTo limit: Duration? = .zero, aheadUpTo aheadLimit: Duration? = nil,
                          words: PersonalWords = PersonalWords(), clock: RecordingClock = RecordingClock()) -> ParakeetSpeechSession {
         var policy = ParakeetPartialPolicy.standard
         if let limit { policy.maximumAudio = limit }
@@ -319,5 +320,130 @@ struct ParakeetProgressTests {
         try await say(WindowedReader.voice(45 * Self.second), to: session) { _ in try await settle(session) }
         #expect(reader.started.isEmpty)
         await session.cancel()
+    }
+
+    // MARK: A call of the model that never answers
+
+    /// The app's own reader. Its model is the next of `loads` each time it is loaded, and one more load than that fails.
+    private func app(_ loads: WindowedReader...) -> ParakeetCoreMLInference {
+        let left = OSAllocatedUnfairLock(initialState: loads)
+        return ParakeetCoreMLInference(idleTimeout: UnexercisedClocks.idleTimeout) {
+            try #require(left.withLock { $0.isEmpty ? nil : $0.removeFirst() }, "nobody asked for another load")
+        }
+    }
+
+    /// Lets go of the key. What it returns has the end of it, when it comes.
+    private func release(_ session: ParakeetSpeechSession) -> OSAllocatedUnfairLock<Result<Void, any Error>?> {
+        let end = OSAllocatedUnfairLock<Result<Void, any Error>?>(initialState: nil)
+        Task {
+            let result: Result<Void, any Error>
+            do { result = .success(try await session.finishInput()) } catch { result = .failure(error) }
+            end.withLock { $0 = result }
+        }
+        return end
+    }
+
+    private func standsStill(_ reader: WindowedReader, _ window: Int, _ clock: HandClock, sourceLocation: SourceLocation = #_sourceLocation,
+                             trying: () async throws -> Void = {}) async throws {
+        try await waitUntil("window \(window) stands still", sourceLocation: sourceLocation, { reader.isHeld(window) && clock.sleepers == 1 }, trying: trying)
+    }
+
+    enum Moment: CaseIterable { case partial, ahead, final }
+
+    /// Whatever stood still, the release waits for its limit and no more; then another load of the model reads everything,
+    /// even what the first one had read well.
+    @Test(arguments: Moment.allCases) func aCallThatNeverAnswersIsGivenUpAndEverythingIsReadAgain(moment: Moment) async throws {
+        let clock = HandClock(), stuck = moment == .final ? 2 : 0
+        let first = WindowedReader(held: [stuck], limit: clock), second = WindowedReader()
+        let session = session(app(first, second), partialsUpTo: moment == .partial ? .seconds(30) : .zero)
+        let audio = WindowedReader.voice((moment == .final ? 40 : 20) * Self.second)
+        try await say(audio, to: session)
+        if moment == .final { try await wait(for: 2, first, session) } else {
+            try await standsStill(first, stuck, clock) { try await nudge(session) }
+        }
+        let end = release(session)
+        try await standsStill(first, stuck, clock)
+
+        clock.move(by: ParakeetWait.windowLimit - .seconds(1))
+        for _ in 0..<200 { await Task.yield() }
+        #expect(second.started.isEmpty, "nothing is read beside a window that may still end")
+        clock.move(by: .seconds(1))
+        try await waitUntil("the release ends") { end.withLock { $0 != nil } }
+
+        #expect(try await finals(session).map(\.text) == [whole(audio).text])
+        #expect(second.started == ParakeetWindowing.windows(totalSamples: audio.count))
+        first.release(stuck)
+    }
+
+    /// The person is told, instead of waiting for ever; and nobody loads the model a third time.
+    @Test func aFinalThatStandsStillTwiceFails() async throws {
+        let clock = HandClock(), first = WindowedReader(held: [0], limit: clock), second = WindowedReader(held: [0], limit: clock)
+        let session = session(app(first, second))
+        try await say(WindowedReader.voice(5 * Self.second), to: session)
+        let end = release(session)
+        for reader in [first, second] {
+            try await standsStill(reader, 0, clock)
+            clock.move(by: ParakeetWait.windowLimit)
+        }
+        try await waitUntil("the release ends") { end.withLock { $0 != nil } }
+        #expect(throws: VersaillesError.timeout) { try end.withLock { $0 }?.get() }
+        await #expect(throws: VersaillesError.timeout) { for try await _ in session.transcripts {} }
+        first.release(0)
+        second.release(0)
+    }
+
+    @Test func aWindowAheadThatStandsStillCountsAsAFailure() async throws {
+        let clock = HandClock(), third = WindowedReader()
+        let stuck = [15: WindowedReader(held: [0], limit: clock), 30: WindowedReader(held: [0], limit: clock)]
+        let session = session(app(try #require(stuck[15]), try #require(stuck[30]), third)), audio = WindowedReader.voice(60 * Self.second)
+        try await say(audio, to: session) { said in
+            if let reader = stuck[said / Self.second] {
+                try await standsStill(reader, 0, clock) { try await nudge(session) }
+                clock.move(by: ParakeetWait.windowLimit)
+            }
+            try await settle(session)
+        }
+        #expect(third.started.isEmpty, "after two, what is missing is left to the final")
+        try await session.finishInput()
+        #expect(try await finals(session).map(\.text) == [whole(audio).text])
+        #expect(third.started == ParakeetWindowing.windows(totalSamples: audio.count))
+        for reader in stuck.values { reader.release(0) }
+    }
+
+    @Test func whatAGivenUpCallAnswersLateChangesNothing() async throws {
+        let clock = HandClock(), first = WindowedReader(held: [0], limit: clock), second = WindowedReader(), reader = app(first, second)
+        let session = session(reader), audio = WindowedReader.voice(40 * Self.second)
+        try await say(audio, to: session) { said in
+            if said == 15 * Self.second {
+                try await standsStill(first, 0, clock) { try await nudge(session) }
+                clock.move(by: ParakeetWait.windowLimit)
+            }
+            if said == 30 * Self.second {
+                try await wait(for: 2, second, session)
+                first.release(0)
+                try await waitUntil("the late window ends") { !first.isReading }
+            }
+            try await settle(session)
+        }
+        try await session.finishInput()
+        #expect(try await finals(session).map(\.text) == [whole(audio).text])
+        #expect(second.started == ParakeetWindowing.windows(totalSamples: audio.count), "each once: what the new load read stayed")
+        #expect(await reader.isLoaded)
+    }
+
+    /// The limit is for one window: a final that takes far longer than it is not given up while its windows end.
+    @Test func aSlowModelIsNotGivenUp() async throws {
+        let clock = HandClock(), audio = WindowedReader.voice(60 * Self.second), windows = ParakeetWindowing.windows(totalSamples: audio.count)
+        let slow = WindowedReader(held: Set(windows.indices), limit: clock), session = session(app(slow))
+        try await say(audio, to: session)
+        let end = release(session)
+        for window in windows.indices {
+            try await standsStill(slow, window, clock)
+            clock.move(by: ParakeetWait.windowLimit - .seconds(1))
+            slow.release(window)
+        }
+        try await waitUntil("the release ends") { end.withLock { $0 != nil } }
+        #expect(try await finals(session).map(\.text) == [whole(audio).text])
+        #expect(slow.started == windows)
     }
 }

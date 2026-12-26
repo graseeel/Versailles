@@ -498,7 +498,14 @@ actor ParakeetSpeechSession: SpeechToTextSession {
         self.progress = ParakeetProgress()
         utteranceID = UUID()
         startedAt = Date()
-        let task = Task { try await self.read(current, progress: progress) }
+        let task = Task {
+            do { return try await self.read(current, progress: progress) } catch VersaillesError.timeout where self.windowed != nil {
+                // A call of the model never answered. That load of it is gone, and what it had read with it: another one
+                // reads everything, once.
+                try Task.checkCancellation()
+                return try await self.read(current, progress: progress)
+            }
+        }
         transcriptionTask = task
         defer { transcriptionTask = nil }
         do {

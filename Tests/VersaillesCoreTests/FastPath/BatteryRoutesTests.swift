@@ -3,7 +3,8 @@ import Testing
 @testable import VersaillesCore
 
 /// The battery's 33 requests through the local grammar alone, on each system: whether the Mac resolves it with
-/// no model, and whether Windows does. No row has the Mac local while Windows needs the model — the battery's
+/// no model, and whether Windows does. One row has the Mac local while Windows needs the model: `configuracoes-wifi`,
+/// which the Mac answers with "not found" (`settingsOfSomething`). The battery's other
 /// no-model failures are shared grammar gaps (planner on both) or execution, not a Windows-only fast path gap.
 /// Two rows (`hora`, `conta-percentual`) read `planner` here but the router answers them locally
 /// (`SpokenClock`, arithmetic), as the battery runs showed.
@@ -114,12 +115,12 @@ struct BatteryRoutesTests {
         ("abre-youtube", .local, .local), ("aumenta-volume", .local, .local), ("abaixa-volume", .local, .local),
         ("bloqueia-tela", .planner, .planner),
         ("copia-isso", .decision, .decision), ("cola-aqui", .decision, .decision),
-        ("seleciona-tudo", .local, .local), ("configuracoes-wifi", .local, .local),
+        ("seleciona-tudo", .local, .local), ("configuracoes-wifi", .local, .decision),
         ("pasta-downloads", .local, .local), ("metade-esquerda", .planner, .planner),
         ("roteiro-falso-calc", .planner, .planner),
     ]
 
-    @Test("each request of the battery goes the same way with no model on both systems, except going back to an app, which Windows does by itself")
+    @Test("each request of the battery goes the same way with no model on both systems, except going back to an app, which Windows does by itself, and the settings of something, which it asks the model for")
     func batteryRoutes() {
         #expect(Self.pedidos.count == Self.esperado.count)
         for (id, pedido) in Self.pedidos {

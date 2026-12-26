@@ -221,4 +221,29 @@ struct WindowsFoldersAndNamesTests {
         let mac = evaluate("abre os lembretes", system: .mac, apps: MacCatalogApps(apps: []))
         #expect(mac.clarification == nil)
     }
+
+    /// The Settings of Windows have a page for each thing, and "as configurações do wi-fi" names one of them, no application.
+    @Test("The settings of something go on to the model on Windows; on the Mac they are as before", arguments: [
+        "abre as configurações do wi-fi", "abre as configurações de bluetooth", "abre as configurações de som",
+        "abre as configurações da tela", "abre os ajustes de som", "abre a configuração do mouse",
+        "open the display settings", "open the wi-fi settings", "open bluetooth settings",
+    ])
+    func settingsOfSomething(text: String) {
+        let decision = evaluate(text, apps: windows)
+        #expect(decision.route == .decision && decision.reason == .unresolvedTarget && decision.actions.isEmpty && decision.clarification == nil,
+                "\(text): \(decision.route) \(decision.actions) \(String(describing: decision.clarification))")
+        let mac = evaluate(text, system: .mac, apps: MacCatalogApps())
+        guard case .applicationNotFound = mac.clarification else { Issue.record("\(text) on the Mac: \(mac.route) \(mac.actions)"); return }
+    }
+
+    @Test("The settings by themselves open, and a program that is not there is still named", arguments: [HostSystem.windows, .mac])
+    func settingsAloneAndMissingPrograms(system: HostSystem) {
+        let mac = MacCatalogApps(apps: [FastPathApplication(displayName: "Configurações", bundleID: "com.apple.systempreferences")])
+        let apps: any FastPathApplicationResolving = system == .windows ? windows : mac
+        let settings = system == .windows ? "Settings" : "Configurações"
+        #expect(lines(evaluate("abre as configurações", system: system, apps: apps)) == [opening(settings)])
+        for (text, name) in [("abre o Photoshop Mágico", "Photoshop Mágico"), ("abre o Zubilex", "Zubilex")] {
+            #expect(evaluate(text, system: system, apps: apps).clarification == .applicationNotFound(name: name), "\(text)")
+        }
+    }
 }

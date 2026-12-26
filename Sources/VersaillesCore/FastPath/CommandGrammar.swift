@@ -978,6 +978,9 @@ public struct CommandGrammar: Sendable {
         }
         guard let head = words.first, (1...4).contains(words.count) else { return nil }
         if Self.nonApplicationHeads.contains(head) || Self.positionWords.contains(head) { return nil }
+        // "As configurações do wi-fi", "the display settings": a page of the Settings of Windows, no application.
+        if system == .windows, words.count > 1,
+           [head, words[words.count - 1]].contains(where: { FastPathConfig.windowsAppAliases[$0] == "Settings" }) { return nil }
         if words.contains(where: Self.sentenceWords.contains) { return nil }
         // A site the table knows by name ("abre o YouTube") is not an app request either.
         if SearchSites.isKnownSite(words: words) { return nil }

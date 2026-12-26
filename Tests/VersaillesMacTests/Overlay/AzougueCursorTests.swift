@@ -46,6 +46,19 @@ struct AzougueCursorTests {
         #expect(secondary.y + layout.size.height - layout.anchor.y == 1020)
     }
 
+    @Test(arguments: [CGFloat(900), CGFloat(1260)])
+    func cursorViewPlacesTipAtTargetOnScreen(primaryTop: CGFloat) {
+        let screen = NSView(frame: CGRect(x: 0, y: 0, width: 1440, height: primaryTop))
+        let layout = AzougueArt.canvasLayout(for: 1.5)
+        let origin = AzougueCursor.panelOrigin(
+            for: CGPoint(x: 320, y: 180), primaryTop: primaryTop,
+            canvasSize: layout.size, anchor: layout.anchor
+        )
+        let host = AzougueCursor.CursorView(frame: CGRect(origin: origin, size: layout.size))
+        screen.addSubview(host)
+        #expect(host.convert(layout.anchor, to: screen) == CGPoint(x: 320, y: primaryTop - 180))
+    }
+
     /// Shows the real cursor panel.
     @Test(.enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly))
     func idleAndHiddenHaveZeroActiveLoopsWhileActionsAnimateAndSettle() async throws {

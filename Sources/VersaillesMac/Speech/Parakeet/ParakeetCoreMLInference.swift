@@ -4,7 +4,7 @@ import os
 import VersaillesCore
 
 /// A loaded recognizer; the production one wraps the four CoreML graphs.
-protocol ParakeetRuntime: Sendable {
+protocol ParakeetRuntime: AnyObject, Sendable {
     func transcribe(_ samples: [Float]) async throws -> (text: String, confidence: Double?)
     /// The same, with when each piece of the words started.
     func read(_ samples: [Float]) async throws -> ParakeetReading
@@ -221,7 +221,8 @@ actor ParakeetCoreMLInference {
         do {
             return try await body(ready)
         } catch {
-            if !(error is CancellationError) { runtime = nil }
+            // Another load may already be in the place of the one that failed.
+            if !(error is CancellationError), runtime === ready { runtime = nil }
             throw error
         }
     }

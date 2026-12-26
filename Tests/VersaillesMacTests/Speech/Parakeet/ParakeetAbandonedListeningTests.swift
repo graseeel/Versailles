@@ -6,7 +6,7 @@ import Testing
 // person holds. When the press becomes a tap that types, or the microphone is not there, what that press loaded
 // goes back at once instead of after the 60 s idle time (~600 MB of the Neural Engine, field measurement).
 
-private struct QuietRuntime: ParakeetRuntime {
+private final class QuietRuntime: ParakeetRuntime {
     func transcribe(_ samples: [Float]) async throws -> (text: String, confidence: Double?) { ("", nil) }
 }
 

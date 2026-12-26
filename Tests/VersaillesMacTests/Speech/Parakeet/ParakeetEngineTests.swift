@@ -85,6 +85,17 @@ private actor FakeRuntime: ParakeetRuntime {
     }
 }
 
+/// Fails every reading, each when it is told to.
+private actor FailingRuntime: ParakeetRuntime {
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    var readings: Int { waiting.count }
+    func transcribe(_ samples: [Float]) async throws -> (text: String, confidence: Double?) {
+        await withCheckedContinuation { waiting.append($0) }
+        throw VersaillesError.timeout
+    }
+    func failOne() { waiting.removeFirst().resume() }
+}
+
 @Suite("Parakeet inference lifecycle", .timeLimit(.minutes(5)))
 struct ParakeetInferenceTests {
     /// A cancelled caller on an already loaded runtime cancels the pending idle timer on entry;
@@ -164,6 +175,24 @@ struct ParakeetInferenceTests {
         async let b = inference.transcribe([0, 0])
         _ = try await (a, b)
         #expect(loads.count == 1)
+    }
+
+    /// Two readings on one load, and the later failure comes when another load is already there: that one stays.
+    @Test(.timeLimit(.minutes(5))) func aLateFailureLeavesTheNextLoadAlone() async throws {
+        let loads = Counter(), first = FailingRuntime()
+        let inference = ParakeetCoreMLInference(idleTimeout: UnexercisedClocks.idleTimeout) { () -> any ParakeetRuntime in
+            loads.increment() == 1 ? first : FakeRuntime()
+        }
+        let readings = (0..<2).map { _ in Task { _ = try? await inference.transcribe([0]) } }
+        await waitUntil("both readings on the first load") { await first.readings == 2 }
+        await first.failOne()
+        await waitUntil("the first load is dropped") { await !inference.isLoaded }
+        _ = try await inference.transcribe([0])
+        await first.failOne()
+        for reading in readings { await reading.value }
+        #expect(await inference.isLoaded)
+        _ = try await inference.transcribe([0])
+        #expect(loads.count == 2)
     }
 
     /// The model that comes after, unloaded for being idle or dropped for an error of its own, may be on other units: it

@@ -29,14 +29,15 @@ final class ScreenLists: @unchecked Sendable {
 
     // MARK: - The last readings
 
-    private final class Last: @unchecked Sendable {
+    final class Last: @unchecked Sendable {
         let lock = NSLock()
         var lists: [ScreenLists] = []
     }
-    private static let last = Last()
+    /// The app's. A test passes one of its own: tests that run beside it push its readings out of this one.
+    static let shared = Last()
 
     /// Those of `snapshot`. The screen before and the one after a step are both asked about, and no other.
-    static func of(_ snapshot: AccessibilitySnapshot) -> ScreenLists {
+    static func of(_ snapshot: AccessibilitySnapshot, in last: Last = shared) -> ScreenLists {
         last.lock.withLock {
             if let known = last.lists.firstIndex(where: { $0.isOf(snapshot) }) {
                 let lists = last.lists.remove(at: known)

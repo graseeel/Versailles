@@ -41,7 +41,7 @@ char* versailles_uia_snapshot_for_windows(const uintptr_t* hwnds, int count, int
 #define VERSAILLES_UIA_CONTROLS_ONLY 1
 // No step will point at what is read: it takes the place of nothing that one may.
 #define VERSAILLES_UIA_ONLY_LOOKED_AT 2
-// Nothing of what a page holds: a window with one is told as cut short.
+// The reading ends at the first page it meets, and is told as cut short.
 #define VERSAILLES_UIA_STOP_AT_PAGE 4
 // An element and what shows inside it.
 char* versailles_uia_snapshot_of_element(const char* runtime_id, int max_elements, int max_depth);

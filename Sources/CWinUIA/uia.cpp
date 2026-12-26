@@ -892,6 +892,7 @@ struct WalkState {
     bool readingPage = false;
     // Of a page, what is pressed, dragged or written in, and nothing else.
     bool controlsOnly = false;
+    bool stopsAtPage = false;
     bool isKept = true;
     bool includeOffscreen = true;
     bool leftOut = false;
@@ -959,6 +960,12 @@ void walkNode(WalkState& state, IUIAutomationElement* element, int depth, int pa
         state.maxElements = most;
     }
     if (!state.readingPage && depth > 0 && isWebDocument(node)) {
+        if (state.stopsAtPage) {
+            // The walk ends here: there is no room for another element.
+            state.truncated = true;
+            state.maxElements = 0;
+            return;
+        }
         element->AddRef();
         state.pages.push_back({ComPtr<IUIAutomationElement>(element), depth, index, node.runtimeId});
         return;
@@ -1172,6 +1179,7 @@ char* snapshotJson(IUIAutomationElement* root, const uintptr_t* over, int overCo
     state.interactiveOnly = interactiveOnly != 0;
     state.includeOffscreen = includeOffscreen != 0;
     state.controlsOnly = (options & VERSAILLES_UIA_CONTROLS_ONLY) != 0;
+    state.stopsAtPage = (options & VERSAILLES_UIA_STOP_AT_PAGE) != 0;
     state.isKept = (options & VERSAILLES_UIA_ONLY_LOOKED_AT) == 0;
     // A person waits for what shows; the rest is read behind.
     state.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(state.includeOffscreen ? 5000 : 2000);
@@ -1183,9 +1191,7 @@ char* snapshotJson(IUIAutomationElement* root, const uintptr_t* over, int overCo
         state.over.push_back(std::move(window));
     }
     walkNode(state, root, 0, -1, "");
-    if (!state.pages.empty() && (options & VERSAILLES_UIA_STOP_AT_PAGE) != 0) {
-        state.truncated = true;
-    } else if (!state.pages.empty()) {
+    if (!state.pages.empty()) {
         state.readingPage = true;
         const int allowed = maxInPage > 0 ? maxInPage : state.maxElements;
         state.maxElements = maxInPage > 0 ? static_cast<int>(state.nodes.size()) + allowed : state.maxElements;

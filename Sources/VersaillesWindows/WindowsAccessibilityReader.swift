@@ -191,6 +191,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
                 query.interactiveOnly ? 1 : 0,
                 query.includeOffscreen ? 1 : 0,
                 (query.controlsOnly ? VERSAILLES_UIA_CONTROLS_ONLY : 0) | (query.record == .nothing ? VERSAILLES_UIA_ONLY_LOOKED_AT : 0)
+                    | (query.stopsAtPage ? VERSAILLES_UIA_STOP_AT_PAGE : 0)
             ))
         } else {
             jsonText = Self.string(from: versailles_uia_snapshot_desktop(

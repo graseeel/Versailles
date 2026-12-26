@@ -1183,7 +1183,9 @@ char* snapshotJson(IUIAutomationElement* root, const uintptr_t* over, int overCo
         state.over.push_back(std::move(window));
     }
     walkNode(state, root, 0, -1, "");
-    if (!state.pages.empty()) {
+    if (!state.pages.empty() && (options & VERSAILLES_UIA_STOP_AT_PAGE) != 0) {
+        state.truncated = true;
+    } else if (!state.pages.empty()) {
         state.readingPage = true;
         const int allowed = maxInPage > 0 ? maxInPage : state.maxElements;
         state.maxElements = maxInPage > 0 ? static_cast<int>(state.nodes.size()) + allowed : state.maxElements;

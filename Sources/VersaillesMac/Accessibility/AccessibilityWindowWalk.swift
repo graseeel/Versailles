@@ -87,7 +87,7 @@ struct AccessibilityWindowWalk {
                 metPage = true
                 pageFingerprint = attributes.url(item.element, "AXURL").map(PageAddress.fingerprint)
             }
-            if matching >= elementLimit { return cut(.limit) }
+            if matching >= elementLimit || (isPage && query.stopsAtPage) { return cut(.limit) }
             guard read.draft.depth < query.maxDepth else { continue }
             if isOutOfTime { return cut(.time) }
             if isPage, readVisible(of: index) {

@@ -1592,7 +1592,10 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         let (screenSource, captureConfiguration) = (screenSource, configuration.captureConfiguration)
         let picture = needsCapture ? Task { try? await screenSource.capture(captureConfiguration) } : nil
         defer { picture?.cancel() }
-        let rawSnapshot = try await accessibilityReader.snapshot(query ?? configuration.snapshotQuery)
+        var query = query ?? configuration.snapshotQuery
+        // A page is waited for in any case, and may be slow to read.
+        query.stopsAtPage = mayBeGivenUp
+        let rawSnapshot = try await accessibilityReader.snapshot(query)
         let treeDuration = snapshotStarted.duration(to: clock.now)
         // The document's whole tree is read once: as it is in a reading that counts, not in one that may be given up.
         if !mayBeGivenUp { lookForInstructions(in: rawSnapshot) }
@@ -1700,7 +1703,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
             imageFrameInPoints: imageFrameInPoints
         )
         latestObservation = observation
-        latestIsControlsOnly = query?.controlsOnly == true
+        latestIsControlsOnly = query.controlsOnly
         latestLacksPicture = !wantsPicture && configuration.includeImageInUpdates && screenSource.isCaptureAllowed
         let app = observation.update.snapshot.app
         // The same listening all along: a request that ended during the reading heard nothing after it.

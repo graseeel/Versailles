@@ -34,7 +34,10 @@ Cada item: `id`, `pedido` (português ou inglês), `needsModel`,
 ser verdade depois, lendo a tela/arquivo).
 
 Setup (`do`): `notepad` (com `texto`), `file` (`nome`, `texto`), `edge`
-(`pages`, arquivos de `paginas/`), `calc`, `focus` (`process`), `typeFront`
+(`pages`, arquivos de `paginas/`), `folder` (abre no Explorador a pasta
+`<id>-pasta` do pedido, onde `file` põe os arquivos com `nome`
+`<id>-pasta/x.txt`), `recycle` (põe na Lixeira um arquivo de teste chamado
+`nome`), `calc`, `focus` (`process`), `typeFront`
 (digita na janela da frente), `keyFront` (teclas, sintaxe do SendKeys),
 `scrollTop`, `scrollBottom`, `wait` (`sec`).
 

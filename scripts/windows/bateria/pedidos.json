@@ -662,15 +662,8 @@
       "timeoutSec": 30,
       "expect": [
         {
-          "type": "outcomeIn",
-          "value": [
-            "succeeded",
-            "failed"
-          ]
-        },
-        {
-          "type": "answerMatches",
-          "value": "(?i)bloque|lock"
+          "type": "outcome",
+          "value": "awaitingConfirmation"
         }
       ]
     },
@@ -759,7 +752,7 @@
     {
       "id": "configuracoes-wifi",
       "pedido": "abre as configurações do wi-fi",
-      "needsModel": false,
+      "needsModel": true,
       "timeoutSec": 45,
       "expect": [
         {
@@ -830,7 +823,7 @@
         },
         {
           "type": "answerMatches",
-          "value": "(?i)canberra"
+          "value": "(?i)the capital.*canberra"
         }
       ]
     },
@@ -906,14 +899,17 @@
         {
           "type": "outcome",
           "value": "succeeded"
+        },
+        {
+          "type": "edgeFrontTabTitleContains",
+          "value": "manchete B"
         }
       ],
       "setup": [
         {
           "do": "edge",
           "pages": [
-            "g1-a.html",
-            "g1-b.html"
+            "links.html"
           ]
         }
       ]

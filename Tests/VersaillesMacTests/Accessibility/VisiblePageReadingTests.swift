@@ -400,6 +400,24 @@ struct VisiblePageReadingTests {
         #expect(read.offscreenLeftOut == nil)
     }
 
+    // MARK: No use for a page
+
+    @Test func aReadingThatStopsAtThePageAsksItForNothing() async throws {
+        var query = FakePageBrowser.observation
+        query.stopsAtPage = true
+        let browser = FakePageBrowser()
+        richWindow(browser)
+        let read = try await browser.reader().snapshot(query)
+        #expect(read.truncated)
+        #expect(read.elements.contains { $0.rawRole == "AXWebArea" } && !read.elements.contains { $0.title == "Play" })
+        #expect(browser.searches.isEmpty)
+
+        let native = FakePageBrowser()
+        native.open([native.node("AXGroup", [native.node("AXButton", "OK", actions: ["AXPress"])]), native.node("AXButton", "Cancel")])
+        let whole = try await native.reader().snapshot(query)
+        #expect(!whole.truncated && whole.elements.contains { $0.title == "OK" } && whole.elements.contains { $0.title == "Cancel" })
+    }
+
     // MARK: The short check beside a reading
 
     @Test func theShortCheckNeitherWaitsForAReadingNorTakesItsElements() async throws {

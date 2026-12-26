@@ -233,6 +233,15 @@ struct AfterOpeningTests {
         #expect(stage.time.now < stage.opened.advanced(by: .milliseconds(100)))
     }
 
+    @Test("a page slow to read, of an application that is no browser, does not put off the reading at the ceiling", arguments: [true, false])
+    func slowPage(wasRunning: Bool) async throws {
+        let stage = Stage { ($0.isPage, $0.pageCost) = (true, .milliseconds(600)) }
+        let (observation, spent) = try await stage.open(wasRunning: wasRunning)
+        #expect(observation.measurement.settleEvidence == .timeout)
+        #expect(spent < .milliseconds(1_110), "\(spent)")
+        #expect(stage.reader.treeCount == 1)
+    }
+
     @Test("a browser, whose page is waited for anyway, is not read twice", arguments: [true, false])
     func browser(wasRunning: Bool) async throws {
         let browser = AppRef(bundleID: "com.apple.Safari", name: "Safari", pid: 22)

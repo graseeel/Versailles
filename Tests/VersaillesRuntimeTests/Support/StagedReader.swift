@@ -17,6 +17,8 @@ final class StagedReader: AccessibilityReader, @unchecked Sendable {
         var target: ElementSigns?
         var value = "0"
         var isPage = true
+        /// What the page adds to the time of a whole reading.
+        var pageCost = Duration.zero
         /// What else the window shows.
         var others: [ScreenElement] = []
         /// Whether the window has something in it yet.
@@ -64,11 +66,12 @@ final class StagedReader: AccessibilityReader, @unchecked Sendable {
 
     func frontmostApplication() async throws -> AppRef? { now.front }
     func snapshot(_ query: AccessibilityQuery) async throws -> AccessibilitySnapshot {
-        let scene = try await ask(query.maxDepth == 0 ? Self.questionCost : Self.treeCost)
+        let stops = query.stopsAtPage && now.isPage
+        let scene = try await ask(query.maxDepth == 0 || stops ? Self.questionCost : Self.treeCost + now.pageCost)
         guard let front = scene.front else { throw VersaillesError.unsupported("nobody in front") }
         if query.maxDepth > 0 {
             if scene.isUnreadable { throw VersaillesError.unsupported("no window to read") }
-            lock.withLock { trees += 1 }
+            if !stops { lock.withLock { trees += 1 } }
         }
         var elements: [ScreenElement] = []
         if let window = scene.window {
@@ -77,6 +80,8 @@ final class StagedReader: AccessibilityReader, @unchecked Sendable {
             if query.maxDepth > 0, scene.isFilled {
                 elements.append(ScreenElement(id: ElementID(rawValue: "page"), role: .group, rawRole: scene.isPage ? "AXWebArea" : "AXGroup",
                                               frame: window, app: front))
+            }
+            if query.maxDepth > 0, scene.isFilled, !stops {
                 elements.append(ScreenElement(id: ElementID(rawValue: "link"), role: .link, rawRole: "AXLink", title: "Vídeo",
                                               frame: Rect(x: 40, y: 80, width: 200, height: 30), actions: ["AXPress"], app: front))
                 elements.append(ScreenElement(id: ElementID(rawValue: "text"), role: .staticText, rawRole: "AXStaticText",
@@ -88,7 +93,7 @@ final class StagedReader: AccessibilityReader, @unchecked Sendable {
         var snapshot = AccessibilitySnapshot(app: front, windowTitle: scene.window == nil ? nil : scene.title, elements: elements,
                                              capturedAt: Date(), focusedElement: scene.focus?.id)
         snapshot.windowIdentity = scene.identity
-        (snapshot.truncated, snapshot.pageFingerprint) = (scene.isCutShort, scene.pageFingerprint)
+        (snapshot.truncated, snapshot.pageFingerprint) = (scene.isCutShort || stops, scene.pageFingerprint)
         return snapshot
     }
     func focusedElementNow(in app: AppRef) async throws -> ScreenElement? {

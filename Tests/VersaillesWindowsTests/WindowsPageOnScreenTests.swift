@@ -90,6 +90,13 @@ private let browser = ProcessInfo.processInfo.environment["VERSAILLES_PAGE_TEST"
         #expect(whole.windowIdentity != nil && whole.windowIdentity == controls.windowIdentity)
     }
 
+    @Test func aReadingThatStopsAtThePageHasNothingOfIt() async throws {
+        _ = try await element("Responder", .button)
+        let read = try await page { $0.stopsAtPage = true }
+        #expect(read.truncated && read.elements.contains { $0.rawRole == "AXWebArea" })
+        #expect(!read.elements.contains { Self.name($0).contains("Responder") })
+    }
+
     @Test func thePageSaysWhetherItHasLoaded() async throws {
         _ = try await element("Responder", .button)
         let page = try #require(try await page().elements.first { $0.rawRole == "AXWebArea" })

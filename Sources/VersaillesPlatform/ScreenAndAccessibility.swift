@@ -83,6 +83,8 @@ public struct AccessibilityQuery: Hashable, Codable, Sendable {
     /// What a page shows is narrowed to what is pressed or dragged: its buttons, sliders, fields and links. The window
     /// around it is read whole, and so is an application with no page.
     public var controlsOnly = false
+    /// A window with a page is of no use to who asks: the reading leaves out what the page holds, and says that it was cut short.
+    public var stopsAtPage = false
     /// Of what a web page shows, up to this many elements are read while the reading is still quick; `maxElements`
     /// limits everything else. Nil: `maxElements` for that too.
     public var maxShownInPage: Int?

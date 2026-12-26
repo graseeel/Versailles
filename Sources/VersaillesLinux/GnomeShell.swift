@@ -1,6 +1,7 @@
 import CLinux
 import Foundation
 import Glibc
+import Synchronization
 import VersaillesCore
 
 /// One window, as the shell tells it. In points of the screen, the same the mouse moves in.
@@ -134,12 +135,12 @@ struct ShellState: Decodable, Sendable {
 }
 
 /// The extension of Versailles in the GNOME Shell (`Resources/linux`), the only one that may see the windows, press keys and
-/// move the mouse on Wayland.
+/// move the mouse on Wayland. It answers only the program it started, by the way it gave to it (`ShellChannel`).
 struct GnomeShell: Sendable {
     static let name = "dev.versailles.Shell", path = "/dev/versailles/Shell", extensionID = "versailles@versailles.dev"
     private let bus: SessionBus
 
-    init(bus: SessionBus = .session) { self.bus = bus }
+    init(bus: SessionBus = ShellChannel.bus) { self.bus = bus }
 
     /// Nothing to tell, which the extension answers with `null`. Read as an optional, `try?` would take it for a failure.
     struct None: Codable, Sendable {
@@ -184,24 +185,42 @@ struct GnomeShell: Sendable {
     /// Whether the extension answers this program.
     func answers() async -> Bool { (try? await call("Windows", as: ShellState.self)) != nil }
 
-    /// The whole desktop as a PNG, written by the shell into memory: it never becomes a file.
+    /// The whole desktop as a PNG, by a socket of its own, which nothing else can open: it never becomes a file.
     func picture(cursor: Bool) async throws -> Data {
-        let file = memfd_create("versailles-screen", 1 /* closed in the programs this one starts */)
-        guard file >= 0 else { throw VersaillesError.system(operation: "capture.memory", code: errno) }
-        defer { close(file) }
-        try await bus.call(Self.name, Self.path, Self.name, "Picture", [.handle(0), .flag(cursor)], files: [file], timeout: .seconds(5))
-        let size = Int(lseek(file, 0, SEEK_END))
-        var data = Data(count: max(0, size))
-        let read = data.withUnsafeMutableBytes { pread(file, $0.baseAddress, size, 0) }
-        guard size > 0, read == size else { throw VersaillesError.system(operation: "capture.read", code: errno) }
+        var ends: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, Int32(SOCK_STREAM.rawValue | SOCK_CLOEXEC.rawValue), 0, &ends) == 0 else {
+            throw VersaillesError.system(operation: "capture.memory", code: errno)
+        }
+        let (ours, theirs) = (ends[0], ends[1])
+        async let picture = withCheckedContinuation { done in
+            DispatchQueue.global(qos: .userInitiated).async {
+                var data = Data(), part = [UInt8](repeating: 0, count: 1 << 18), count = 0
+                repeat {
+                    count = read(ours, &part, part.count)
+                    if count > 0 { data.append(contentsOf: part[..<count]) }
+                } while count > 0 || (count < 0 && errno == EINTR)
+                let isWhole = count == 0
+                close(ours)
+                // Part of a picture is none.
+                done.resume(returning: isWhole ? data : Data())
+            }
+        }
+        let written = await Result { try await bus.call(Self.name, Self.path, Self.name, "Picture", [.handle(0), .flag(cursor)], files: [theirs], timeout: .seconds(5)) }
+        // Whoever still has a copy of that end, nothing more comes from it.
+        shutdown(theirs, Int32(SHUT_WR))
+        close(theirs)
+        let data = await picture
+        _ = try written.get()
+        guard !data.isEmpty else { throw VersaillesError.system(operation: "capture.read", code: 0) }
         return data
     }
 
-    /// What the extension tells this program and no other.
-    func events(_ heard: @escaping @Sendable (String, Data) -> Void) -> SessionBus.Subscription {
-        bus.listen(from: Self.name, interface: Self.name, member: "Event") { signal in
-            guard let kind = signal.values[0]?.text, let details = signal.values[1]?.text else { return }
-            heard(kind, Data(details.utf8))
+    /// What the extension tells this program and no other, while it may still be acted on.
+    func events(_ heard: @escaping @Sendable (ShellMessage) -> Void) -> SessionBus.Subscription {
+        let inbox = Mutex(ShellInbox())
+        return bus.listen(interface: Self.name, member: "Event") { signal in
+            guard let text = signal.values[0]?.text, let message = inbox.withLock({ $0.take(Data(text.utf8)) }) else { return }
+            heard(message)
         }
     }
 }

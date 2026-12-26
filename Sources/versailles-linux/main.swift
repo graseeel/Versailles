@@ -112,6 +112,7 @@ func main() async throws {
 }
 
 do {
+    if let status = await ShellChannel.runForDevelopment() { leave(status) }
     try await main()
     leave(0)
 } catch let refused as Refused {

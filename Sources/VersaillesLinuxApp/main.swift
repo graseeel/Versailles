@@ -7,7 +7,12 @@ import VersaillesPlatform
 import VersaillesRuntime
 import VersaillesLinux
 
-guard let instance = SingleInstance() else { exit(0) }
+// Only the program the extension starts sees the screen and acts on it. Opened from the icon, this one asks for that one and leaves;
+// without an extension to ask, it stays, once, to say in Settings what is missing.
+if ShellChannel.isRefused { exit(1) }
+if !ShellChannel.isOpen, ShellChannel.openTheOther() { exit(0) }
+let instance = ShellChannel.isOpen ? nil : SingleInstance()
+if !ShellChannel.isOpen, instance == nil { exit(0) }
 
 let host = LinuxUIHost(enableShell: true)
 let assembly = WindowsSessionAssembly(uiHost: host, includeConsoleHostsAsOwn: false)
@@ -46,7 +51,11 @@ host.onAction = { action in
     default: break
     }
 }
-instance.onSecondLaunch { settings.open() }
+instance?.onSecondLaunch { settings.open() }
+ShellChannel.onClose { Task { await shutdown() } }
+let turnedOn = ShellChannel.isOpen ? nil : ShellChannel.onExtension {
+    if ShellChannel.openTheOther() { Task { await shutdown() } }
+}
 
 // The session ends, or the package is being updated.
 signal(SIGTERM, SIG_IGN)
@@ -57,9 +66,9 @@ ending.resume()
 Task {
     await settings.start()
     await assembly.start()
-    let isReady = await turnOnExtension()
+    let isReady = turnOnExtension()
     // Nothing listens before there is where to show it.
-    if isReady { await assembly.personReturned() }
+    if isReady { host.tellPresence() }
     if await !assembly.hasEnabledProviders() { settings.open(welcome: true) } else if !isReady { settings.open() }
 }
 

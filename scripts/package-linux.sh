@@ -31,6 +31,8 @@ install -m 644 Resources/linux/settings.js Resources/NameSound/versailles.f16 "$
 printf '%s\n' "$VERSION" > "$LIB/version.txt"
 ln -s ../lib/versailles/versailles-linux "$STAGE/usr/bin/versailles-linux"
 install -m 644 "Resources/linux/$EXTENSION"/* Resources/Cursor/{moving,click,typing}.svg "$SHELL_FOLDER/"
+# Of whoever builds it, who may have left a copy there.
+rm -f "$SHELL_FOLDER/development.js"
 install -m 644 Resources/AppIcon/AppIcon.svg "$SHELL_FOLDER/versailles.svg"
 install -D -m 644 Resources/AppIcon/AppIcon.svg "$SHARE/icons/hicolor/scalable/apps/$APP.svg"
 install -D -m 644 "Resources/linux/$APP.desktop" "$SHARE/applications/$APP.desktop"

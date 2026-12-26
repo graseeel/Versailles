@@ -177,6 +177,20 @@ struct ConfirmationCategoryTests {
         }
     }
 
+    /// Whoever says "configurações" named the application, also when it is the settings of something.
+    @Test func settingsOfSomethingNameTheSettings() throws {
+        let bundle = #"C:\Windows\ImmersiveControlPanel\SystemSettings.exe"#
+        let open = try step("open \"Configurações\"")
+        let context = native(AppRef(bundleID: #"C:\Windows\explorer.exe"#, name: "Explorador de Arquivos", pid: 7))
+        for request in ["abre as configurações do wi-fi", "open the display settings"] {
+            #expect(evaluate(open, context, asks: allOff, request: request, bundle: bundle, named: true).verdict == .allow, "\(request)")
+            #expect(evaluate(open, context, asks: [.terminalAndSystemSettings], request: request, bundle: bundle, named: true).verdict == .confirm)
+        }
+        // No clear order to open, or a name that is not in the request: it asks.
+        #expect(evaluate(open, context, asks: allOff, request: "me leva nas configurações do wi-fi", bundle: bundle, named: true).verdict == .confirm)
+        #expect(evaluate(open, context, asks: allOff, request: "conecta no wi-fi", bundle: bundle, named: false).verdict == .confirm)
+    }
+
     @Test(arguments: [
         ("Ghostty", "com.mitchellh.ghostty"), ("Alacritty", "org.alacritty"), ("Hyper", "co.zeit.hyper"),
         ("Editor de Script", "com.apple.ScriptEditor2"), ("Automator", "com.apple.Automator"),

@@ -154,6 +154,9 @@ private actor BackedSpeechSession: SpeechToTextSession {
         try await first.append(chunk)
     }
 
+    /// The partials are the first one's.
+    func another() async throws -> (any SpeechToTextSession)? { try await first.another() }
+
     /// As every recognizer, it returns with the final already out.
     func finishInput() async throws {
         finished += 1

@@ -162,7 +162,7 @@ public actor VoicePipeline {
     /// `Voice/`).
     public let errors: AsyncStream<VersaillesError>
 
-    private var session: (any SpeechToTextSession)?
+    private var session: (any SpeechToTextSession)? { didSet { if session == nil { atThePause.reset() } } }
     private var listenTask: Task<Void, Never>?
     private var levelTask: Task<Void, Never>?
     private var speechTask: Task<Void, Never>?
@@ -175,6 +175,7 @@ public actor VoicePipeline {
     private var detector = VoiceEndpointingDetector()
     private var heldVoice = HeldVoiceLevel()
     private var words = WordsEndpoint(marksPauses: false)
+    private var atThePause = WordsAtThePause()
     /// `userSpeechStarted` went out for this utterance.
     private var speechAnnounced = false
     /// Echo versus person while the assistant speaks (#29). Active exactly while `isSpeaking`.
@@ -708,6 +709,7 @@ public actor VoicePipeline {
         do {
             var held = ReplyHeldAudio(limit: Self.heldAudioBeforeBargeIn)
             words = WordsEndpoint(marksPauses: session.marksPauses)
+            atThePause = WordsAtThePause()
             speechAnnounced = false
             listening: for try await heard in stream {
                 if Task.isCancelled { break }
@@ -722,7 +724,7 @@ public actor VoicePipeline {
                     words.hear(transcript)
                     // Too low for the detector, and still words: the person is talking.
                     if !manualEndpointing, words.hasWords { announceSpeech() }
-                    eventsContinuation.yield(.transcript(transcript))
+                    publish(transcript)
                 }
                 let level = ChunkRMSLevel.level(of: chunk)
                 levelContinuation.yield(level)
@@ -772,11 +774,19 @@ public actor VoicePipeline {
             await handleListeningFailure(error, session: session, generation: generation)
             return false
         }
+        // A `stop()` may have come while the recognizer took the chunk: nothing opens after it.
+        if !session.marksPauses, listenGeneration == generation {
+            let goingOn = atThePause.hear(chunk, from: session, speaking: speechAnnounced || words.hasWords) { [weak self] in
+                await self?.pauseWasRead($0, $1)
+            }
+            if let goingOn { eventsContinuation.yield(.transcript(goingOn)) }
+        }
         if case .endpointReached? = activity, isHeld {
             // Held to talk: a pause is not the end. The person's release is.
             detector.reset()
             speechAnnounced = false
         } else if case .endpointReached? = activity {
+            atThePause.stopReading()
             do {
                 try await session.finishInput()
             } catch {
@@ -790,15 +800,25 @@ public actor VoicePipeline {
             // Wake immediately once the provider delivers the final,
             // or after `finalDrainTimeout` if none arrives (B3).
             await pending.waitForFinal(timeout: configuration.finalDrainTimeout)
-            for transcript in pending.drainAndResetFinal() {
-                eventsContinuation.yield(.transcript(transcript))
-            }
+            for transcript in pending.drainAndResetFinal() { publish(transcript) }
             detector.reset()
             words.reset()
+            atThePause.reset()
             speechAnnounced = false
             eventsContinuation.yield(.endpointReached)
         }
         return true
+    }
+
+    /// The recognizer's own words, but for the late ones that say less than what was read at the pause.
+    private func publish(_ transcript: Transcript) {
+        guard transcript.isFinal || atThePause.isNews(transcript) else { return }
+        eventsContinuation.yield(.transcript(transcript))
+    }
+
+    private func pauseWasRead(_ words: Transcript, _ reading: UUID) {
+        guard let words = atThePause.accept(words, of: reading) else { return }
+        eventsContinuation.yield(.transcript(words))
     }
 
     private func announceSpeech() {
@@ -814,6 +834,7 @@ public actor VoicePipeline {
         generation: UInt64
     ) async {
         finishingGeneration = nil
+        atThePause.stopReading()
         do {
             try await session.finishInput()
         } catch {
@@ -825,7 +846,7 @@ public actor VoicePipeline {
             if transcript.isFinal, transcript.text.contains(where: \.isLetter), let level = heldVoice.level {
                 dependencies.voiceHeard?(level)
             }
-            eventsContinuation.yield(.transcript(transcript))
+            publish(transcript)
         }
         // A stop() that crossed the wait already tore listening down and emits nothing more.
         guard listenGeneration == generation, isListening else { return }

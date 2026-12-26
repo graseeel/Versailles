@@ -234,7 +234,9 @@ Voz:
   - `var transcripts: AsyncThrowingStream<Transcript, Error> { get }`, com parciais (`isFinal == false`) e finais;
   - `func append(_ chunk: AudioChunk) async throws`;
   - `func finishInput() async throws`;
-  - `func cancel() async`.
+  - `func cancel() async`;
+  - `var marksPauses: Bool { get }`, `false` por padrão: se a própria sessão diz onde a pessoa parou (`Transcript.endsSegment`);
+  - `func another() async throws -> (any SpeechToTextSession)?`, `nil` por padrão: outra sessão igual, para a mesma fala. Com ela, o `WordsAtThePause` (`VersaillesRuntime`) lê de novo, na pausa, o que foi dito até ali, e essas palavras saem como uma parcial com `endsSegment`. O final continua sendo só da primeira. Quem marca as próprias pausas ou é pago pelo que ouve não implementa.
 - O protocolo `SpeechToTextProvider: Provider` tem:
   - `func supportedLocales() async -> [String]`;
   - `func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession`.

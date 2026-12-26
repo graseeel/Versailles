@@ -129,6 +129,11 @@ public final class AppleSpeechSession: SpeechToTextSession, @unchecked Sendable 
         startAnalysis()
     }
 
+    public func another() async throws -> (any SpeechToTextSession)? {
+        try await AppleSpeechSession(locale: localeBCP47, format: format, providerRawID: providerRawID,
+                                     finalizeTimeout: finalizeTimeout, contextualStrings: contextualStrings)
+    }
+
     /// Only a hint: a recognizer that refuses it still works.
     static func lean(_ analyzer: SpeechAnalyzer, toward words: [String]) async {
         guard !words.isEmpty else { return }

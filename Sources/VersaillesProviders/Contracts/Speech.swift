@@ -21,10 +21,14 @@ public protocol SpeechToTextSession: Sendable {
     /// Whether this session says where the person paused (`Transcript.endsSegment`). One that does not can only be judged
     /// by how long its words stay the same.
     var marksPauses: Bool { get }
+    /// Another session like this one, for the same speech, to read at a pause what was said so far (`WordsAtThePause`). Nil
+    /// for a recognizer that marks its pauses, and for one that is paid by what it hears.
+    func another() async throws -> (any SpeechToTextSession)?
 }
 
 extension SpeechToTextSession {
     public var marksPauses: Bool { false }
+    public func another() async throws -> (any SpeechToTextSession)? { nil }
 }
 
 /// A provider of speech-to-text sessions.

@@ -13,17 +13,26 @@ struct KeptCaptureFilterTests {
     private final class Desk: @unchecked Sendable {
         let state = MacLockedState((
             now: CaptureSurroundings(displays: ["1 main"], leftOut: [:]) as CaptureSurroundings?,
-            listed: 0, windows: Set<CGWindowID>(), processes: Set<pid_t>()))
+            looks: 0, listed: 0, windows: Set<CGWindowID>(), processes: Set<pid_t>()))
 
-        func filters() -> KeptCaptureFilter<Int> {
-            KeptCaptureFilter(surroundings: { _ in self.state.read { $0.now } }) { _ in
+        /// `afterListing` is told which filter was just made, before anyone uses it.
+        func filters(afterListing: @escaping @Sendable (Int) -> Void = { _ in }) -> KeptCaptureFilter<Int> {
+            KeptCaptureFilter(surroundings: { _ in
                 self.state.withValue { state in
-                    state.listed += 1
-                    return .init(filter: state.listed, windows: state.windows, processes: state.processes)
+                    state.looks += 1
+                    return state.now
                 }
+            }) { _ in
+                let made = self.state.withValue { state in
+                    state.listed += 1
+                    return KeptCaptureFilter<Int>.Made(filter: state.listed, windows: state.windows, processes: state.processes)
+                }
+                afterListing(made.filter)
+                return made
             }
         }
 
+        var looks: Int { state.read { $0.looks } }
         var listed: Int { state.read { $0.listed } }
 
         /// A window of `process` on screen, which a list made from now on knows.
@@ -42,6 +51,25 @@ struct KeptCaptureFilterTests {
         let filters = desk.filters()
         for _ in 0..<3 { #expect(try await filters.capture(Self.request) { $0 } == 1) }
         #expect(desk.listed == 1)
+    }
+
+    /// Each look at the screen costs a list of its windows, while the person waits.
+    @Test func aKeptFilterLooksOnceOnEachSideOfThePicture() async throws {
+        let desk = Desk()
+        let filters = desk.filters()
+        await filters.renewIfNeeded(for: Self.request)
+        let ready = desk.looks
+        let before = try await filters.capture(Self.request) { _ in desk.looks - ready }
+        #expect(before == 1)
+        #expect(desk.looks - ready == 2)
+    }
+
+    @Test func aWindowThatOpensWhileTheFilterIsMadeIsSeenBeforeThePicture() async throws {
+        let desk = Desk()
+        let filters = desk.filters { if $0 == 1 { desk.show(3, of: Self.passwords) } }
+        let used = MacLockedState<[Int]>([])
+        _ = try await filters.capture(Self.request) { filter in used.withValue { $0.append(filter) } }
+        #expect(used.read { $0 } == [2])
     }
 
     /// Versailles' pill, another of its windows, or a password manager opened after the list was made.

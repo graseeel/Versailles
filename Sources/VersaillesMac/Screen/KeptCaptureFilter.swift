@@ -56,14 +56,18 @@ final class KeptCaptureFilter<Filter>: @unchecked Sendable {
     /// Runs `capture` with a filter that is good before and after it.
     func capture<Image>(_ request: CaptureFilterRequest, _ capture: (Filter) async throws -> Image) async throws -> Image {
         // With no list of the windows, nobody can tell what would be in the picture.
-        guard surroundings(request) != nil else { throw Self.unseen }
+        guard let now = surroundings(request) else { throw Self.unseen }
         // One being made is waited for only when the one kept is no longer good.
-        if usable(for: request) == nil { _ = try await renewed(for: request) }
-        if let good = usable(for: request) {
+        var good = usable(for: request, in: now)
+        if good == nil {
+            _ = try await renewed(for: request)
+            good = usable(for: request, in: surroundings(request))
+        }
+        if let good {
             do {
                 let image = try await capture(good.made.filter)
                 // Checked against the filter that took it, which may not be the one kept by now.
-                if isGood(good, for: request) { return image }
+                if isGood(good, for: request, in: surroundings(request)) { return image }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -85,7 +89,7 @@ final class KeptCaptureFilter<Filter>: @unchecked Sendable {
 
     /// Makes the filter again, behind, when the one kept is no longer good.
     func renewIfNeeded(for request: CaptureFilterRequest) async {
-        if usable(for: request) == nil { _ = try? await renewed(for: request) }
+        if usable(for: request, in: surroundings(request)) == nil { _ = try? await renewed(for: request) }
     }
 
     /// Lists the windows; whoever asks while they are being listed gets the same answer.
@@ -108,12 +112,12 @@ final class KeptCaptureFilter<Filter>: @unchecked Sendable {
         return try await task.value
     }
 
-    private func usable(for request: CaptureFilterRequest) -> Kept? {
-        kept.read { $0 }.flatMap { isGood($0, for: request) ? $0 : nil }
+    private func usable(for request: CaptureFilterRequest, in now: CaptureSurroundings?) -> Kept? {
+        kept.read { $0 }.flatMap { isGood($0, for: request, in: now) ? $0 : nil }
     }
 
-    private func isGood(_ kept: Kept, for request: CaptureFilterRequest) -> Bool {
-        guard kept.request == request, let now = surroundings(request) else { return false }
+    private func isGood(_ kept: Kept, for request: CaptureFilterRequest, in now: CaptureSurroundings?) -> Bool {
+        guard kept.request == request, let now else { return false }
         return now.displays == kept.displays
             && now.leftOut.allSatisfy { kept.made.windows.contains($0.key) && kept.made.processes.contains($0.value) }
     }

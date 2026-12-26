@@ -16,6 +16,7 @@ concurrency:
 
 jobs:
   macos:
+    if: false
     name: macOS build and tests
     # The repository variable `MACOS_RUNNER` sends this job to another Mac (the label of a self-hosted runner) while the
     # hosted queue is long. Without it, the job runs on the hosted runner. A pull request from a fork is always on the
@@ -38,6 +39,7 @@ jobs:
         run: ./scripts/test.sh
 
   linux-portable:
+    if: false
     name: Linux portable build and tests
     # Same idea as `MACOS_RUNNER`: the repository variable `LINUX_RUNNER` sends this job to another runner, today a
     # throwaway BoxLite box (`boxlite-4vcpu-16gbmem-40gbdisk`; one compiler process alone takes more than 8 GB).

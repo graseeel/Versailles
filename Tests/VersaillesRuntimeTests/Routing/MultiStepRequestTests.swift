@@ -192,7 +192,7 @@ struct MultiStepRequestTests {
     // MARK: The planner prompt
 
     @Test func thePlannerIsToldItCanDoAnyTaskAndHowToEndWithAReason() {
-        let builder = PlannerPromptBuilder(configuration: PlannerPromptConfiguration(isWindows: false))
+        let builder = PlannerPromptBuilder(configuration: PlannerPromptConfiguration(isWindows: false, isLinux: false))
         let request = builder.makeRequest(transcript: typed(Self.request), snapshot: browserSnapshot())
         guard case let .text(system)? = request.messages.first?.content.first else {
             Issue.record("expected a system text")
@@ -203,12 +203,12 @@ struct MultiStepRequestTests {
         #expect(system.contains("search_query="))
         #expect(system.contains("cmd+l"))
         #expect(system.contains("stop without done"))
-        let onWindows = PlannerPromptBuilder(configuration: PlannerPromptConfiguration(isWindows: true)).makeRequest(transcript: typed(Self.request), snapshot: browserSnapshot())
+        let onWindows = PlannerPromptBuilder(configuration: PlannerPromptConfiguration(isWindows: true, isLinux: false)).makeRequest(transcript: typed(Self.request), snapshot: browserSnapshot())
         if case let .text(theirs)? = onWindows.messages.first?.content.first {
             #expect(theirs.contains("can do any multi-step task") && theirs.contains("ctrl+l") && !theirs.contains("cmd+l"))
         }
         // Measured the prompt cost: the hints and the rule for questions add under 1,650 bytes to the default prompt…
-        let tight = PlannerPromptBuilder(configuration: PlannerPromptConfiguration(promptTokenBudget: 1_500, isWindows: false))
+        let tight = PlannerPromptBuilder(configuration: PlannerPromptConfiguration(promptTokenBudget: 1_500, isWindows: false, isLinux: false))
             .makeRequest(transcript: typed(Self.request), snapshot: browserSnapshot())
         guard case let .text(tightSystem)? = tight.messages.first?.content.first else {
             Issue.record("expected a system text")

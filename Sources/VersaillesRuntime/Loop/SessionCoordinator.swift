@@ -1904,7 +1904,7 @@ public actor SessionCoordinator {
         let needed = SpokenApproval.needed(pending.evaluation, voiceAllowed: pending.voiceAllowed)
         guard needed >= .byName else { return await inviteTheShortcut(to: id) }
         let hears: Bool
-        if turnRequest?.transcript.conversation != nil || voiceMonitorTask != nil {
+        if turnRequest?.transcript.conversation != nil || hearsByItself {
             hears = true
         } else if requestStop != nil {
             hears = await dependencies.stopListener?.isListening == true
@@ -6897,7 +6897,7 @@ public actor SessionCoordinator {
             func whereItLands(_ subject: ScreenElement) -> DeletingKeyGuard.Landing? {
                 currentObservation.flatMap {
                     DeletingKeyGuard.takesTextForAnItem(asked: currentRequestText, selectedIn: turnSelectedField, on: $0)
-                        ? nil : DeletingKeyGuard.landing(for: subject, in: $0.snapshot)
+                        ? nil : DeletingKeyGuard.landing(for: subject, in: $0.snapshot, on: system)
                 }
             }
             var landing = if let turnSubject { whereItLands(turnSubject) } else { await landingAsked(of: combo, isFirst: executedSteps == 0) }
@@ -7612,7 +7612,7 @@ public actor SessionCoordinator {
     /// the screen was read. An application that does not say leaves the turn's own keys as the proof.
     private func landingAsked(of combo: KeyCombo, isFirst: Bool) async -> DeletingKeyGuard.Landing? {
         guard let landing = currentObservation.flatMap({
-            DeletingKeyGuard.landing(of: combo, asked: currentRequestText, selectedIn: turnSelectedField, isFirst: isFirst, on: $0)
+            DeletingKeyGuard.landing(of: combo, asked: currentRequestText, selectedIn: turnSelectedField, isFirst: isFirst, on: $0, of: system)
         }), await dependencies.executor.isSelected(landing.item) != false else { return nil }
         return landing
     }
@@ -7706,12 +7706,15 @@ public actor SessionCoordinator {
     /// would only make it slower.
     static let requestStopDelay: Duration = .milliseconds(250)
 
+    /// The session reads its own microphone, and it is open: a call by name starts a request with it closed.
+    private var hearsByItself: Bool { voiceMonitorTask != nil && dependencies.voice.isListening }
+
     /// A request made without holding the shortcut (by name, or in the microphone left open) leaves the hands
     /// elsewhere: while it runs, the stop-only microphone of the scroll listens for "pare". It opens beside the turn,
     /// which never waits for it, and closes with it. A session that reads its own microphone already hears the word, and
     /// so does an open conversation, whose microphone this would close; a continuous scroll opens its own.
     private func listenForStop(during transcript: Transcript, generation: UInt64) {
-        guard transcript.origin == .wakePhrase || transcript.origin == .openMicrophone, voiceMonitorTask == nil,
+        guard transcript.origin == .wakePhrase || transcript.origin == .openMicrophone, !hearsByItself,
               transcript.conversation == nil, !ScreenIntent.isContinuousScroll(transcript.text),
               canContinueGeneration(generation) else { return }
         listen(during: .request, of: transcript, generation: generation)
@@ -7721,7 +7724,7 @@ public actor SessionCoordinator {
     /// answer, and closes with the question. Not while another one hears the person, and never for a typed request.
     private func listenForAnswer() {
         guard let (transcript, generation) = turnRequest, transcript.origin == .shortcut, transcript.conversation == nil,
-              pendingConfirmation?.continuation != nil, requestStop == nil, !isAnsweringHeld, !isPanelListening, voiceMonitorTask == nil,
+              pendingConfirmation?.continuation != nil, requestStop == nil, !isAnsweringHeld, !isPanelListening, !hearsByItself,
               canContinueGeneration(generation) else { return }
         listen(during: .question, of: transcript, generation: generation)
     }

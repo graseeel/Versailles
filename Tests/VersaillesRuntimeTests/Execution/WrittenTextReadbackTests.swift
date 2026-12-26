@@ -63,7 +63,7 @@ private struct ReadBackHarness {
     let executor: ActionExecutor
     let target: ScreenElement
 
-    init(target: ScreenElement = field(), answers: [WrittenFieldReading]) {
+    init(target: ScreenElement = field(), answers: [WrittenFieldReading], on system: HostSystem = .current) {
         self.target = target
         reader = ReadBackReader(
             snapshot: AccessibilitySnapshot(
@@ -77,7 +77,8 @@ private struct ReadBackHarness {
             applications: FakeApplicationController(runningApplications: [page]),
             accessibility: reader,
             clock: clock,
-            style: { ActionStyle(typingMode: .fastTyping, visibility: .foreground) }
+            style: { ActionStyle(typingMode: .fastTyping, visibility: .foreground) },
+            system: system
         )
     }
 
@@ -172,6 +173,15 @@ struct WrittenTextReadbackTests {
         #expect(failureReason(await left.type("Marina")).map(ActionExecutor.isTextNotKept) == true)
         let set = ReadBackHarness(target: hidden, answers: [empty])
         #expect(failureReason(await set.setValue("Marina")).map(ActionExecutor.isTextNotKept) == true)
+    }
+
+    @Test("On Linux a sum typed with its = is not looked for: the result takes its place, and may be the one already there")
+    func aSumLeavesItsResult() async {
+        let again = ReadBackHarness(target: field(value: "144"), answers: [.read(value: "144", isFocused: true)], on: .linux)
+        #expect(await again.type("12*12=").outcome == .success)
+        #expect(again.reader.readings.isEmpty)
+        let words = ReadBackHarness(answers: [.read(value: "", isFocused: false)], on: .linux)
+        #expect(failureReason(await words.type("total=")).map(ActionExecutor.isTextNotKept) == true, "words are looked for")
     }
 
     @Test("Secure and masked fields are never read; neither is text with a Return, nor a direct-write piece")

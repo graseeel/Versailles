@@ -51,7 +51,7 @@ public struct SpeechRecommendation: Hashable, Codable, Sendable {
     /// Minimum RAM (GiB) to allow local Parakeet on `system`.
     public static func parakeetMinimumMemoryGiB(on system: HostSystem = .current) -> Double {
         switch system {
-        case .mac: parakeetMinimumMemoryGiB
+        case .mac, .linux: parakeetMinimumMemoryGiB
         case .windows: windowsParakeetMinimumMemoryGiB
         }
     }
@@ -204,6 +204,7 @@ public struct SpeechRecommendation: Hashable, Codable, Sendable {
         let roundedGB = Int(memoryGB.rounded())
         let osNameLower = hardware.osName.lowercased()
         let isMacOS = osNameLower.contains("mac") || osNameLower.contains("darwin")
+        // PORT: Linux answers as a Mac without Apple Silicon. Its Settings do not ask here: they offer the models it has.
         let system: HostSystem = osNameLower.contains("windows") ? .windows : .mac
         let supportsAppleSpeech = isMacOS && hardware.osVersion.major >= appleSpeechMinimumMacOSMajor
         let isAppleSiliconWithANE = hardware.hasNeuralEngine && hardware.architecture.lowercased().contains("arm64")

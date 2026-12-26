@@ -22,6 +22,9 @@ extension KeyCombo {
         }
     }
 
+    /// The same for one written on Linux. There ⌘M and ⌘H put the window away, and in an application Ctrl+M and Ctrl+H are other commands.
+    package var fromLinux: KeyCombo { modifiers == [.control] && ["m", "h"].contains(key) ? self : fromWindows }
+
     /// Whether it may delete the item it lands on, for who does not know yet where that is: the delete keys, and on Windows Ctrl+D.
     package func mayDelete(on system: HostSystem = .current) -> Bool {
         if ["delete", "forward-delete"].contains(key) { return true }

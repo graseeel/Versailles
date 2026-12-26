@@ -52,7 +52,7 @@ public enum VoiceProblem: Error, Hashable, Sendable {
 
     /// What the person reads: the problem and what to do, in one or two short sentences.
     /// `appleVoice`: this macOS has the Apple voice, and the choice that needs the model is called "Apple + Parakeet".
-    /// Windows has no Apple voice, whatever `appleVoice` says, and none of the sentences about it apply there.
+    /// Windows and Linux have no Apple voice, whatever `appleVoice` says, and none of the sentences about it apply there.
     public func message(preferredLanguages: [String] = Locale.preferredLanguages,
                         appleVoice: Bool = SpeechRecommendation.appleVoiceIsHere,
                         on system: HostSystem = .current) -> String {
@@ -78,10 +78,10 @@ public enum VoiceProblem: Error, Hashable, Sendable {
             return portuguese
                 ? "Falta a permissão de \(name). Ative em \(names.systemSettings) › \(privacy.pt)."
                 : "\(name) permission is off. Turn it on in \(names.englishSystemSettings) › \(privacy.en)."
-        case .appleRequiresNewerMacOS where system == .windows,
-             .appleLanguageUnsupported where system == .windows,
-             .appleModelNotDownloaded where system == .windows,
-             .appleModelDownloadFailed where system == .windows:
+        case .appleRequiresNewerMacOS where system != .mac,
+             .appleLanguageUnsupported where system != .mac,
+             .appleModelNotDownloaded where system != .mac,
+             .appleModelDownloadFailed where system != .mac:
             // There is no Apple voice to talk about: only a choice brought from a Mac can lead here.
             return portuguese
                 ? "A voz escolhida não funciona neste PC. Escolha outra em Configurações."

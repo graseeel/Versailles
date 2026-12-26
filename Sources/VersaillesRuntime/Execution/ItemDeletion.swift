@@ -127,10 +127,10 @@ struct ItemDeletion {
         case .own: return Self.ownAction(of: row, on: screen)
         // The menu takes whatever is chosen, where the focus is. The Explorer of Windows has none to press.
         case .menu: return !(system == .windows && KnownApplications.isExplorer(app.bundleID)) && isAlone && isWhereTheMenuActs ? .performElementAction(row.id, name: menuAction) : nil
-        // The guard of the key says where it would land (`DeletingKeyGuard`). In Windows it is Del: Backspace goes back a folder.
+        // The guard of the key says where it would land (`DeletingKeyGuard`). Outside the Mac it is Del: Backspace does nothing in a list, or goes back a folder.
         case .key:
-            guard isAlone, DeletingKeyGuard.landing(for: row, in: screen) != nil else { return nil }
-            return .press(KeyCombo(system == .windows ? .forwardDelete : .delete))
+            guard isAlone, DeletingKeyGuard.landing(for: row, in: screen, on: system) != nil else { return nil }
+            return .press(KeyCombo(system == .mac ? .delete : .forwardDelete))
         }
     }
 
@@ -635,7 +635,7 @@ extension TurnRouterEngine {
         _ transcript: Transcript, on snapshot: AccessibilitySnapshot?, calling chosenName: String? = nil, knowsItsName: Bool = false, generation: UInt64?
     ) -> ActionStep? {
         guard let snapshot, let deletion = ItemDeletion(
-            transcript.text, on: snapshot, calling: chosenName, of: plannerPromptBuilder.configuration.isWindows ? .windows : .mac), !knowsItsName || !deletion.needsItsName,
+            transcript.text, on: snapshot, calling: chosenName, of: plannerPromptBuilder.configuration.system), !knowsItsName || !deletion.needsItsName,
               let action = deletion.next(on: snapshot)?.action ?? deletion.choosing else { return nil }
         var step = ActionStep(
             id: UUID(), action: action, rationale: ItemDeletion.rationale, origin: .fastPath,

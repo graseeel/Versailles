@@ -17,7 +17,7 @@ import VersaillesProviders
     }
 
     private func actions(_ text: String, on snapshot: AccessibilitySnapshot, isWindows: Bool = false) async throws -> [Action?] {
-        let steps = try await Fixtures.collect(StreamingPlanParser(configuration: StreamingPlanParserConfiguration(isWindows: isWindows)).parse(
+        let steps = try await Fixtures.collect(StreamingPlanParser(configuration: StreamingPlanParserConfiguration(isWindows: isWindows, isLinux: false)).parse(
             Fixtures.throwingGenerationStream([.textDelta(text)]), snapshot: snapshot
         ))
         #expect(Fixtures.lineErrors(from: steps).isEmpty)

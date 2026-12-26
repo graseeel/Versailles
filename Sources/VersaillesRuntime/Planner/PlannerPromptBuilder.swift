@@ -30,6 +30,12 @@ public struct PlannerPromptConfiguration: Hashable, Sendable {
     public var searchSites: [SearchSite]
     /// The model is told that this is Windows, and is shown its shortcuts instead of the Mac's.
     public var isWindows: Bool
+    /// The same for Linux with the GNOME desktop.
+    public var isLinux: Bool
+    /// The commands are given with Ctrl, not with the key of the Mac.
+    var usesControl: Bool { isWindows || isLinux }
+    /// The system the plan is for.
+    var system: HostSystem { isWindows ? .windows : isLinux ? .linux : .mac }
 
     public init(
         snapshotTokenBudget: Int = 1_200,
@@ -46,7 +52,8 @@ public struct PlannerPromptConfiguration: Hashable, Sendable {
         reasoningEffort: String? = nil,
         stopSequences: [String] = [],
         searchSites: [SearchSite] = SearchSites.standard,
-        isWindows: Bool = HostSystem.current == .windows
+        isWindows: Bool = HostSystem.current == .windows,
+        isLinux: Bool = HostSystem.current == .linux
     ) {
         self.snapshotTokenBudget = snapshotTokenBudget
         self.promptTokenBudget = promptTokenBudget
@@ -63,6 +70,7 @@ public struct PlannerPromptConfiguration: Hashable, Sendable {
         self.stopSequences = stopSequences
         self.searchSites = searchSites
         self.isWindows = isWindows
+        self.isLinux = isLinux
     }
 }
 
@@ -71,7 +79,7 @@ public struct PlannerPromptBuilder: Sendable {
     public var configuration: PlannerPromptConfiguration
     public var privacyRedactor: PrivacyRedactor
     /// The system the fixed text and the hints are written for, from the configuration the assembly chose.
-    private var system: HostSystem { configuration.isWindows ? .windows : .mac }
+    private var system: HostSystem { configuration.system }
 
     /// Tells what a request asks of the last text; the router's own, which knows the applications.
     var fastPath = FastPathEngine()
@@ -144,7 +152,7 @@ public struct PlannerPromptBuilder: Sendable {
             userContent.append(.text(dataBlock(tag: "screen", content: told[1], stringCache: &stringCache)))
         }
         let notes = [citedApplicationsNote(citedApplications), withheld, told.first, hints, note].reduce(nil, PlannerRoundPolicy.joinedNotes)
-            .map { configuration.isWindows ? Self.withWindowsKeys($0) : $0 }
+            .map { configuration.usesControl ? Self.withWindowsKeys($0) : $0 }
         if let note = notes?.trimmingCharacters(in: .whitespacesAndNewlines),
            !note.isEmpty {
             userContent.append(.text("<runtime>\n\(note)\n</runtime>"))
@@ -201,7 +209,7 @@ public struct PlannerPromptBuilder: Sendable {
     /// The way out for words that nobody said are for the assistant (`GoingOn.perhaps`), in a part of its own after the request. The
     /// word counts only in the answer to a request that carries this (`offersWayOut`).
     private static func wayOut(on system: HostSystem) -> String {
-        let undo = system == .windows ? "ctrl+z" : "cmd+z"
+        let undo = system == .mac ? "cmd+z" : "ctrl+z"
         return """
             WHOM <user> IS FOR is not known: nobody called you, the microphone was only still open, and people there may be talking to each other. Judge by the last line of <earlier> and by this screen:
             - It says what to do, change, take back, send or tell next there, goes on with the last request ("and …", "X too"), asks about what is there, or answers what you asked: it is for you, plan it as always. "This", "it" and "who" are what is open, selected or playing on this screen. A question about what is shown is answered from this screen (# screen), never searched. To take back what was done, press \(undo): never write an old text again from memory. What to tell somebody is written as said to them ("tell him it's ready" is "It's ready", "diz que tá pronto" is "Tá pronto").
@@ -401,7 +409,7 @@ public struct PlannerPromptBuilder: Sendable {
 
     /// Without it Gemini 3.5 Flash Lite takes the computer for a Mac: `cmd+shift+3` for a picture of the screen (23/12/2026).
     /// The hints and the loop's notes now name this system's keys at their source; this only guards a note built
-    /// elsewhere, so no `cmd+` reaches the model on Windows.
+    /// elsewhere, so no `cmd+` reaches the model on Windows, nor on Linux, where the hints speak of the Mac's.
     private static func withWindowsKeys(_ note: String) -> String {
         note.replacingOccurrences(of: "cmd+up", with: "ctrl+home").replacingOccurrences(of: "cmd+", with: "ctrl+")
             .replacingOccurrences(of: "the Mac completes", with: "the app completes")
@@ -411,6 +419,12 @@ public struct PlannerPromptBuilder: Sendable {
 
         - This computer runs Windows, not macOS: use Windows shortcuts. home and end go to the ends of a line, ctrl+home and ctrl+end to those of a text; ctrl+y redoes, f11 is full screen, alt+f4 closes the app. The key delete is Backspace and forward-delete is Del. On a file in File Explorer: return opens it, f2 renames it, ctrl+c then ctrl+v copies it beside itself (ctrl+d deletes it), forward-delete sends it to the Recycle Bin, alt+return shows its properties, alt+up opens the folder above.
         - There is no Windows key here, and ctrl does not replace it: press takes these names, each alone. print-screen (saves a picture of the whole screen), capture-area (of a part), show-desktop, start-menu, search-windows, all-windows, desktop-left, desktop-right, emoji-panel, lock-screen; for the window in front, hide-app, minimize-window, maximize-window, window-left, window-right. To start an app write open "NAME" (files: open "explorer"; Windows settings: open "Settings"). To open the Run window, write only this one line, with the reason in the user's language: cannot "REASON"
+        """
+
+    private static let linuxRule = """
+
+        - This computer runs Linux with the GNOME desktop, not macOS: use its shortcuts. home and end go to the ends of a line, ctrl+home and ctrl+end to those of a text; f2 renames, f11 is full screen, ctrl+fn+f maximizes the window, ctrl+fn+left and ctrl+fn+right put it on half of the screen, alt+f4 closes it. The key delete is Backspace and forward-delete is Del.
+        - There is no Super key here, and ctrl does not replace it. Three keys do its work: press print-screen saves a picture of the whole screen in Pictures, press show-desktop shows the desktop, press start-menu opens the overview, where programs are searched for. To start an app write open "NAME" (files: open "Files"; system settings: open "Settings"). To lock the computer or run a command, write only this one line, with the reason in the user's language: cannot "REASON"
         """
 
     private static let closingLine = "Write the streaming plan lines now."
@@ -446,7 +460,7 @@ public struct PlannerPromptBuilder: Sendable {
         guard configuration.promptTokenBudget >= Self.taskHintsMinimumPromptBudget else { return "" }
         return """
 
-        - You can do any multi-step task here; the safety gate checks risky steps. Write every step this screen allows, one per line (each runs on arrival); stop without done when the next needs the screen an action leaves (you get it); else end with done. <history> lists steps done: never repeat them. Web search: open-url a page below, TERMS filled in; in a browser, press \(configuration.isWindows ? "ctrl" : "cmd")+l to type an address. Content or a service this screen lacks: go there, unasked. Only if no app, site or search can do it, end with cannot "REASON" (short, specific).\(searchPages)
+        - You can do any multi-step task here; the safety gate checks risky steps. Write every step this screen allows, one per line (each runs on arrival); stop without done when the next needs the screen an action leaves (you get it); else end with done. <history> lists steps done: never repeat them. Web search: open-url a page below, TERMS filled in; in a browser, press \(configuration.usesControl ? "ctrl" : "cmd")+l to type an address. Content or a service this screen lacks: go there, unasked. Only if no app, site or search can do it, end with cannot "REASON" (short, specific).\(searchPages)
         """
     }
 
@@ -487,7 +501,7 @@ public struct PlannerPromptBuilder: Sendable {
         - Target listed elements. If not listed: a key shortcut, or X,Y in attached-image pixels (never without an image, never from <history>).
         - Arithmetic in a calculator: type the whole sum ending in = (type "47*12="), never a click or a line per key.
         - Do not use ask for safety confirmation; the runtime safety gate handles approval.
-        - Ask in the user's language.\(configuration.isWindows ? Self.windowsRule : "")\(taskHints)
+        - Ask in the user's language.\(configuration.isWindows ? Self.windowsRule : configuration.isLinux ? Self.linuxRule : "")\(taskHints)
 
         CANONICAL ACTION GRAMMAR:
         click TARGET [left|right|middle] [x2] (x2 = double click, opens a file or folder)
@@ -495,7 +509,7 @@ public struct PlannerPromptBuilder: Sendable {
         drag TARGET TARGET
         scroll TARGET DX,DY
         type "TEXT" [TARGET]
-        press \(configuration.isWindows ? "[ctrl+][alt+][shift+]" : "[ctrl+][opt+][shift+][cmd+][fn+]")KEY
+        press \(configuration.usesControl ? "[ctrl+][alt+][shift+]" : "[ctrl+][opt+][shift+][cmd+][fn+]")KEY
         open "APP OR BUNDLE ID"
         open-url ABSOLUTE_URL
         activate "APP" BUNDLE_ID PID

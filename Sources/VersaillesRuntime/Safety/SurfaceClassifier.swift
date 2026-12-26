@@ -129,6 +129,7 @@ public enum SurfaceClassifier {
             return true
         }
         return KnownApplications.isExecutable(app, in: KnownApplications.systemToolExecutableNames, on: system)
+            || app.bundleID.map { KnownApplications.systemToolDesktopNames.contains($0.lowercased()) } == true
     }
 
     /// Whether the window is of the classic Control Panel, which Windows shows inside the Explorer: by the way to the page that the address bar

@@ -7,8 +7,8 @@ import VersaillesProviders
 @Suite struct WindowsShortcutTests {
     private typealias Fixtures = PlannerTestFixtures
 
-    private func pressed(_ line: String, isWindows: Bool, on screen: AccessibilitySnapshot = Fixtures.snapshot()) async throws -> [Action?] {
-        let parser = StreamingPlanParser(configuration: StreamingPlanParserConfiguration(isWindows: isWindows))
+    private func pressed(_ line: String, isWindows: Bool, isLinux: Bool = false, on screen: AccessibilitySnapshot = Fixtures.snapshot()) async throws -> [Action?] {
+        let parser = StreamingPlanParser(configuration: StreamingPlanParserConfiguration(isWindows: isWindows, isLinux: isLinux))
         let steps = try await Fixtures.collect(parser.parse(
             Fixtures.throwingGenerationStream([.textDelta(line + "\ndone")]), snapshot: screen
         ))
@@ -58,6 +58,19 @@ import VersaillesProviders
         #expect(try await pressed(written, isWindows: true, on: screen) == read.map { Action(line: $0, on: .windows) })
     }
 
+    /// The keyboard of a PC there too. The names of what only Windows has are no step, but these three keys are on it.
+    @Test(arguments: WindowsCommand.allCases)
+    func onLinuxOnlyTheKeysThatAreThere(_ command: WindowsCommand) async throws {
+        let isThere = [.printScreen, .showDesktop, .startMenu].contains(command)
+        #expect(try await pressed("press \(command.rawValue)", isWindows: false, isLinux: true) == (isThere ? [.press(KeyCombo(command))] : []))
+    }
+
+    /// ⌘M and ⌘H minimize there: Ctrl+M and Ctrl+H, which do something else, are never turned into them.
+    @Test(arguments: [("press ctrl+v", "press cmd+v"), ("press alt+f4", "press cmd+q"), ("press ctrl+m", "press ctrl+m"), ("press ctrl+h", "press ctrl+h")])
+    func onLinuxAShortcutIsReadByItsMacNameToo(_ written: String, _ read: String) async throws {
+        #expect(try await pressed(written, isWindows: false, isLinux: true) == [Action(line: read)])
+    }
+
     /// Win+R runs a command and Win+L locks the person out: no way of writing them is a step.
     @Test(arguments: ["press win+r", "press win+l", "press win", "press ctrl+start-menu", "press shift+print-screen"])
     func nothingElseOfTheWindowsKeyIsAStep(_ written: String) async throws {
@@ -68,8 +81,8 @@ import VersaillesProviders
         #expect(try await pressed("press ctrl+v", isWindows: false) == [Action(line: "press ctrl+v")])
     }
 
-    private func prompt(_ request: String = "Envie a mensagem", isWindows: Bool) -> String {
-        PlannerPromptBuilder(configuration: PlannerPromptConfiguration(isWindows: isWindows))
+    private func prompt(_ request: String = "Envie a mensagem", isWindows: Bool = false, isLinux: Bool = false) -> String {
+        PlannerPromptBuilder(configuration: PlannerPromptConfiguration(isWindows: isWindows, isLinux: isLinux))
             .makeRequest(transcript: Fixtures.transcript(request), snapshot: Fixtures.snapshot())
             .messages.flatMap(\.content).compactMap { if case let .text(text) = $0 { text } else { nil } }.joined()
     }
@@ -102,5 +115,9 @@ import VersaillesProviders
         #expect(!prompt(isWindows: true).contains("cmd+"))
         #expect(!prompt(isWindows: false).contains("Windows"))
         #expect(prompt(isWindows: false).contains("press cmd+l"))
+        let linux = prompt(isLinux: true)
+        #expect(linux.contains("runs Linux") && linux.contains("press ctrl+l"))
+        #expect(!linux.contains("Windows") && !linux.contains("cmd+"))
+        #expect(!prompt(isWindows: true).contains("Linux") && !prompt().contains("Linux"))
     }
 }

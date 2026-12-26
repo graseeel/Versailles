@@ -43,6 +43,11 @@ public enum WindowsCommand: String, CaseIterable, Hashable, Sendable {
         }
     }
 
+    /// Whether a step may name it there. The shell of Linux has the first three, where the Start menu is the overview.
+    package func isKnown(on system: HostSystem) -> Bool {
+        system == .windows || system == .linux && [.printScreen, .showDesktop, .startMenu].contains(self)
+    }
+
     /// It is done to a window or to the session, and no key goes out.
     public var isDoneWithoutKeys: Bool { pressedWithTheWindowsKey == nil }
 

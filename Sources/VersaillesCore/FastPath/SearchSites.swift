@@ -112,7 +112,7 @@ public enum SearchSites {
         "co.jp", "sg", "com.au", "co.za",
     ]
 
-    #if os(Windows)
+    #if os(Windows) || os(Linux)
     public static let standard = table + [
         SearchSite(
             names: ["YouTube Music", "You Tube Music", "YT Music"], home: "https://music.youtube.com",

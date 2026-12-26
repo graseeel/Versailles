@@ -63,6 +63,7 @@ public enum SecretAccessProblem: Hashable, Sendable {
         switch system {
         case .mac: return messageOnAMac(say)
         case .windows: return messageOnWindows(say)
+        case .linux: return messageOnLinux(say)
         }
     }
 
@@ -93,6 +94,23 @@ public enum SecretAccessProblem: Hashable, Sendable {
                 "Não foi possível ler a chave nas Chaves do macOS; ela pode continuar salva. "
                     + "(Chaves, código \(code))",
                 "The key couldn't be read from the macOS keychain; it may still be saved. (Keychain, code \(code))")
+        }
+    }
+
+    /// The keyring of the desktop keeps the key for the person, not for a build of the app, and opens when they sign in.
+    private func messageOnLinux(_ say: (String, String) -> String) -> String {
+        switch self {
+        case .savedByAnotherBuild, .other:
+            return say("Não foi possível ler a chave no chaveiro do sistema; ela pode continuar salva. (código \(code))",
+                       "The key couldn't be read from the system keyring; it may still be saved. (code \(code))")
+        case .keychainUnavailable:
+            return say(
+                "O chaveiro do sistema não abriu agora. Desbloqueie-o e abra o Versailles de novo; a chave salva continua lá. (código \(code))",
+                "The system keyring didn't open right now. Unlock it and open Versailles again; the saved key is still there. (code \(code))")
+        case .cancelled:
+            return say(
+                "O pedido de acesso ao chaveiro foi cancelado; a chave salva continua lá. Abra o Versailles de novo para tentar outra vez. (código \(code))",
+                "The request to open the keyring was canceled; the saved key is still there. Open Versailles again to retry. (code \(code))")
         }
     }
 

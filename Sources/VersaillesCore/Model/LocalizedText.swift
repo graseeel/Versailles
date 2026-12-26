@@ -43,6 +43,11 @@ package struct SystemNames: Sendable {
                         settings: "Configurações", inSettings: "nas Configurações", systemSettings: "Configurações do Windows",
                         englishSystemSettings: "Windows Settings", inSystemSettings: "nas Configurações do Windows", returnKey: "Enter",
                         theBin: "a Lixeira", toTheBin: "para a Lixeira", englishTheBin: "the Recycle Bin")
+        case .linux:
+            SystemNames(system: "Linux", computer: "PC", browser: "Firefox", notes: "Editor de Texto", englishNotes: "Text Editor",
+                        settings: "Configurações", inSettings: "nas Configurações", systemSettings: "Configurações do sistema",
+                        englishSystemSettings: "System Settings", inSystemSettings: "nas Configurações do sistema", returnKey: "Enter",
+                        theBin: "a Lixeira", toTheBin: "para a Lixeira", englishTheBin: "the Trash")
         }
     }
 

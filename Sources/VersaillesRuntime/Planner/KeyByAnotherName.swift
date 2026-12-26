@@ -11,7 +11,8 @@ enum KeyByAnotherName {
         var parts = written.split(separator: "+", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
         // `cmd++`: the last one is the key.
         if parts.count > 1, parts.suffix(2) == ["", ""] { parts.replaceSubrange((parts.count - 2)..., with: ["plus"]) }
-        if system == .windows, parts.count == 1, let command = WindowsCommand(rawValue: parts[0].replacingOccurrences(of: "[ _]+", with: "-", options: .regularExpression)) {
+        if parts.count == 1, let command = WindowsCommand(rawValue: parts[0].replacingOccurrences(of: "[ _]+", with: "-", options: .regularExpression)),
+           command.isKnown(on: system) {
             return .press(KeyCombo(command))
         }
         guard let name = parts.popLast(), let key = named(name) else { return nil }

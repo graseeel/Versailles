@@ -7,6 +7,8 @@ import VersaillesCore
 ///
 /// Fixed words and the clock, chosen by the verbs of the person's own words: never what they said, nor anything of the screen.
 enum RequestHints {
+    // PORT: Linux is told of the Mac's applications and keys (Finder, Maps, Reminders, Return to rename) until it has its own words here.
+
     /// `isInAField`: whether a field that takes text has the focus on the screen. `system`: the words are of this
     /// system — its keys, the application that keeps a reminder, a timer, an alarm and the person's own things, and
     /// how a file is renamed there (F2 on Windows, where Return opens the file).

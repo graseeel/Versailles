@@ -9,15 +9,16 @@ struct HostSystemTests {
     @Test("With nothing said, it is the system of this build, the same one the texts name")
     func theCurrentOne() {
         #if os(Windows)
-        #expect(asked() == .windows)
+        #expect(asked() == .windows && SystemNames.system == "Windows")
+        #elseif os(Linux)
+        #expect(asked() == .linux && SystemNames.system == "Linux")
         #else
-        #expect(asked() == .mac)
+        #expect(asked() == .mac && SystemNames.system == "macOS")
         #endif
-        #expect(SystemNames.system == (HostSystem.current == .windows ? "Windows" : "macOS"))
     }
 
-    @Test("Both can be asked for on either machine", arguments: HostSystem.allCases)
-    func bothOnEither(system: HostSystem) {
+    @Test("Each can be asked for on any machine", arguments: HostSystem.allCases)
+    func eachOnAny(system: HostSystem) {
         #expect(asked(on: system) == system)
     }
 }

@@ -81,19 +81,24 @@ public struct StreamingPlanParserConfiguration: Hashable, Sendable {
     public var maxOutputBytes: Int
     /// The model writes Windows shortcuts (`KeyCombo.fromWindows`). By default, as on the system this runs on.
     public var isWindows: Bool
+    /// The same on Linux (`KeyCombo.fromLinux`).
+    public var isLinux: Bool
+    var system: HostSystem { isWindows ? .windows : isLinux ? .linux : .mac }
 
     public init(
         maxConsecutiveInvalidLines: Int = 3,
         maxLineBytes: Int = 65_536,
         maxOutputLines: Int = 256,
         maxOutputBytes: Int = 262_144,
-        isWindows: Bool = HostSystem.current == .windows
+        isWindows: Bool = HostSystem.current == .windows,
+        isLinux: Bool = HostSystem.current == .linux
     ) {
         self.maxConsecutiveInvalidLines = maxConsecutiveInvalidLines
         self.maxLineBytes = maxLineBytes
         self.maxOutputLines = maxOutputLines
         self.maxOutputBytes = maxOutputBytes
         self.isWindows = isWindows
+        self.isLinux = isLinux
     }
 }
 
@@ -774,8 +779,8 @@ struct PlannerStreamCore {
         }
 
         guard !CopiedMarker.stands(in: line),
-              let written = (Action(line: line, on: configuration.isWindows ? .windows : .mac) ?? Self.scrollWithoutPoint(line) ?? Self.openWithActivateFields(line)
-                ?? Self.typeWithTargetFirst(line) ?? actionOnNamedElement(line) ?? KeyByAnotherName.press(in: line, on: configuration.isWindows ? .windows : .mac))?
+              var written = (Action(line: line, on: configuration.system) ?? Self.scrollWithoutPoint(line) ?? Self.openWithActivateFields(line)
+                ?? Self.typeWithTargetFirst(line) ?? actionOnNamedElement(line) ?? KeyByAnotherName.press(in: line, on: configuration.system))?
                 .renamingElement(realReferences) else {
             recordInvalidLine(line, reason: Self.whatIsWrong(with: line), into: &batch)
             return
@@ -788,9 +793,10 @@ struct PlannerStreamCore {
             }
             return
         }
+        if configuration.isLinux, case let .press(combo) = written { written = .press(combo.fromLinux) }
 
         do {
-            try written.validate(on: configuration.isWindows ? .windows : .mac)
+            try written.validate(on: configuration.system)
         } catch {
             recordInvalidLine(line, reason: "action validation failed", into: &batch)
             return

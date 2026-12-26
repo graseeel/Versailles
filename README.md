@@ -214,7 +214,8 @@ Windows password or UAC prompts.
 
 ## Not there yet
 
-- Linux. Parts of the code are portable, but there is no app.
+- Linux. It can be built for Ubuntu 26.04 with GNOME ([how](#linux)), and there is
+  no release yet.
 - A TV, another device or people talking nearby can still confuse it. It only
   removes sound that comes from the same computer.
 - Not proven on Windows yet: calling it by name, "stop" in the middle of a
@@ -250,6 +251,38 @@ the permissions to your terminal instead.
 Prerequisites, building `VersaillesWinApp`, packaging the installer, the
 `versailles-win` CLI, and Windows platform internals are documented in
 [docs/windows/build.md](docs/windows/build.md).
+
+### Linux
+
+Ubuntu 26.04 with its GNOME desktop (GNOME Shell 50, on Wayland). There is no
+release yet. The portable targets build on any Linux, and the desktop part only
+where its libraries are.
+
+```sh
+sudo apt install libglib2.0-dev libsecret-1-dev libpng-dev libturbojpeg0-dev libpulse-dev libsqlite3-dev dpkg-dev
+scripts/package-linux.sh                        # a .deb in ~/.versailles-build/
+sudo apt install ~/.versailles-build/versailles_*.deb
+```
+
+Open Versailles, then **log out and in again, once**: on Wayland only the shell
+may see the windows, press keys and take pictures, so Versailles brings a small
+GNOME extension, which GNOME loads at login. It obeys only the programs in
+`/usr/lib/versailles`, takes no picture and presses nothing while the system
+asks for a password, and is off while the screen is locked.
+
+`Ctrl+Alt+Space` opens the bar, until you record another shortcut. The pill,
+the questions and the icon by the clock are drawn by the extension and are left
+out of the pictures sent to providers. Keys go to the system keyring. Speech is
+recognized on the computer, with the models of Settings › Voice. The natural
+voice of the answers, in Portuguese and English, is a download there too
+(169 MB); without it, and in other languages, eSpeak NG reads them.
+
+`versailles-linux` does from a terminal what is useful to diagnose: `probe`,
+`windows`, `screenshot`, `run "…"`, `open`, `say`, `listen`, `permissions`,
+`hardware` and `secrets`. For the extension to answer a build of yours, start
+the shell with `VERSAILLES_SHELL_TRUSTS=<folder of the build>/` (the last slash
+counts). More in [`docs/arquitetura/linux.md`](docs/arquitetura/linux.md)
+(Portuguese).
 
 ## Documentation
 

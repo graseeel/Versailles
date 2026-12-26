@@ -3,7 +3,11 @@ import VersaillesCore
 import VersaillesPlatform
 import VersaillesRuntime
 import VersaillesTestSupport
+#if os(Linux)
+@testable import VersaillesLinux
+#else
 @testable import VersaillesMac
+#endif
 
 @Suite("HumanOverlay")
 struct HumanOverlayTests {

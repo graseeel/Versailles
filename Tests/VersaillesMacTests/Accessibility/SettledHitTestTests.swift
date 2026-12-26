@@ -1,7 +1,11 @@
 import Testing
 import VersaillesCore
 
+#if os(Linux)
+@testable import VersaillesLinux
+#else
 @testable import VersaillesMac
+#endif
 
 /// A browser that answers a hit test from memory: the last thing found while the point is inside it, else a guess by the
 /// boxes of the page, which does not know what is drawn in front. What is really there is known some milliseconds later,

@@ -60,8 +60,8 @@ public enum CommonActionPolicy {
         switch step.action {
         case .wait, .activate, .openApplication: return !target.isSystemSecurityDialog
         case let .openURL(url): return !target.isSystemSecurityDialog && !urlCarriesPersonalData(url)
-        // On Windows the system's own keys do not reach that window either.
-        case let .press(combo) where target.system == .windows && combo.isSystemKey
+        // On Windows and Linux the system's own keys do not reach that window either.
+        case let .press(combo) where target.system != .mac && combo.isSystemKey
             && combo.windowsCommand.map([.printScreen, .showDesktop, .startMenu].contains) != false: return !target.isSystemSecurityDialog
         default: break
         }

@@ -116,6 +116,23 @@ struct SpeechReadingTests {
         await stage.observer.stop()
     }
 
+    @Test("What was read while the bar had the keyboard does not say where the person writes, and serves no request")
+    func theBarHadTheKeyboard() async throws {
+        let reader = FakeAccessibilityReader(snapshots: [screen("Antes")], frontmost: notes)
+        reader.setAnnouncesChanges(true)
+        // As recent as can be: only being told of it makes the screen be read again.
+        let observer = ScreenObserver(accessibilityReader: reader, screenSource: FakeScreenSource(),
+                                      configuration: ScreenObserverConfiguration(snapshotReuseWindow: SignalWait.limit, ownProcessID: -1))
+        await observer.beginActiveObservation()
+        let stage = Stage(reader: reader, observer: observer)
+        #expect(try await stage.label() == "Antes")
+        reader.setSnapshots([screen("Depois")], frontmost: notes)
+        #expect(try await stage.label() == "Antes")
+        await observer.forgetReading()
+        #expect(try await stage.label() == "Depois")
+        await observer.stop()
+    }
+
     // MARK: When it is read
 
     private func speech(_ observer: FakeObserver) async -> LoopTestHarness {

@@ -197,7 +197,7 @@ struct BrowserHistoryIndex: Sendable {
     }
 }
 
-#if !os(Windows)
+#if canImport(Darwin)
 /// Finds history databases by their shape under the person's Library.
 ///
 /// Nothing is listed or opened before `access(R_OK)` says it may be. macOS 27 refuses the data folders of some

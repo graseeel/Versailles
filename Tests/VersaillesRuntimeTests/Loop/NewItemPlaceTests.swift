@@ -188,7 +188,7 @@ struct NewItemPlaceTests {
         let apps = [browser, ItemMac.closed(ItemMac.notes)], mac = ItemMac(front: "Ardia", apps), room = ItemRoom(mac, installed: apps, plans: ["done"])
         await room.say(words)
         let told = room.model.requests.first.map(WritingByVoiceTests.Model.says) ?? ""
-        #expect(told.contains(#""Notas" is installed and makes it: open it, make a new one there with "# + (HostSystem.current == .windows ? "ctrl+n" : "cmd+n")), "\(room.lines) \(told.suffix(900))")
+        #expect(told.contains(#""Notas" is installed and makes it: open it, make a new one there with "# + (HostSystem.current == .mac ? "cmd+n" : "ctrl+n")), "\(room.lines) \(told.suffix(900))")
         #expect(!mac.done.contains("cmd+n Ardia"))
     }
 

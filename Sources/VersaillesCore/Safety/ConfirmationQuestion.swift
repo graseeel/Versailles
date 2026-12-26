@@ -223,7 +223,7 @@ public enum ConfirmationQuestion {
                 guard combo.key == "delete", KnownApplications.isFileManager(app), !RiskClassifier.isTextInput(context.target.element),
                       combo.modifiers.isSubset(of: [.command, .option, .shift]) else { return nil }
                 // No key of Windows empties the Recycle Bin.
-                guard context.target.system == .mac || !combo.modifiers.contains(.shift) else { return nil }
+                guard context.target.system != .windows || !combo.modifiers.contains(.shift) else { return nil }
                 self = combo.modifiers.contains(.shift) ? .emptyTrash : .deleteForGood
                 return
             }

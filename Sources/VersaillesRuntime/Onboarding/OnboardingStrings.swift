@@ -234,9 +234,9 @@ public enum OnboardingStrings: Sendable {
             return "Nenhuma voz vem selecionada. A recomendação considera o chip, a memória e a versão do macOS deste Mac."
         case (.mac, .en):
             return "No voice is preselected. The recommendation checks your Mac's chip, memory, and macOS version."
-        case (.windows, .ptBR):
+        case (.windows, .ptBR), (.linux, .ptBR):
             return "Nenhuma voz vem selecionada. A recomendação considera a memória deste PC."
-        case (.windows, .en):
+        case (.windows, .en), (.linux, .en):
             return "No voice is preselected. The recommendation checks this PC's memory."
         }
     }
@@ -245,8 +245,8 @@ public enum OnboardingStrings: Sendable {
         switch (system, locale) {
         case (.mac, .ptBR): return "Exige macOS 26 ou mais novo."
         case (.mac, .en): return "Requires macOS 26 or newer."
-        case (.windows, .ptBR): return "Não existe neste PC."
-        case (.windows, .en): return "Not available on this PC."
+        case (.windows, .ptBR), (.linux, .ptBR): return "Não existe neste PC."
+        case (.windows, .en), (.linux, .en): return "Not available on this PC."
         }
     }
 
@@ -385,8 +385,8 @@ public enum OnboardingStrings: Sendable {
                                          on system: HostSystem = .current) -> String {
         let appleVoice = appleVoice && system == .mac
         switch (option, locale) {
-        case (.appleSpeech, .ptBR) where system == .windows: return "Voz do sistema"
-        case (.appleSpeech, .en) where system == .windows: return "System voice"
+        case (.appleSpeech, .ptBR) where system != .mac: return "Voz do sistema"
+        case (.appleSpeech, .en) where system != .mac: return "System voice"
         case (.appleSpeech, _): return "Apple"
         case (.parakeetLocal, _): return appleVoice ? "Apple + Parakeet" : "Parakeet"
         case (.cloudBYOK, .ptBR): return "Nuvem (sua chave)"
@@ -418,11 +418,11 @@ public enum OnboardingStrings: Sendable {
                                            on system: HostSystem = .current) -> String {
         let appleVoice = appleVoice && system == .mac
         switch (option, locale) {
-        case (.appleSpeech, _) where system == .windows:
+        case (.appleSpeech, _) where system != .mac:
             return appleSpeechUnavailableNote(locale: locale, on: system)
-        case (.parakeetLocal, .ptBR) where system == .windows:
+        case (.parakeetLocal, .ptBR) where system != .mac:
             return "Transcrição local, sem chave e sem nuvem. O modelo é baixado uma vez e fica neste PC."
-        case (.parakeetLocal, .en) where system == .windows:
+        case (.parakeetLocal, .en) where system != .mac:
             return "Local transcription, no key and no cloud. The model is downloaded once and stays on this PC."
         case (.appleSpeech, .ptBR) where appleVoice:
             return "Já vem no Mac: leve e sem chave. Pode baixar o idioma uma vez."

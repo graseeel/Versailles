@@ -61,9 +61,34 @@ public enum ItemApplications {
         ItemApplication("obsidian.exe", [.note]),
     ]
 
+    /// The same on Linux, where an identifier is the name of the desktop file: the one of the package, of the snap or of the Flatpak. Not
+    /// every system there comes with an application for notes, and a page of the text editor does for one.
+    static let linuxStandard: [ItemApplication] = [
+        ItemApplication("org.gnome.Notes", [.note]),
+        ItemApplication("obsidian", [.note]),
+        ItemApplication("obsidian_obsidian", [.note]),
+        ItemApplication("md.obsidian.Obsidian", [.note]),
+        ItemApplication("joplin", [.note]),
+        ItemApplication("net.cozic.joplin_desktop", [.note]),
+        ItemApplication("libreoffice-writer", [.document, .file]),
+        ItemApplication("org.libreoffice.LibreOffice.writer", [.document, .file]),
+        ItemApplication("libreoffice-calc", [.spreadsheet]),
+        ItemApplication("org.libreoffice.LibreOffice.calc", [.spreadsheet]),
+        ItemApplication("libreoffice-impress", [.presentation]),
+        ItemApplication("org.libreoffice.LibreOffice.impress", [.presentation]),
+        ItemApplication("org.gnome.TextEditor", [.note, .document, .file]),
+        ItemApplication("org.gnome.gedit", [.note, .document, .file]),
+        ItemApplication("org.kde.kate", [.note, .document, .file]),
+        ItemApplication("org.kde.kwrite", [.note, .document, .file]),
+    ]
+
     /// The table of `system`: the Mac's identifiers there, the executables of Windows here.
     public static func table(on system: HostSystem) -> [ItemApplication] {
-        system == .windows ? windowsStandard : standard
+        switch system {
+        case .mac: standard
+        case .windows: windowsStandard
+        case .linux: standard + linuxStandard
+        }
     }
 
     /// The identifiers of the applications that make `kind`, in the order they are tried.
@@ -81,7 +106,7 @@ public enum ItemApplications {
            let row = windowsStandard.first(where: { $0.bundleID == stem + ".exe" }) {
             return row.kinds
         }
-        return standard.first { $0.bundleID.caseInsensitiveCompare(bundleID) == .orderedSame }?.kinds ?? []
+        return (standard + linuxStandard).first { $0.bundleID.caseInsensitiveCompare(bundleID) == .orderedSame }?.kinds ?? []
     }
 
     /// Applications known to make none of these with Command-N, whatever their menu says or does not: a window, a tab or
@@ -132,9 +157,12 @@ public enum ItemApplications {
         return menuItem.map { names(kind, in: TextNormalizer.words(TextNormalizer.normalize($0))) } ?? false
     }
 
-    /// The mail applications of the Mac and of Office. Not rows of the table, which choose where to open: an e-mail goes to
+    /// The mail applications of the Mac, of Office and of Linux. Not rows of the table, which choose where to open: an e-mail goes to
     /// the application the person chose for it.
-    private static let mailApplications: Set<String> = ["com.apple.mail", "com.microsoft.outlook"]
+    private static let mailApplications: Set<String> = [
+        "com.apple.mail", "com.microsoft.outlook",
+        "thunderbird", "thunderbird_thunderbird", "org.mozilla.thunderbird", "org.gnome.geary", "org.gnome.evolution",
+    ]
 
     /// Whether the words say the item goes in the application in front (`NewItemRequest.saysHere`).
     public static func saysHere(_ text: String) -> Bool {

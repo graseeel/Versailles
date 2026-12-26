@@ -32,7 +32,7 @@ struct ModelTextsBySystemTests {
     private func prompt(_ request: String, isWindows: Bool, goesOn: GoingOn? = nil) -> String {
         var transcript = PlannerTestFixtures.transcript(request)
         transcript.goesOn = goesOn
-        return PlannerPromptBuilder(configuration: PlannerPromptConfiguration(isWindows: isWindows))
+        return PlannerPromptBuilder(configuration: PlannerPromptConfiguration(isWindows: isWindows, isLinux: false))
             .makeRequest(transcript: transcript, snapshot: PlannerTestFixtures.snapshot())
             .messages.flatMap(\.content).compactMap { if case let .text(text) = $0 { text } else { nil } }.joined()
     }

@@ -195,9 +195,13 @@ public enum AskedDeletion {
             ]
         }()
 
+        /// The file managers of Linux. Some may be set to delete with no Trash.
+        private static let filesOfLinux = Place(lists: [.file, .folder, .photo, .video, .recording, .song], keeps: false)
+
         static func known(_ app: AppRef?) -> Place? {
             guard let id = app?.bundleID?.lowercased() else { return nil }
             return all[id] ?? KnownApplications.executableName(id).flatMap { ofWindows[$0] }
+                ?? (KnownApplications.fileManagerDesktopNames.contains(id) ? filesOfLinux : nil)
         }
     }
 
@@ -227,7 +231,7 @@ public enum AskedDeletion {
     ]
 
     /// Whether what is deleted in `app` is known to stay somewhere.
-    public static func isKept(by app: AppRef?) -> Bool { Place.known(app)?.keeps == true || KnownApplications.isFileManager(app?.bundleID) }
+    public static func isKept(by app: AppRef?) -> Bool { Place.known(app)?.keeps ?? KnownApplications.isFileManager(app?.bundleID) }
 
     /// Whether a line of a list of `app` may be what `thing` is about: the PDF in a note is not the note, nor is a note a file. `names`: what the
     /// place and its commands are called, for an application nobody knows. In a chat the line is the whole conversation, never one message nor an item.

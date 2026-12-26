@@ -19,13 +19,14 @@ struct WindowRequestTests {
     ]), openBundleIDs: { ["com.example.lumora", "com.example.letters"] })
     private static let front = AppRef(bundleID: "com.example.lumora", name: "Lumora", pid: 7)
 
-    /// The same requests on the two systems, by the names of the Mac's keys.
+    /// The same requests on every system, by the names of the Mac's keys.
     private func lines(_ request: String) -> [String]? {
         func lines(on system: HostSystem) -> [String]? {
             WindowRequest.actions(for: request, front: Self.front, applications: Self.finder, on: system)?.compactMap { try? $0.line(on: system) }
         }
         let onAMac = lines(on: .mac)
         #expect(lines(on: .windows) == onAMac?.map(Self.onWindows), "\(request)")
+        #expect(lines(on: .linux) == onAMac, "\(request)")
         return onAMac
     }
 
@@ -78,7 +79,7 @@ struct WindowRequestTests {
 
     private func route(_ request: String, menu: Menu?, on system: HostSystem = .mac) async throws -> (decision: RouteDecision, modelCalls: Int) {
         let generator = FakeGeneratorProvider(events: [.textDelta("done\n"), .finished(GenerationUsage(model: "fake", total: .zero))])
-        var engine = TurnRouterEngine(generator: generator, plannerPromptBuilder: PlannerPromptBuilder(configuration: PlannerPromptConfiguration(isWindows: system == .windows)))
+        var engine = TurnRouterEngine(generator: generator, plannerPromptBuilder: PlannerPromptBuilder(configuration: PlannerPromptConfiguration(isWindows: system == .windows, isLinux: system == .linux)))
         engine.citedApplications = Self.finder
         engine.menuCommand = menu
         var transcript = RoutingFixtures.transcript(request)
@@ -98,7 +99,7 @@ struct WindowRequestTests {
             let routed = try await route(request, menu: nil, on: system)
             guard case let .steps(steps, _, route) = routed.decision else { Issue.record("not local"); return }
             #expect(route == .local && steps.allSatisfy { $0.origin == .fastPath } && routed.modelCalls == 0)
-            #expect(steps.compactMap { try? $0.action.line(on: system) } == (system == .mac ? expected : expected.map(Self.onWindows)))
+            #expect(steps.compactMap { try? $0.action.line(on: system) } == (system == .windows ? expected.map(Self.onWindows) : expected))
         }
     }
 
@@ -134,7 +135,7 @@ struct WindowRequestTests {
 
     @Test("The gate lets the keys run, also with nobody knowing what has the focus: the system takes them before any application", arguments: [left, right], HostSystem.allCases)
     func gate(_ line: String, _ system: HostSystem) throws {
-        let action = try #require(Action(line: system == .mac ? line : Self.onWindows(line), on: system))
+        let action = try #require(Action(line: system == .windows ? Self.onWindows(line) : line, on: system))
         func verdict(_ origin: ActionOrigin, focused: Bool) -> SafetyVerdictKind {
             let step = ActionStep(id: UUID(), action: action, origin: origin)
             var target = TargetContext(app: Self.front, element: Self.screen(focused: focused).elements.first)

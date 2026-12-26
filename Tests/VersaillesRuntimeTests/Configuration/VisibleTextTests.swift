@@ -67,9 +67,10 @@ struct VisibleTextTests {
     /// sentence written once per system, and what is read from a screen. Each file is listed with how many of its literals
     /// do, so that no new one comes without being looked at. The Windows half is built and read by `SystemWordsTests`.
     private static let macSentences: [String: Int] = [
-        "ChatGPTSubscriptionError.swift": 2, "ConfirmationPreferences.swift": 3, "LocalizedText.swift": 12, "OnboardingStrings.swift": 32,
+        "ChatGPTSubscriptionError.swift": 2, "ConfirmationPreferences.swift": 3, "LocalizedText.swift": 14, "OnboardingStrings.swift": 32,
         "SafetyTextAnalysis.swift": 14, "SecretAccessProblem.swift": 17, "SpokenMessages.swift": 4, "VoiceProblem.swift": 10,
         "WakeSettingsText.swift": 18,
+        // Two of the 14 in `LocalizedText.swift` are of Linux, which also has System Settings and a Trash.
         // Words it takes out of the shared sentences, which no longer have them there.
         "WindowsSettings+Confirmations.swift": 6,
         // "Type a Command…", as the menu of the Mac says it: the word, not the key.

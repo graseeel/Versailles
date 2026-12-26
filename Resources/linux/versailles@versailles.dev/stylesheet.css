@@ -1,0 +1,43 @@
+.versailles-pill, .versailles-answer, .versailles-bar {
+    border-radius: 26px;
+    padding: 8px 10px 8px 16px;
+    spacing: 12px;
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+}
+.versailles-pill { min-height: 36px; max-width: 640px; }
+.versailles-answer { border-radius: 20px; padding: 14px 12px 14px 18px; }
+.versailles-bar { width: 420px; border-radius: 22px; padding: 12px 14px 14px 16px; }
+.versailles-row { spacing: 10px; }
+
+.versailles-dark { background-color: rgba(28, 28, 32, 0.96); color: #ffffff; border: 1px solid rgba(255, 255, 255, 0.12); }
+.versailles-light { background-color: rgba(252, 252, 253, 0.97); color: #1c1c20; border: 1px solid rgba(0, 0, 0, 0.10); }
+
+.versailles-title { font-weight: 600; font-size: 15px; }
+.versailles-detail, .versailles-status { font-size: 13px; }
+.versailles-dark .versailles-detail, .versailles-dark .versailles-status { color: rgba(255, 255, 255, 0.72); }
+.versailles-light .versailles-detail, .versailles-light .versailles-status { color: rgba(28, 28, 32, 0.72); }
+.versailles-text { font-size: 14px; }
+
+.versailles-mark { icon-size: 22px; }
+.versailles-asking .versailles-mark { color: #3a8bff; }
+.versailles-failed .versailles-mark { color: #e5484d; }
+.versailles-meter { spacing: 3px; height: 24px; }
+.versailles-level { border-radius: 2px; background-color: #3a8bff; }
+
+.versailles-button { font-weight: 600; font-size: 14px; border-radius: 18px; padding: 8px 16px; }
+.versailles-round { padding: 9px; }
+.versailles-dark .versailles-round, .versailles-dark .versailles-plain { background-color: rgba(255, 255, 255, 0.14); color: #ffffff; }
+.versailles-dark .versailles-round:hover, .versailles-dark .versailles-plain:hover { background-color: rgba(255, 255, 255, 0.27); }
+.versailles-light .versailles-round, .versailles-light .versailles-plain { background-color: rgba(28, 28, 32, 0.09); color: #1c1c20; }
+.versailles-light .versailles-round:hover, .versailles-light .versailles-plain:hover { background-color: rgba(28, 28, 32, 0.16); }
+.versailles-main { background-color: #0865df; color: #ffffff; }
+.versailles-main:hover { background-color: #0652b8; }
+
+.versailles-entry { border-radius: 14px; padding: 10px 14px; font-size: 14px; }
+.versailles-dark .versailles-entry { background-color: rgba(255, 255, 255, 0.10); color: #ffffff; }
+.versailles-light .versailles-entry { background-color: rgba(28, 28, 32, 0.06); color: #1c1c20; }
+
+.versailles-dark .versailles-entry StLabel.hint-text { color: rgba(255, 255, 255, 0.55); }
+.versailles-light .versailles-entry StLabel.hint-text { color: rgba(28, 28, 32, 0.55); }
+
+.versailles-frame { border: 3px solid #3a8bff; border-radius: 8px; }

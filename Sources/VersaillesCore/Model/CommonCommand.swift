@@ -20,6 +20,8 @@ public enum CommonCommand: String, CaseIterable, Sendable {
         switch system {
         case .mac: [onAMac]
         case .windows: onWindows
+        // Not full screen, as it is on the Mac: the window fills the screen and keeps its bar. The Mac's keys for "Fill".
+        case .linux: [self == .maximizeWindow ? KeyCombo(.f, [.control, .function]) : onAMac]
         }
     }
 

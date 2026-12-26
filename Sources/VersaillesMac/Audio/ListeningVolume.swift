@@ -43,7 +43,7 @@ public actor ListeningVolume {
             return Record(
                 load: { store.data(forKey: key).flatMap { try? JSONDecoder().decode([String: Lowered].self, from: $0) } ?? [:] },
                 save: { lowered in
-                    #if os(Windows)
+                    #if !canImport(Darwin)
                     // Foundation keeps it in memory here until it is told to write it.
                     defer { store.synchronize() }
                     #endif

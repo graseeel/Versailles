@@ -512,14 +512,15 @@ struct PlannerPromptBuilderTests {
             )
         }
 
-        // What is told of Windows takes some 450 more, whatever the budget.
-        for (promptBudget, isWindows) in [(1_000, false), (1_500, false), (4_000, false), (1_500, true), (4_000, true)] {
+        // What is told of Windows takes some 450 more, and of Linux some 250, whatever the budget.
+        for (promptBudget, system) in [(1_000, .mac), (1_500, .mac), (4_000, .mac), (1_500, .windows), (4_000, .windows), (1_500, .linux), (4_000, .linux)] as [(Int, HostSystem)] {
             let request = PlannerPromptBuilder(configuration: PlannerPromptConfiguration(
                 snapshotTokenBudget: 10_000,
                 promptTokenBudget: promptBudget,
                 transcriptTokenBudget: 10_000,
                 historyTokenBudget: 10_000,
-                isWindows: isWindows
+                isWindows: system == .windows,
+                isLinux: system == .linux
             )).makeRequest(
                 transcript: PlannerTestFixtures.transcript(longTranscript),
                 snapshot: PlannerTestFixtures.snapshot(elements: elements),
@@ -530,7 +531,7 @@ struct PlannerPromptBuilderTests {
             let estimatedTotal = max(1, (system.utf8.count + 2) / 3 + 1)
                 + max(1, (user.utf8.count + 2) / 3 + 1)
 
-            #expect(estimatedTotal <= promptBudget, "budget \(promptBudget): estimated \(estimatedTotal)")
+            #expect(estimatedTotal <= promptBudget, "budget \(promptBudget) on \(system): estimated \(estimatedTotal)")
         }
     }
 
@@ -677,7 +678,7 @@ struct PlannerPromptBuilderTests {
             JournalEntry(redactedLine: historyLine, outcome: .success, duration: .zero, undoStrategy: .none(reason: "test")),
         ]
         for (promptBudget, isWindows) in [(1_400, false), (1_600, false), (2_000, false), (4_000, false), (1_900, true), (2_500, true), (4_000, true)] {
-            let builder = PlannerPromptBuilder(configuration: PlannerPromptConfiguration(promptTokenBudget: promptBudget, isWindows: isWindows))
+            let builder = PlannerPromptBuilder(configuration: PlannerPromptConfiguration(promptTokenBudget: promptBudget, isWindows: isWindows, isLinux: false))
             let request = builder.makeRequest(
                 transcript: PlannerTestFixtures.transcript(transcriptText),
                 snapshot: PlannerTestFixtures.snapshot(),

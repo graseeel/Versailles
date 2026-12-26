@@ -101,4 +101,22 @@ final class ConverterInputBox: @unchecked Sendable {
         return taken
     }
 }
+
+/// Where a converter writes, kept from one buffer to the next: making a new one for every piece of sound took more than half of the
+/// work of converting it (#774).
+///
+/// `@unchecked Sendable`: each one belongs to one converter, which is used serially, and what is in it is read before the next
+/// conversion.
+final class ConverterOutput: @unchecked Sendable {
+    private var kept: AVAudioPCMBuffer?
+
+    /// Empty, with room for `frames`.
+    func buffer(of format: AVAudioFormat, for frames: AVAudioFrameCount) -> AVAudioPCMBuffer? {
+        if kept?.format != format || (kept?.frameCapacity ?? 0) < frames {
+            kept = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)
+        }
+        kept?.frameLength = 0
+        return kept
+    }
+}
 #endif

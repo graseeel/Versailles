@@ -267,6 +267,7 @@ final class WakeFrameEncoder: @unchecked Sendable {
     // Used only from the tap of one engine, which calls it serially.
     private var source: AVAudioFormat?
     private var converter: AVAudioConverter?
+    private let converted = ConverterOutput()
     private var clock = ResamplerClock()
     private var lastFrames: AVAudioFrameCount = 0
     private let hostTime: @Sendable () -> UInt64
@@ -300,7 +301,7 @@ final class WakeFrameEncoder: @unchecked Sendable {
                 converter = EngineAudioInput.makeConverter(from: buffer.format, to: target)
             }
             var error: NSError?
-            guard let converter, let output = EngineAudioInput.convert(buffer, with: converter, error: &error),
+            guard let converter, let output = EngineAudioInput.convert(buffer, with: converter, into: self.converted, error: &error),
                   error == nil else { return nil }
             converted = output
         }

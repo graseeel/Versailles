@@ -49,6 +49,9 @@ if ([string]::IsNullOrWhiteSpace($ReportUrl) -and $env:VERSAILLES_REPORT_URL) {
     $ReportUrl = $env:VERSAILLES_REPORT_URL
 }
 $ReportUrl = $ReportUrl.Trim()
+if ($ForRelease -and ($Configuration -ne "release" -or $BreakApp)) {
+    throw "[package-windows] ERROR: -ForRelease requires a release build without -BreakApp."
+}
 if ($ForRelease -and $ReportUrl -eq "") {
     throw "[package-windows] ERROR: a release package needs a report address. Pass -ReportUrl or set VERSAILLES_REPORT_URL (omit -ForRelease for a test build); nothing was built."
 }

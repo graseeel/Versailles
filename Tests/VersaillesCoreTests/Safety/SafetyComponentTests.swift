@@ -227,6 +227,15 @@ import VersaillesTestSupport
     #expect(output.report.categories.contains(.secureFieldValue))
 }
 
+@Test func strictModeRedactsAmountsBeginningWithCurrencySymbols() {
+    var configuration = PrivacyRedactionConfiguration.default
+    configuration.strictMode = true
+    let input = "$50.00 ou € 20,00 ou £30"
+    #expect(PrivacyRedactor(configuration: configuration).redactText(input).text ==
+        "<redacted:monetary-amount> ou <redacted:monetary-amount> ou <redacted:monetary-amount>")
+    #expect(PrivacyRedactor().redactText(input).text == input)
+}
+
 @Test func privacyRedactorStrictModeRedactsEmailAndPlansImageMasks() {
     var configuration = PrivacyRedactionConfiguration.default
     configuration.strictMode = true

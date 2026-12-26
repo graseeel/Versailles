@@ -7324,7 +7324,7 @@ public actor SessionCoordinator {
             } else {
                 await overlay.highlight(frame, style: style)
             }
-        } else if let point = Self.directPoint(for: step.action) {
+        } else if let point = Self.directPoint(for: step.action), !dependencies.executor.drawsPointer {
             await dependencies.overlay.showPointerIntent(at: point)
         }
 

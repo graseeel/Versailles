@@ -53,8 +53,7 @@ enum UncertainAnswer {
 
     /// `request` as it is compared, with "e-mail" in one word.
     private static func plain(_ request: String) -> String {
-        TextNormalizer.normalize(request).replacingOccurrences(of: #"\be[- ]mail"#, with: "email", options: .regularExpression)
-            .replacingOccurrences(of: grade, with: "", options: .regularExpression)
+        TextNormalizer.normalize(request).replacing(pattern: #"\be[- ]mail"#, with: "email").replacing(pattern: grade, with: "")
     }
 
     /// Whether `request` asks about an e-mail, a message, a file: what only the person's own things could answer.
@@ -63,7 +62,7 @@ enum UncertainAnswer {
         let words = TextNormalizer.words(text)
         let named = words.indices.filter { ownThings.contains(words[$0]) }
         guard !named.isEmpty else { return false }
-        let isGeneral = general.contains { text.range(of: $0, options: .regularExpression) != nil }
+        let isGeneral = general.contains(where: text.has(pattern:))
         return !(isGeneral && named.allSatisfy { $0 > 0 && anyOne.contains(words[$0 - 1]) })
     }
 
@@ -102,9 +101,8 @@ enum UncertainAnswer {
     /// one, nor what they ask to be searched on the web.
     static func isOfThePerson(_ request: String) -> Bool {
         let text = plain(request)
-        func has(_ pattern: String) -> Bool { text.range(of: pattern, options: .regularExpression) != nil }
         guard !SearchSites.saysTheWeb(request), !text.contains("google"), RequestHints.later(RequestHints.words(request)) == nil else { return false }
-        return (has(theirs) || has(mine) && has(askingOf) && !has(toBeWritten)) && !has(ofAnybody)
+        return (text.has(pattern: theirs) || text.has(pattern: mine) && text.has(pattern: askingOf) && !text.has(pattern: toBeWritten)) && !text.has(pattern: ofAnybody)
     }
 
     /// The search page for `request`; nil when the question is about the screen or the person's own things, carries what
@@ -178,7 +176,7 @@ enum UncertainAnswer {
 
     private static func matches(_ sentence: some StringProtocol, _ patterns: [String]) -> Bool {
         let plain = TextNormalizer.normalize(String(sentence))
-        return patterns.contains { plain.range(of: $0, options: .regularExpression) != nil }
+        return patterns.contains(where: plain.has(pattern:))
     }
 
     // MARK: - What "isso" is
@@ -284,13 +282,12 @@ enum UncertainAnswer {
     static func declines(_ text: String) -> Bool {
         // Only how it opens: "A capital é Camberra. A população não é algo que eu saiba" has an answer.
         let first = TextNormalizer.normalize(String(firstSentence(text))), all = TextNormalizer.normalize(text)
-        return declining.contains { first.range(of: $0, options: .regularExpression) != nil }
-            && all.range(of: answersAnyway, options: .regularExpression) == nil
+        return declining.contains(where: first.has(pattern:)) && !all.has(pattern: answersAnyway)
     }
 
     /// The same, and whatever else it says that it cannot do: nothing to tell whoever did not ask the assistant.
     static func refuses(_ text: String) -> Bool {
-        declines(text) || TextNormalizer.normalize(text).range(of: #"^(?:eu )?nao (?:consigo|posso)\b|^i (?:can ?t|cannot|can not)\b"#, options: .regularExpression) != nil
+        declines(text) || TextNormalizer.normalize(text).has(pattern: #"^(?:eu )?nao (?:consigo|posso)\b|^i (?:can ?t|cannot|can not)\b"#)
     }
 
     private static func firstSentence(_ text: String) -> Substring {

@@ -589,6 +589,40 @@ extension WindowsPillTests {
         #expect(outside == nil)
     }
 
+    @Test func pointerGuideKeepsTypingThroughALateClick() async {
+        let (updates, continuation) = AsyncStream.makeStream(of: Int.self)
+        let guide = WindowsPointerGuide(readCursor: { nil }, isReducedMotion: { true }) { _, _, mode in
+            continuation.yield(mode)
+        }
+        await guide.travel(to: Point(x: 10, y: 20))
+        await guide.beginTyping(near: nil)
+        await guide.click()
+        await guide.finish()
+        continuation.finish()
+        var modes: [Int] = []
+        for await mode in updates { modes.append(mode) }
+        #expect(modes == [1, 3, 0])
+    }
+
+    @Test func cancelledPointerTripDoesNotRaceToItsOldTarget() async {
+        let (updates, continuation) = AsyncStream.makeStream(of: Double.self)
+        let guide = WindowsPointerGuide(readCursor: { Point(x: 0, y: 0) }, isReducedMotion: { false }) { x, _, _ in
+            continuation.yield(x)
+        }
+        let old = Task { await guide.travel(to: Point(x: 1200, y: 0)) }
+        var positions = updates.makeAsyncIterator()
+        let first = await positions.next()
+        old.cancel()
+        await old.value
+        await guide.travel(to: Point(x: 0, y: 0))
+        continuation.finish()
+        var rest: [Double] = []
+        while let x = await positions.next() { rest.append(x) }
+        #expect(first != nil)
+        #expect(!rest.contains(1200))
+        #expect(rest.last == 0)
+    }
+
     /// T39: pointer guide starts from real cursor position and jumps without animation under reduced motion.
     @Test func pointerGuideStartsFromRealCursorAndRespectsReducedMotion() async {
         final class Recorder: @unchecked Sendable {

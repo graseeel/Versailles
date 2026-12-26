@@ -213,6 +213,38 @@ struct FasterActionsTests {
         #expect(guide.recordedCalls() == [.travel(Point(x: 650, y: 730)), .click, .finish])
     }
 
+    @Test(arguments: [true, false])
+    func onlyOneCursorShowsTheDestination(guided: Bool) async {
+        let point = Point(x: 200, y: 100)
+        let move = LoopTestFixtures.step(.moveMouse(to: point))
+        let overlay = LoopFakeOverlay()
+        let guide = FakePointerGuide()
+        let input = FakeInputDriver()
+        let reader = FakeAccessibilityReader(snapshots: [makeSnapshot()], frontmost: notes)
+        let coordinator = SessionCoordinator(dependencies: .init(
+            router: FakeTurnRouter { _, _ in .local(steps: [move]) },
+            gate: FakeStepGate(),
+            executor: executor(reader: reader, input: input, guide: guided ? guide : nil),
+            observer: FakeObserver(snapshot: makeSnapshot()),
+            voice: FakeVoiceIO(), overlay: overlay, journal: ActionJournal(), eventBus: EventBus()
+        ))
+        await coordinator.runTurn(transcript: LoopTestFixtures.transcript("mova"))
+        await coordinator.stop()
+        #expect(input.recordedPrimitives() == [.moveMouse(to: point)])
+        #expect(guide.recordedCalls() == (guided ? [.travel(point), .finish] : []))
+        #expect(await overlay.pointerIntents == (guided ? [] : [point]))
+    }
+
+    @Test func aReplacedTripCannotPulseAtTheNewDestination() async {
+        let guide = FakePointerGuide(holdTravel: true)
+        let pointer = StepPointer()
+        pointer.start(guide: guide, point: Point(x: 10, y: 20), pulse: true)
+        pointer.start(guide: guide, point: Point(x: 40, y: 50), pulse: true)
+        guide.releaseTravel()
+        await pointer.settle()
+        #expect(guide.recordedCalls().filter { $0 == .click }.count == 1)
+    }
+
     @Test func aCursorThatHasArrivedCostsNoCapWait() async {
         let trip = PointerTrip(guide: FakePointerGuide(), point: Point(x: 1, y: 2), pulse: true)
         await trip.settle()

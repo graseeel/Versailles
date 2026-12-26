@@ -91,7 +91,9 @@ extension WindowsSettings {
         }
         lines += [
             .row(FailureReportStrings.reportAction(preferredLanguages: languages),
-                 text("Veja tudo antes de copiar, salvar ou enviar.", "Review everything before copying, saving or sending.")),
+                 outside.reportSender == nil
+                     ? text("Veja tudo antes de copiar ou salvar.", "Review everything before copying or saving.")
+                     : text("Veja tudo antes de copiar, salvar ou enviar.", "Review everything before copying, saving or sending.")),
             .button("privacy.report", text("Abrir", "Open")),
             .group(text("O que ele pode ler", "What it may read")),
             .row(text("Usar o histórico do navegador", "Use browser history"),

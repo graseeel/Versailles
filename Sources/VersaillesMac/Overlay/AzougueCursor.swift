@@ -92,6 +92,10 @@ enum AzougueArt {
 public final class AzougueCursor {
     public static let defaultScale: CGFloat = 1.5
 
+    final class CursorView: NSView {
+        override var isFlipped: Bool { true }
+    }
+
     private final class CursorPanel: NSPanel {
         override var canBecomeKey: Bool { false }
         override var canBecomeMain: Bool { false }
@@ -172,7 +176,7 @@ public final class AzougueCursor {
             created.level = .screenSaver
             created.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
 
-            let host = NSView(frame: CGRect(origin: .zero, size: layout.size))
+            let host = CursorView(frame: CGRect(origin: .zero, size: layout.size))
             host.wantsLayer = true
             host.layer?.isGeometryFlipped = true
             host.layer?.addSublayer(sprite)

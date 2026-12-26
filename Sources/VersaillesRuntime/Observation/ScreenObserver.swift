@@ -509,6 +509,13 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         return pageScans[document]?.latest ?? first
     }
 
+    /// Reads the whole tree of the document in front, beside the observation and without delaying it.
+    private func lookForInstructions(in snapshot: AccessibilitySnapshot) {
+        documentInFront = ScreenDocument(snapshot: snapshot)
+        startPageScanIfNeeded(for: snapshot)
+        goOnWithPageScan()
+    }
+
     private func startPageScanIfNeeded(for snapshot: AccessibilitySnapshot) {
         guard !stopped, let baseQuery = configuration.pageScanQuery else { return }
         let document = ScreenDocument(snapshot: snapshot)
@@ -822,12 +829,13 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
     private static let lookInterval = Duration.milliseconds(30)
     private static let leastLookInterval = Duration.milliseconds(15)
 
-    /// The application in front, its window and the focus. Nil when nobody is known to be in front.
-    private func look(asking signs: (@Sendable () async -> [ElementSigns?])? = nil) async -> ScreenLook? {
+    /// The application in front, its window and the focus. Nil when nobody is known to be in front, or it is not the one
+    /// `expected`: then nothing is asked of it.
+    private func look(expecting expected: Int32? = nil, asking signs: (@Sendable () async -> [ElementSigns?])? = nil) async -> ScreenLook? {
         beginReading()
         defer { endReading() }
         guard let front = try? await accessibilityReader.frontmostApplication(),
-              front.pid != configuration.ownProcessID else { return nil }
+              front.pid != configuration.ownProcessID, expected == nil || front.pid == expected else { return nil }
         var look = ScreenLook(pid: front.pid)
         if let tree = try? await accessibilityReader.snapshot(AccessibilityQuery(shortCheckOf: front)), tree.app.pid == front.pid {
             look.windowTitle = tree.windowTitle
@@ -1244,17 +1252,19 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         let app = brought.app
         // Listened to from now on, so that a window it opens meanwhile is heard; it ends with the request, like the others.
         observeChanges(of: app)
+        let listener = accessibilityMonitors[app.pid]?.task
         // Its page is waited for anyway: a reading now would be thrown away.
         guard brought.needsOnlyFocus || !KnownApplications.isBrowser(app.bundleID) else { return nil }
         let heard = heardChanges
         func windowsCameOrWent() -> Bool {
             recentChanges.contains { $0.number > heard && [.windowCreated, .windowClosed].contains($0.kind) }
         }
-        let readsFrom = brought.wasRunning ? startedAt : startedAt.advanced(by: configuration.quietAfterLaunch)
-        func isQuiet() -> Bool {
-            clock.now >= readsFrom && accessibilityReader.observesChanges(of: app) == true
-                && contentChangedAt[app.pid].map { $0.advanced(by: configuration.quietAfterChange) <= clock.now } ?? true
+        /// Listened to all along, it announced nothing after `instant`. What was heard goes when the request ends.
+        func isQuiet(since instant: ContinuousClock.Instant) -> Bool {
+            accessibilityMonitors[app.pid]?.task == listener && accessibilityReader.observesChanges(of: app) == true
+                && contentChangedAt[app.pid].map { $0 <= instant } ?? true
         }
+        let readsFrom = brought.wasRunning ? startedAt : startedAt.advanced(by: configuration.quietAfterLaunch)
         let steadyTime = brought.needsOnlyFocus ? Self.steadyTime : configuration.quietAfterChange
         let ceiling = startedAt.advanced(by: configuration.settleTimeout)
         var window: ScreenLook?
@@ -1262,7 +1272,9 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         while clock.now < ceiling {
             try Task.checkCancellation()
             let lookedAt = clock.now
-            if brought.needsOnlyFocus || isQuiet(), let found = await look(), found.pid == app.pid {
+            let mayRead = brought.needsOnlyFocus
+                || (lookedAt >= readsFrom && isQuiet(since: lookedAt.advanced(by: .zero - configuration.quietAfterChange)))
+            if mayRead, let found = await look(expecting: app.pid) {
                 guard found.windowFrame != nil, !windowsCameOrWent(), window?.isSameWindow(as: found) ?? true else { return nil }
                 window = found
                 // A reading started now must end by the ceiling: what is not ready by then is read there.
@@ -1270,7 +1282,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
                 if found.focus != nil || !brought.needsOnlyFocus, clock.now.advanced(by: readTime) <= ceiling {
                     let observation = try await captureSnapshotBody(
                         kind: .reobserve, operationStartedAt: startedAt, settleDuration: startedAt.duration(to: clock.now),
-                        settleEvidence: .ready, staleFrameSequence: staleFrameSequence, wantsPicture: picture)
+                        settleEvidence: .ready, staleFrameSequence: staleFrameSequence, wantsPicture: picture, mayBeGivenUp: true)
                     let epoch = invalidationEpoch
                     // No element of it may be acted on until the look after it agrees.
                     latestGenerationInvalidated = true
@@ -1280,10 +1292,11 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
                     let after = await look()
                     try Task.checkCancellation()
                     guard epoch == invalidationEpoch else { throw CancellationError() }
-                    let staysAsRead = brought.needsOnlyFocus || contentChangedAt[app.pid].map { $0 < lookedAt } ?? true
+                    let staysAsRead = brought.needsOnlyFocus || isQuiet(since: lookedAt)
                     if after == found, staysAsRead, !windowsCameOrWent(), observation.update.snapshot.app.pid == app.pid,
                        observation.update.snapshot.windowTitle == found.windowTitle {
                         latestGenerationInvalidated = false
+                        lookForInstructions(in: observation.update.snapshot)
                         return observation
                     }
                     if let after, after.pid == app.pid, !after.isSameWindow(as: found) { return nil }
@@ -1292,7 +1305,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
                     if !brought.needsOnlyFocus, readings == 2 { return nil }
                 }
             }
-            try await clock.sleep(for: Self.readinessPoll)
+            try await clock.sleep(for: min(Self.readinessPoll, maxDuration(clock.now.duration(to: ceiling), .zero)))
         }
         return nil
     }
@@ -1542,7 +1555,8 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         settleEvidence: ObservationSettleEvidence?,
         staleFrameSequence: UInt64?,
         query: AccessibilityQuery? = nil,
-        wantsPicture: Bool = true
+        wantsPicture: Bool = true,
+        mayBeGivenUp: Bool = false
     ) async throws -> ScreenObservation {
         beginReading()
         defer { endReading() }
@@ -1567,10 +1581,8 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         defer { picture?.cancel() }
         let rawSnapshot = try await accessibilityReader.snapshot(query ?? configuration.snapshotQuery)
         let treeDuration = snapshotStarted.duration(to: clock.now)
-        // The document's whole tree is read once, beside this observation and without delaying it.
-        documentInFront = ScreenDocument(snapshot: rawSnapshot)
-        startPageScanIfNeeded(for: rawSnapshot)
-        goOnWithPageScan()
+        // The document's whole tree is read once: as it is in a reading that counts, not in one that may be given up.
+        if !mayBeGivenUp { lookForInstructions(in: rawSnapshot) }
         var frontmost = await frontmostLookup.value()
         let frontAtStart = frontmost
         if case let .ownProcess(own) = frontmost, rawSnapshot.app.pid != own.pid {

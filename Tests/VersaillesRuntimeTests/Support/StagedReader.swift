@@ -21,6 +21,9 @@ final class StagedReader: AccessibilityReader, @unchecked Sendable {
         var others: [ScreenElement] = []
         /// Whether the window has something in it yet.
         var isFilled = true
+        /// The reading ran out of time before the end of the window.
+        var isCutShort = false
+        var pageFingerprint: UInt64?
         var announces = true
     }
 
@@ -80,6 +83,7 @@ final class StagedReader: AccessibilityReader, @unchecked Sendable {
         var snapshot = AccessibilitySnapshot(app: front, windowTitle: scene.window == nil ? nil : scene.title, elements: elements,
                                              capturedAt: Date(), focusedElement: scene.focus?.id)
         snapshot.windowIdentity = scene.identity
+        (snapshot.truncated, snapshot.pageFingerprint) = (scene.isCutShort, scene.pageFingerprint)
         return snapshot
     }
     func focusedElementNow(in app: AppRef) async throws -> ScreenElement? {

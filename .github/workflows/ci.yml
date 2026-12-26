@@ -23,19 +23,45 @@ jobs:
     # edit this file, though, so read the workflow changes of an outside one before approving its run.
     runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MACOS_RUNNER || 'xcode-27' }}
     timeout-minutes: 40
+    env:
+      # A pull request starts from the build main left, and compiles only what is different. These two make the build
+      # compare the content of the files: after a checkout every file has a new date, and all of them would look changed.
+      FileSystemMode: checksum-only
+      SWIFT_FLAGS: -Xswiftc -warnings-as-errors -Xswiftc -enable-incremental-file-hashing
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode 27.3
         run: |
           sudo xcode-select -s /Applications/Xcode_27.3.app
           swift --version
+      # Another compiler, folder, flag or Package.swift means another key, so the build starts from nothing.
+      - name: Name the build to keep
+        id: kept
+        run: |
+          set -o pipefail
+          what=$({ swift --version 2>&1; xcodebuild -version; uname -m; pwd; echo "$FileSystemMode $SWIFT_FLAGS"; cat Package.swift; } | shasum -a 256 | cut -c1-16)
+          echo "name=build-1-mac-$what-" >> "$GITHUB_OUTPUT"
+      - name: Bring the build of main
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
+        with:
+          path: .build
+          key: ${{ steps.kept.outputs.name }}${{ github.event.pull_request.base.sha }}
+          restore-keys: ${{ steps.kept.outputs.name }}
       - name: Check portable imports
         run: ./scripts/check-portable.sh
-      - name: Build
-        run: swift build -Xswiftc -warnings-as-errors
+      # On main everything is always compiled from nothing: what main keeps never comes from an older build.
+      - name: Build the app and the tests
+        run: swift build --build-tests $SWIFT_FLAGS
+      - name: Keep the build for the pull requests
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: .build
+          key: ${{ steps.kept.outputs.name }}${{ github.sha }}
       # Which tests stay out of the runner, and why, is in the script.
       - name: Test
-        run: ./scripts/test.sh
+        run: ./scripts/test.sh --skip-build
 
   linux-portable:
     name: Linux portable build and tests

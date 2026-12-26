@@ -376,16 +376,11 @@ private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
     }
 
     func readAhead(_ window: [Float], words: PersonalWords, progress: ParakeetProgress) async throws {
-        let next = progress.count
-        var state = try DecoderState()
-        let list = list(words)
-        if let carried: ParakeetCarriedState = progress.resume(by: .init(load: loadID, words: words), over: nil) {
-            state = try DecoderState(carried)
-        }
-        // What was kept was let go, and `window` is not the first one: the session starts over.
-        guard progress.count == next else { return }
+        let list = list(words), reader = ParakeetWindowReader(load: loadID, words: words)
+        guard var state = try progress.resumeAhead(by: reader, from: DecoderState(), DecoderState.init(_:)) else { return }
         try await ParakeetWindowing.decodeNextWindow(
-            of: progress, fingerprint: { _ in ParakeetWindowing.fingerprint(window[...]) }, decoder: { try state.carried() }
+            after: progress.windows, of: progress,
+            fingerprint: { _ in ParakeetWindowing.fingerprint(window[...]) }, decoder: { try state.carried() }
         ) { _, startFrame in
             try await runWindow(window[...], isLast: false, startFrame: startFrame, list: list, state: &state)
         }
@@ -396,9 +391,8 @@ private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
         let samples = ParakeetReading.filledToOneSecond(input)
         var state = try DecoderState()
         let list = list(words)
-        if let carried: ParakeetCarriedState = progress.resume(by: .init(load: loadID, words: words), over: samples) {
-            state = try DecoderState(carried)
-        }
+        let reader = ParakeetWindowReader(load: loadID, words: words)
+        state = progress.resume(by: reader, over: samples, DecoderState.init(_:)) ?? state
         let merged = try await ParakeetWindowing.decodeUtterance(
             totalSamples: samples.count, progress: progress,
             fingerprint: { ParakeetWindowing.fingerprint(samples[$0]) }, decoder: { try state.carried() }

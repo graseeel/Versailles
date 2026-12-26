@@ -35,20 +35,38 @@ extension ParakeetProgress {
 
     var count: Int { windows.pieces.count }
 
-    /// What the decoder carries into the first window not read yet, for `reader` to go on from there; nil to start from
-    /// the first one. What was kept is only used when it is what `reader` would find again at the start of `samples` (nil:
-    /// the audio is not at hand, and the final compares it). On any doubt it is let go and everything is read, as if
-    /// nothing had been: the worst is the time it takes, never another word.
-    func resume<State: Sendable>(by reader: ParakeetWindowReader, over samples: [Float]?) -> State? {
+    /// The state to go on with in the first window not read yet, which `rebuild` makes from what the decoder carried there;
+    /// nil to start from the first one. What was kept is only used when it is what `reader` would find again at the start
+    /// of `samples`. On any doubt it is let go and everything is read, as if nothing had been: the worst is the time it
+    /// takes, never another word.
+    func resume<Carried: Sendable, State>(
+        by reader: ParakeetWindowReader, over samples: [Float], _ rebuild: (Carried) throws -> State
+    ) -> State? {
         let read = windows
-        if !read.pieces.isEmpty, read.reader == reader, let state = read.decoder as? State,
-           samples.map(read.wasRead(from:)) ?? true { return state }
+        if read.wasRead(from: samples), let state = read.state(for: reader, rebuild) { return state }
         windows = ParakeetReadWindows(reader: reader)
         return nil
+    }
+
+    /// The state to read the next window with, `first` when it is the first one; nil when it is not to be read now. What
+    /// another load read is let go, and whoever listens starts over. What this one read and cannot go on from stays, and
+    /// the final reads all of it: let go here, it would be read again and again.
+    func resumeAhead<Carried: Sendable, State>(
+        by reader: ParakeetWindowReader, from first: State, _ rebuild: (Carried) throws -> State
+    ) -> State? {
+        let read = windows
+        if !read.pieces.isEmpty, read.reader == reader { return read.state(for: reader, rebuild) }
+        windows = ParakeetReadWindows(reader: reader)
+        return read.pieces.isEmpty ? first : nil
     }
 }
 
 private extension ParakeetReadWindows {
+    func state<Carried: Sendable, State>(for reader: ParakeetWindowReader, _ rebuild: (Carried) throws -> State) -> State? {
+        guard !pieces.isEmpty, self.reader == reader, let carried = decoder as? Carried else { return nil }
+        return try? rebuild(carried)
+    }
+
     func wasRead(from samples: [Float]) -> Bool {
         audio.count == pieces.count && audio.indices.allSatisfy { index in
             let range = ParakeetWindowing.window(index)
@@ -118,34 +136,37 @@ enum ParakeetWindowing {
         runWindow: (_ range: Range<Int>, _ isLast: Bool, _ startFrame: Int) async throws -> ParakeetWindowDecoding
     ) async throws -> [ParakeetGlobalToken] {
         guard let last = windows(totalSamples: totalSamples).last else { return [] }
-        while window(progress.count).upperBound < totalSamples {
-            try await decodeNextWindow(of: progress, fingerprint: fingerprint, decoder: decoder) {
+        var read = progress.windows
+        while window(read.pieces.count).upperBound < totalSamples {
+            read = try await decodeNextWindow(after: read, of: progress, fingerprint: fingerprint, decoder: decoder) {
                 try await runWindow($0, false, $1)
             }
         }
         try Task.checkCancellation()
-        let read = progress.windows
         let output = try await runWindow(last, true, startFrame(previousTimeJump: read.timeJump))
         return mergeAll(read.pieces + [placed(output.tokens, in: last)])
     }
 
-    /// Reads one more window, which has audio after it, and keeps it in `progress`.
-    static func decodeNextWindow(
+    /// Reads the window after the ones in `read`, which has audio after it, and keeps it in `progress` if anyone else can
+    /// go on from there.
+    @discardableResult static func decodeNextWindow(
+        after read: ParakeetReadWindows,
         of progress: ParakeetProgress,
         fingerprint: (Range<Int>) -> Int?,
         decoder: () throws -> (any Sendable)?,
         runWindow: (_ range: Range<Int>, _ startFrame: Int) async throws -> ParakeetWindowDecoding
-    ) async throws {
+    ) async throws -> ParakeetReadWindows {
         try Task.checkCancellation()
-        var read = progress.windows
+        var read = read
         let range = window(read.pieces.count)
         let output = try await runWindow(range, startFrame(previousTimeJump: read.timeJump))
         read.pieces.append(placed(output.tokens, in: range))
         read.audio.append(fingerprint(range))
         read.timeJump = output.timeJump
-        // Nobody can go on from a state that cannot be kept, but this reading still has its own.
+        // A state that cannot be kept is no reason to fail: this reading still has its own.
         read.decoder = try? decoder()
-        progress.windows = read
+        if read.decoder != nil { progress.windows = read }
+        return read
     }
 
     private static func placed(_ tokens: [ParakeetTimedToken], in window: Range<Int>) -> [ParakeetGlobalToken] {

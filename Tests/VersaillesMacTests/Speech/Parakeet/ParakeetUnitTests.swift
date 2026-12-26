@@ -225,12 +225,13 @@ struct ParakeetUnitTests {
         await #expect(throws: (any Error).self) { _ = try await reading.value }
         #expect(progress.count == 1)
         #expect(try await reader.read(audio, words: PersonalWords(), progress: progress).text == WindowedReader().read(audio).text)
-        #expect(reader.started.dropFirst(2) == ParakeetWindowing.windows(totalSamples: audio.count).dropFirst())
+        // After a failure the model is loaded again, and that one reads all of it.
+        #expect(Array(reader.started.dropFirst(2)) == Array(ParakeetWindowing.windows(totalSamples: audio.count).dropFirst(cancelled ? 1 : 0)))
     }
 
     enum Doubt: CaseIterable, Sendable {
         case anotherSound, oneSampleOff, oneSampleLater, endingWithAWindow, otherWords, loadedAgain
-        case noState, oneWindowTooMany, notCompared, readOutOfPlace
+        case noState, notRebuilt, oneWindowTooMany, notCompared, readOutOfPlace
     }
 
     /// What was kept is only used when it is what this model, with these words, would find again in this audio. On any
@@ -248,6 +249,7 @@ struct ParakeetUnitTests {
         case .otherWords: words = PersonalWords(["GitHub"])
         case .loadedAgain: reader.loadAgain()
         case .noState: progress.windows.decoder = nil
+        case .notRebuilt: reader.stopRebuilding()
         case .oneWindowTooMany: progress.windows.pieces.append([])
         case .notCompared: progress.windows.audio[1] = nil
         case .readOutOfPlace:
@@ -271,7 +273,7 @@ struct ParakeetUnitTests {
             decoder: { throw VersaillesError.providerUnavailable("test") }
         ) { _, _, _ in .init(tokens: [.init(id: 1, frame: 100, probability: 1)], timeJump: 0) }
         #expect(!pieces.isEmpty)
-        #expect(progress.count == 1 && progress.windows.decoder == nil)
+        #expect(progress.count == 0)
     }
 
     /// Core ML may give an array with gaps between the rows: here two rows of three, four apart.

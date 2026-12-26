@@ -246,7 +246,7 @@ actor ParakeetSpeechSession: SpeechToTextSession {
     private var aheadTask: Task<Void, Never>?
     /// How much audio there has to be before the next one is looked at.
     private var samplesBeforeNextAhead = 0
-    /// How many of them came to nothing in this utterance.
+    /// How many of them failed in this utterance.
     private var aheadMisses = 0
     /// Samples already covered by the last partial (or found silent).
     private var samplesAtLastPartial = 0
@@ -324,9 +324,9 @@ actor ParakeetSpeechSession: SpeechToTextSession {
             // One that fails is read by the final, which says so if it fails too.
             let took = await clock.measure { try? await windowed.readAhead(window, words: words, progress: progress) }
             self.aheadTask = nil
-            guard windowed.nextWindow(after: progress).lowerBound > range.lowerBound else {
-                // The model failed, or is not the one that read the others and they were let go. Tried once more, after as
-                // long as a window lasts; then all that is missing is left to the final.
+            guard windowed.nextWindow(after: progress) != range else {
+                // Tried once more, after as long as a window lasts; then all that is missing is left to the final. Another
+                // load of the model, which starts over from the first window, is not a failure.
                 self.aheadMisses += 1
                 self.samplesBeforeNextAhead = start + range.count
                 return

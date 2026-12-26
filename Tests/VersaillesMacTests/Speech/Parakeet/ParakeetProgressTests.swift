@@ -141,34 +141,63 @@ struct ParakeetProgressTests {
         #expect(reader.started.count == 4)
     }
 
-    /// Each failure loads the model again: after two, all that is missing is left to the final.
-    @Test func afterTwoFailuresNothingMoreIsReadAhead() async throws {
-        let reader = WindowedReader(failing: [0, 1]), session = session(reader), audio = WindowedReader.voice(60 * Self.second)
+    /// How many windows were begun by the end of each second: from `counts[n].0` seconds on, `counts[n].1`. One more than
+    /// that, or one sooner, and it fails.
+    private func say(_ audio: [Float], to session: ParakeetSpeechSession, _ reader: WindowedReader, counts: [(Int, Int)],
+                     after: (Int) -> Void = { _ in }) async throws {
         try await say(audio, to: session) { said in
-            let tried = said <= Self.window ? 0 : said < 30 * Self.second ? 1 : 2
-            try await waitUntil("\(tried) windows begin") { reader.started.count >= tried } trying: { try await nudge(session) }
+            let begun = counts.last { $0.0 * Self.second <= said }?.1 ?? 0
+            try await waitUntil("\(begun) windows begin by \(said / Self.second) s") { reader.started.count >= begun } trying: {
+                try await nudge(session)
+            }
             try await settle(session)
-            #expect(reader.started.count == tried, "\(said / Self.second) s")
+            #expect(reader.started.count == begun, "\(said / Self.second) s")
+            after(said / Self.second)
         }
+    }
+
+    /// The model left during a long silence, three times. Each time the one that comes back lets go of what the other read
+    /// and reads it at once: it is not a failure.
+    @Test func aModelLoadedAgainStartsOverAtOnceHoweverManyTimes() async throws {
+        let reader = WindowedReader(), session = session(reader), audio = WindowedReader.voice(60 * Self.second)
+        // The second window ends at 27.8 s, the third at 40.6 s and the fourth at 53.5 s.
+        try await say(audio, to: session, reader, counts: [(15, 1), (28, 3), (41, 6), (54, 10)]) {
+            if [16, 29, 42].contains($0) { reader.loadAgain() }
+        }
+        try await session.finishInput()
+        #expect(try await finals(session).map(\.text) == [whole(audio).text])
+        let windows = ParakeetWindowing.windows(totalSamples: audio.count)
+        #expect(reader.started == Array(windows[..<1] + windows[..<2] + windows[..<3] + windows))
+    }
+
+    /// A failure costs the model, and what it read: 14.9 s later the next one starts over and catches up.
+    @Test func afterAFailureWithWindowsReadTheNextModelReadsThemAgain() async throws {
+        let reader = WindowedReader(failing: [1]), session = session(reader), audio = WindowedReader.voice(60 * Self.second)
+        try await say(audio, to: session, reader, counts: [(15, 1), (28, 2), (43, 5), (54, 6)])
         try await session.finishInput()
         #expect(try await finals(session).map(\.text) == [whole(audio).text])
         #expect(Array(reader.started.dropFirst(2)) == ParakeetWindowing.windows(totalSamples: audio.count))
     }
 
-    /// The model left during a long silence. The one that comes back lets go of the window the other read, waits for as
-    /// long as one lasts and reads all of them.
-    @Test func aModelLoadedAgainStartsOver() async throws {
-        let reader = WindowedReader(), session = session(reader), audio = WindowedReader.voice(60 * Self.second)
-        try await say(audio, to: session) { said in
-            if said == 16 * Self.second {
-                try await wait(for: 1, reader, session)
-                reader.loadAgain()
-            }
-            if said > 43 * Self.second { try await wait(for: 1 + ended(said), reader, session) } else { try await settle(session) }
+    /// Nothing is read again and again when nobody can go on from what was read: a state that is not kept is tried twice,
+    /// and one that nothing can be made from is not read a second time.
+    @Test(arguments: [false, true]) func whatNobodyCanGoOnFromIsLeftToTheFinal(isKept: Bool) async throws {
+        let reader = WindowedReader(keepsState: isKept), session = session(reader), audio = WindowedReader.voice(60 * Self.second)
+        try await say(audio, to: session, reader, counts: isKept ? [(15, 1)] : [(15, 1), (30, 2)]) {
+            if $0 == 16 { reader.stopRebuilding() }
         }
         try await session.finishInput()
         #expect(try await finals(session).map(\.text) == [whole(audio).text])
-        #expect(reader.started == [ParakeetWindowing.window(0)] + ParakeetWindowing.windows(totalSamples: audio.count))
+        #expect(Array(reader.started.dropFirst(isKept ? 1 : 2)) == ParakeetWindowing.windows(totalSamples: audio.count))
+    }
+
+    /// Each failure loads the model again: after two, all that is missing is left to the final.
+    @Test func afterTwoFailuresNothingMoreIsReadAhead() async throws {
+        let reader = WindowedReader(failing: [0, 1]), session = session(reader), audio = WindowedReader.voice(60 * Self.second)
+        try await say(audio, to: session, reader, counts: [(15, 1), (30, 2)])
+        try await session.finishInput()
+        #expect(try await finals(session).map(\.text) == [whole(audio).text])
+        #expect(Array(reader.started.dropFirst(2)) == ParakeetWindowing.windows(totalSamples: audio.count))
     }
 
     /// A microphone forgotten open does not keep the model reading for as long as it stays so.

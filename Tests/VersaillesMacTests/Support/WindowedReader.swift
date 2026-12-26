@@ -25,7 +25,8 @@ func waitUntil(
 /// piece depends on every sample before it, on the person's words and on whether the audio goes on, so a window left out,
 /// read out of turn or gone on from the wrong place changes the text. Counts the windows it reads.
 ///
-/// The window number `n` it reads (from 0) waits for `release(n)` when it is in `held`, and throws when it is in `failing`.
+/// The window number `n` it reads (from 0) waits for `release(n)` when it is in `held`, and throws when it is in `failing`,
+/// after which the model is another load of it, as in the app.
 final class WindowedReader: ParakeetWindowReading, ParakeetRuntime {
     private struct Log {
         var started: [Range<Int>] = []
@@ -36,6 +37,7 @@ final class WindowedReader: ParakeetWindowReading, ParakeetRuntime {
         var released: Set<Int> = []
         weak var progress: ParakeetProgress?
         var load = UUID()
+        var rebuilds = true
     }
 
     private final class Decoder: @unchecked Sendable {
@@ -46,10 +48,13 @@ final class WindowedReader: ParakeetWindowReading, ParakeetRuntime {
     private let log = OSAllocatedUnfairLock(initialState: Log())
     private let held: Set<Int>
     private let failing: Set<Int>
+    private let keepsState: Bool
     private let cost: Duration
     private let clock: RecordingClock
 
-    init(held: Set<Int> = [], failing: Set<Int> = [], cost: Duration = .zero, clock: RecordingClock = RecordingClock()) {
+    init(held: Set<Int> = [], failing: Set<Int> = [], keepsState: Bool = true,
+         cost: Duration = .zero, clock: RecordingClock = RecordingClock()) {
+        self.keepsState = keepsState
         self.held = held
         self.failing = failing
         self.cost = cost
@@ -64,8 +69,11 @@ final class WindowedReader: ParakeetWindowReading, ParakeetRuntime {
     func isHeld(_ index: Int) -> Bool { log.withLock { $0.gates[index] != nil } }
     /// As when the model leaves the memory and comes back.
     func loadAgain() { log.withLock { $0.load = UUID() } }
-    private func decoder(after progress: ParakeetProgress, words: PersonalWords, over samples: [Float]?) -> Decoder {
-        Decoder(progress.resume(by: .init(load: log.withLock { $0.load }, words: words), over: samples) ?? 1)
+    /// From here on, nothing can be made from what the decoder carried.
+    func stopRebuilding() { log.withLock { $0.rebuilds = false } }
+    private func rebuild(_ value: UInt32) throws -> Decoder {
+        guard log.withLock({ $0.rebuilds }) else { throw VersaillesError.providerUnavailable("test") }
+        return Decoder(value)
     }
     /// Before the window begins too: it will not wait.
     func release(_ index: Int) {
@@ -87,10 +95,11 @@ final class WindowedReader: ParakeetWindowReading, ParakeetRuntime {
     }
 
     func read(_ samples: [Float], words: PersonalWords, progress: ParakeetProgress) async throws -> ParakeetReading {
-        let decoder = self.decoder(after: progress, words: words, over: samples)
+        let reader = ParakeetWindowReader(load: log.withLock { $0.load }, words: words)
+        let decoder = progress.resume(by: reader, over: samples, rebuild) ?? Decoder(1)
         let pieces = try await ParakeetWindowing.decodeUtterance(
             totalSamples: samples.count, progress: progress,
-            fingerprint: { ParakeetWindowing.fingerprint(samples[$0]) }, decoder: { decoder.value }
+            fingerprint: { ParakeetWindowing.fingerprint(samples[$0]) }, decoder: { self.keepsState ? decoder.value : nil }
         ) { range, isLast, startFrame in
             try await self.decode(samples[range], at: range, isLast: isLast, startFrame: startFrame, words: words, decoder: decoder)
         }
@@ -104,10 +113,11 @@ final class WindowedReader: ParakeetWindowReading, ParakeetRuntime {
 
     func readAhead(_ window: [Float], words: PersonalWords, progress: ParakeetProgress) async throws {
         log.withLock { $0.progress = progress }
-        let next = progress.count, decoder = self.decoder(after: progress, words: words, over: nil)
-        guard progress.count == next else { return }
+        let reader = ParakeetWindowReader(load: log.withLock { $0.load }, words: words)
+        guard let decoder = progress.resumeAhead(by: reader, from: Decoder(1), rebuild) else { return }
         try await ParakeetWindowing.decodeNextWindow(
-            of: progress, fingerprint: { _ in ParakeetWindowing.fingerprint(window[...]) }, decoder: { decoder.value }
+            after: progress.windows, of: progress,
+            fingerprint: { _ in ParakeetWindowing.fingerprint(window[...]) }, decoder: { self.keepsState ? decoder.value : nil }
         ) { range, startFrame in
             #expect(window.count == range.count)
             return try await self.decode(window[...], at: range, isLast: false, startFrame: startFrame, words: words, decoder: decoder)
@@ -157,7 +167,10 @@ final class WindowedReader: ParakeetWindowReading, ParakeetRuntime {
         }
         // The end of the window is where a cancellation or a failure hurts most: all of it was already decoded.
         try Task.checkCancellation()
-        if failing.contains(index) { throw VersaillesError.providerUnavailable("test") }
+        if failing.contains(index) {
+            loadAgain()
+            throw VersaillesError.providerUnavailable("test")
+        }
         log.withLock { $0.ended += 1 }
         return .init(tokens: tokens, timeJump: isLast ? 0 : frame - frameCount)
     }

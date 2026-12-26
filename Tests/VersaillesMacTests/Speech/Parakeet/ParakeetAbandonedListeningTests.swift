@@ -15,6 +15,7 @@ private struct QuietRuntime: ParakeetRuntime {
 private final class HeldLoads: @unchecked Sendable {
     private let lock = NSLock()
     private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var isReleased = false
     private var count = 0
     /// How many loads are held until `release`; later ones end at once.
     private let held: Int
@@ -30,7 +31,12 @@ private final class HeldLoads: @unchecked Sendable {
         }
         if mustWait {
             await withCheckedContinuation { continuation in
-                lock.withLock { waiting.append(continuation) }
+                // Between `started` going up and this line it may have been released already.
+                let mustWait = lock.withLock { () -> Bool in
+                    if !isReleased { waiting.append(continuation) }
+                    return !isReleased
+                }
+                if !mustWait { continuation.resume() }
             }
         }
         try Task.checkCancellation()
@@ -40,6 +46,7 @@ private final class HeldLoads: @unchecked Sendable {
     func release() {
         let continuations = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
             defer { waiting.removeAll() }
+            isReleased = true
             return waiting
         }
         for continuation in continuations { continuation.resume() }

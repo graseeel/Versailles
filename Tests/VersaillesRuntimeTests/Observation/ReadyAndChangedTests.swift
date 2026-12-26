@@ -48,7 +48,8 @@ private struct Stage {
         let started = time.now
         let action = Action.openApplication(name: "App")
         let observation = try await time.run {
-            bringing ? try await observer.reobserveDetailed(after: action, picture: false, bringing: app)
+            bringing ? try await observer.reobserveDetailed(
+                after: action, picture: false, bringing: BroughtApplication(app: app, wasRunning: true, needsOnlyFocus: true))
                 : try await observer.reobserveDetailed(after: action, picture: false)
         }
         return (observation, started.duration(to: time.now))

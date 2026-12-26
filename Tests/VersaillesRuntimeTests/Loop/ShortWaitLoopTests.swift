@@ -17,13 +17,15 @@ private final class Times: @unchecked Sendable {
 /// "Abre X e calcula…": the key after the opening goes out as soon as the application is ready.
 @Suite("Between opening and the next key", .timeLimit(.minutes(5)))
 struct OpenThenKeyTests {
-    private func gap(wasRunning: Bool?, hasWindow: Bool = true) async throws -> (Duration, String?) {
+    private func gap(
+        wasRunning: Bool?, hasWindow: Bool = true, isPage: Bool = true, origin: ActionOrigin = .fastPath
+    ) async throws -> (Duration, String?) {
         let time = SteppedObservationClock()
         let started = time.now
         let focus = ScreenElement(id: ElementID(rawValue: "focus"), role: .group, rawRole: "AXGroup",
                                   frame: Rect(x: 10, y: 10, width: 100, height: 40), isFocused: true, app: calculator)
         let window = Rect(x: 0, y: 0, width: 300, height: 400)
-        let reader = StagedReader(.init(front: calculator, title: "Velha", window: window, focus: focus), clock: time)
+        let reader = StagedReader(.init(front: calculator, title: "Velha", window: window, focus: focus, isPage: isPage), clock: time)
         var configuration = ScreenObserverConfiguration(ownProcessID: -1, frontmostLookupTimeout: .seconds(60))
         configuration.notificationsEndWait = false
         configuration.pageScanQuery = nil // read in the background: here it would only move the clock
@@ -51,7 +53,7 @@ struct OpenThenKeyTests {
             return .allow
         }
         let coordinator = SessionCoordinator(dependencies: SessionCoordinator.Dependencies(
-            router: FakeTurnRouter { _, _ in .local(steps: steps.map { LoopTestFixtures.step($0, origin: .fastPath) }, spokenReply: nil) },
+            router: FakeTurnRouter { _, _ in .local(steps: steps.map { LoopTestFixtures.step($0, origin: origin) }, spokenReply: nil) },
             gate: gate, executor: executor, observer: observer, voice: FakeVoiceIO(),
             overlay: LoopFakeOverlay(), journal: ActionJournal(), eventBus: EventBus()))
         await time.run { await coordinator.runTurn(transcript: LoopTestFixtures.transcript("abre as contas e limpa")) }
@@ -72,6 +74,15 @@ struct OpenThenKeyTests {
             #expect(gap >= .milliseconds(450), "\(gap)")
             #expect(title == "Nova")
         }
+    }
+
+    @Test("one just started, and a step a model chose, go on once the window says nothing more", arguments: [
+        (false, ActionOrigin.fastPath, 340), (false, .planner, 340), (true, .planner, 160),
+    ])
+    func goesOnOnceTheWindowIsQuiet(wasRunning: Bool, origin: ActionOrigin, limit: Int) async throws {
+        let (gap, title) = try await gap(wasRunning: wasRunning, isPage: false, origin: origin)
+        #expect(gap < .milliseconds(limit), "\(gap)")
+        #expect(title == "Nova", "judged on the window in front now")
     }
 
     @Test func oneWithNoWindowYetIsWaitedForAsBefore() async throws {

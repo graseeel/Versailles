@@ -1,0 +1,185 @@
+import Foundation
+import Testing
+import VersaillesCore
+import VersaillesPlatform
+import VersaillesTestSupport
+@testable import VersaillesRuntime
+
+private let desk = AppRef(bundleID: "com.example.desk", name: "Mesa", pid: 20)
+private let sums = AppRef(bundleID: "com.example.sums", name: "Somas", pid: 21)
+private let frame = Rect(x: 0, y: 0, width: 400, height: 600)
+
+private func element(_ role: ElementRole, _ raw: String, value: String? = nil, subrole: String? = nil) -> ScreenElement {
+    ScreenElement(id: ElementID(rawValue: raw), role: role, rawRole: raw, subrole: subrole, value: value,
+                  frame: Rect(x: 10, y: 10, width: 100, height: 40), app: sums)
+}
+
+/// An application that was opened, for a step that needs what its window shows.
+private struct Stage {
+    let time = SteppedObservationClock()
+    let reader: StagedReader
+    let observer: ScreenObserver
+
+    init(_ change: (inout StagedReader.Scene) -> Void = { _ in }) {
+        var scene = StagedReader.Scene(front: sums, title: "Somas", window: frame, focus: element(.group, "AXGroup"), value: "half", isPage: false)
+        change(&scene)
+        reader = StagedReader(scene, clock: time)
+        var configuration = ScreenObserverConfiguration(ownProcessID: -1, frontmostLookupTimeout: .seconds(60))
+        configuration.notificationsEndWait = false
+        configuration.pageScanQuery = nil
+        observer = ScreenObserver(accessibilityReader: reader, screenSource: FakeScreenSource(), configuration: configuration,
+                                  observationClock: time)
+    }
+
+    /// `delay` milliseconds after the opening.
+    func after(_ delay: Int, _ kind: AccessibilityChange.Kind? = .treeChanged, from other: AppRef? = nil,
+               _ change: @escaping @Sendable (inout StagedReader.Scene) -> Void = { _ in }) {
+        time.after(.milliseconds(delay)) {
+            reader.change(change)
+            guard let kind else { return }
+            let heard = await observer.testingSignalsHeard()
+            reader.announce(kind, from: other)
+            #expect(await SignalWait.poll(every: .milliseconds(1)) { await observer.testingSignalsHeard() > heard })
+        }
+    }
+
+    func open(_ app: AppRef = sums, wasRunning: Bool) async throws -> (ScreenObservation, Duration) {
+        await observer.beginActiveObservation(readingAhead: false)
+        let started = time.now
+        let observation = try await time.run {
+            try await observer.reobserveDetailed(
+                after: .openApplication(name: "Somas"), picture: false,
+                bringing: BroughtApplication(app: app, wasRunning: wasRunning, needsOnlyFocus: false))
+        }
+        await observer.stop()
+        return (observation, started.duration(to: time.now))
+    }
+}
+
+private func shown(_ observation: ScreenObservation) -> String? {
+    observation.update.snapshot.elements.first { $0.id == ElementID(rawValue: "text") }?.value
+}
+
+@Suite("After an application is opened, for a step on what it shows", .timeLimit(.minutes(5)))
+struct AfterOpeningTests {
+    @Test("a window that is there and says nothing more is read once, and the wait is over", arguments: [(true, 130), (false, 330)], [
+        "plain", "noFocus", "amount",
+    ])
+    func ready(which: (wasRunning: Bool, limit: Int), what: String) async throws {
+        let (wasRunning, limit) = which
+        let stage = Stage { scene in
+            if what == "noFocus" { scene.focus = nil }
+            if what == "amount" { scene.others = [element(.staticText, "AXStaticText", value: "12 GB disponíveis")] }
+        }
+        let (observation, spent) = try await stage.open(wasRunning: wasRunning)
+        #expect(observation.measurement.settleEvidence == .ready)
+        #expect(spent < .milliseconds(limit), "\(spent)")
+        #expect(stage.reader.treeCount == 1)
+    }
+
+    @Test("one just started is left alone first: what comes meanwhile, even in silence, is in the one reading", arguments: [true, false])
+    func launchedGetsLonger(says: Bool) async throws {
+        let stage = Stage()
+        stage.after(150, says ? .treeChanged : nil) { $0.value = "whole" }
+        let (observation, spent) = try await stage.open(wasRunning: false)
+        #expect(shown(observation) == "whole")
+        #expect(observation.measurement.settleEvidence == .ready)
+        #expect(spent < .milliseconds(420), "\(spent)")
+        #expect(stage.reader.treeCount == 1)
+    }
+
+    @Test("a window that fills up in stages is read when it stops", arguments: [[20], [70], [30, 60, 90], [70, 140]], [true, false])
+    func inStages(delays: [Int], wasRunning: Bool) async throws {
+        let stage = Stage()
+        for delay in delays { stage.after(delay) { $0.value = delay == delays.last ? "whole" : "more" } }
+        let (observation, _) = try await stage.open(wasRunning: wasRunning)
+        #expect(shown(observation) == "whole")
+        #expect(stage.reader.treeCount <= 3)
+    }
+
+    @Test("what the applications behind it say does not hold it")
+    func othersTalk() async throws {
+        let stage = Stage { $0.front = desk }
+        await stage.observer.beginActiveObservation(readingAhead: false)
+        #expect(await SignalWait.poll(every: .milliseconds(1)) { stage.reader.listenerCount == 1 })
+        stage.reader.change { $0.front = sums }
+        for delay in stride(from: 10, to: 450, by: 40) { stage.after(delay, .valueChanged, from: desk) }
+        let (observation, spent) = try await stage.open(wasRunning: true)
+        #expect(observation.measurement.settleEvidence == .ready)
+        #expect(spent < .milliseconds(130), "\(spent)")
+    }
+
+    @Test("in doubt, the whole wait", arguments: [
+        "page", "loading", "saysLoading", "empty", "onlyWindowButtons", "announcesNothing", "neverStops", "sheet",
+    ], [true, false])
+    func inDoubt(why: String, wasRunning: Bool) async throws {
+        let stage = Stage { scene in
+            switch why {
+            case "page": scene.isPage = true
+            case "loading": scene.others = [element(.other, "AXProgressIndicator")]
+            case "saysLoading": scene.others = [element(.staticText, "AXStaticText", value: "Carregando…")]
+            case "empty": scene.isFilled = false
+            case "onlyWindowButtons": (scene.isFilled, scene.others) = (false, [element(.button, "AXButton", subrole: "AXCloseButton")])
+            case "announcesNothing": scene.announces = false
+            default: break
+            }
+        }
+        switch why {
+        case "neverStops": for delay in stride(from: 15, to: 440, by: 40) { stage.after(delay) }
+        case "sheet": stage.after(60, .windowCreated)
+        default: break
+        }
+        // In silence, but for the last: what the ceiling is for.
+        stage.after(440, why == "neverStops" ? .treeChanged : nil) { $0.value = "whole" }
+        let (observation, spent) = try await stage.open(wasRunning: wasRunning)
+        #expect(observation.measurement.settleEvidence == .timeout)
+        #expect(spent >= .milliseconds(450))
+        #expect(why == "empty" || why == "onlyWindowButtons" || shown(observation) == "whole")
+        #expect(stage.reader.treeCount <= 3)
+    }
+
+    @Test("a browser, whose page is waited for anyway, is not read twice", arguments: [true, false])
+    func browser(wasRunning: Bool) async throws {
+        let browser = AppRef(bundleID: "com.apple.Safari", name: "Safari", pid: 22)
+        let stage = Stage { ($0.front, $0.isPage) = (browser, true) }
+        let (observation, _) = try await stage.open(browser, wasRunning: wasRunning)
+        #expect(observation.measurement.settleEvidence == .timeout)
+        #expect(stage.reader.treeCount == 1)
+    }
+
+    @Test("one that comes to the front late is not read before", arguments: [true, false])
+    func comesForwardLate(wasRunning: Bool) async throws {
+        let stage = Stage { $0.front = desk }
+        stage.after(90, nil) { $0.front = sums }
+        let (observation, spent) = try await stage.open(wasRunning: wasRunning)
+        #expect(observation.update.snapshot.app == sums)
+        #expect(observation.measurement.settleEvidence == .ready)
+        #expect(spent > .milliseconds(90) && spent < .milliseconds(330), "\(spent)")
+    }
+}
+
+@Suite("What a step brought forward, for the reading after it")
+struct BroughtApplicationTests {
+    private func brought(_ action: Action, outcome: ActionOutcome = .success, wasRunning: Bool? = nil, next: AfterStep = .reobserve) -> BroughtApplication? {
+        var result = ActionExecutionResult(step: LoopTestFixtures.step(action, origin: .planner), outcome: outcome, duration: .zero, effectApplied: true)
+        if case .openApplication = action { (result.openedApplication, result.openedApplicationWasRunning) = (sums, wasRunning) }
+        return BroughtApplication(by: action, result: result, next: next)
+    }
+
+    @Test func onlyAnOpeningThatWorked() {
+        let open = Action.openApplication(name: "Somas")
+        #expect(brought(open, wasRunning: true) == BroughtApplication(app: sums, wasRunning: true, needsOnlyFocus: false))
+        #expect(brought(open, wasRunning: nil) == BroughtApplication(app: sums, wasRunning: false, needsOnlyFocus: false))
+        #expect(brought(.activate(sums)) == BroughtApplication(app: sums, wasRunning: true, needsOnlyFocus: false))
+        #expect(brought(open, outcome: .failed(reason: "no"), wasRunning: true) == nil)
+        #expect(brought(.wait(milliseconds: 1)) == nil)
+        #expect(brought(.openURL(URL(string: "https://example.com")!)) == nil)
+    }
+
+    /// One just started may still move its focus: it is listened to as well.
+    @Test func theFocusAloneIsEnoughOnlyWhenItWasRunning() {
+        let open = Action.openApplication(name: "Somas")
+        #expect(brought(open, wasRunning: true, next: .readOnceReady)?.needsOnlyFocus == true)
+        #expect(brought(open, wasRunning: false, next: .readOnceReady)?.needsOnlyFocus == false)
+    }
+}

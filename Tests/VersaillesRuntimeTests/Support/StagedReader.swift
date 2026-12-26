@@ -17,6 +17,11 @@ final class StagedReader: AccessibilityReader, @unchecked Sendable {
         var target: ElementSigns?
         var value = "0"
         var isPage = true
+        /// What else the window shows.
+        var others: [ScreenElement] = []
+        /// Whether the window has something in it yet.
+        var isFilled = true
+        var announces = true
     }
 
     static let questionCost = Duration.milliseconds(2)
@@ -27,6 +32,7 @@ final class StagedReader: AccessibilityReader, @unchecked Sendable {
     private var scene: Scene
     private var listeners: [UUID: (app: AppRef?, AsyncStream<AccessibilityChange>.Continuation)] = [:]
     private var questions = 0
+    private var trees = 0
 
     init(_ scene: Scene, clock: any ObservationClock) { (self.scene, self.clock) = (scene, clock) }
 
@@ -34,9 +40,11 @@ final class StagedReader: AccessibilityReader, @unchecked Sendable {
     /// How many applications are listened to, and how many questions were asked so far.
     var listenerCount: Int { lock.withLock { listeners.count } }
     var questionCount: Int { lock.withLock { questions } }
+    /// How many times the whole window was read.
+    var treeCount: Int { lock.withLock { trees } }
     func change(_ body: @Sendable (inout Scene) -> Void) { lock.withLock { body(&scene) } }
-    func announce(_ kind: AccessibilityChange.Kind) {
-        let (all, app) = lock.withLock { (Array(listeners.values), scene.front) }
+    func announce(_ kind: AccessibilityChange.Kind, from other: AppRef? = nil) {
+        let (all, app) = lock.withLock { (Array(listeners.values), other ?? scene.front) }
         for (wanted, continuation) in all where wanted == nil || wanted?.pid == app?.pid {
             continuation.yield(AccessibilityChange(kind: kind, app: app, at: Date()))
         }
@@ -53,11 +61,12 @@ final class StagedReader: AccessibilityReader, @unchecked Sendable {
     func snapshot(_ query: AccessibilityQuery) async throws -> AccessibilitySnapshot {
         let scene = try await ask(query.maxDepth == 0 ? Self.questionCost : Self.treeCost)
         guard let front = scene.front else { throw VersaillesError.unsupported("nobody in front") }
+        if query.maxDepth > 0 { lock.withLock { trees += 1 } }
         var elements: [ScreenElement] = []
         if let window = scene.window {
             elements.append(ScreenElement(id: ElementID(rawValue: "w"), role: .window, rawRole: "AXWindow", title: scene.title,
                                           frame: window, app: front))
-            if query.maxDepth > 0 {
+            if query.maxDepth > 0, scene.isFilled {
                 elements.append(ScreenElement(id: ElementID(rawValue: "page"), role: .group, rawRole: scene.isPage ? "AXWebArea" : "AXGroup",
                                               frame: window, app: front))
                 elements.append(ScreenElement(id: ElementID(rawValue: "link"), role: .link, rawRole: "AXLink", title: "Vídeo",
@@ -67,6 +76,7 @@ final class StagedReader: AccessibilityReader, @unchecked Sendable {
             }
         }
         if let focus = scene.focus { elements.append(focus) }
+        if query.maxDepth > 0 { elements += scene.others }
         var snapshot = AccessibilitySnapshot(app: front, windowTitle: scene.window == nil ? nil : scene.title, elements: elements,
                                              capturedAt: Date(), focusedElement: scene.focus?.id)
         snapshot.windowIdentity = scene.identity
@@ -82,7 +92,7 @@ final class StagedReader: AccessibilityReader, @unchecked Sendable {
             return [scene.page, scene.target]
         }
     }
-    func observesChanges(of app: AppRef) -> Bool? { true }
+    func observesChanges(of app: AppRef) -> Bool? { now.announces }
     func changes(for app: AppRef?) -> AsyncStream<AccessibilityChange> {
         AsyncStream { continuation in
             let id = UUID()

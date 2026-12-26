@@ -2484,7 +2484,7 @@ public actor SessionCoordinator {
     }
 
     private func reobserveForLoop(
-        after action: Action, asking next: NextRoundAhead? = nil, picture: Bool = true, bringing app: AppRef? = nil
+        after action: Action, asking next: NextRoundAhead? = nil, picture: Bool = true, bringing brought: BroughtApplication? = nil
     ) async throws -> ObservationUpdate {
         if let next, let observer = dependencies.observer as? any EarlyReadingObserver {
             let (readings, handOut) = AsyncStream<EarlyReading>.makeStream()
@@ -2497,8 +2497,8 @@ public actor SessionCoordinator {
             return portableUpdate(from: observation)
         }
         if let detailed = dependencies.observer as? any DetailedObserver {
-            let observation = if let app {
-                try await detailed.reobserveDetailed(after: action, picture: picture, bringing: app)
+            let observation = if let brought {
+                try await detailed.reobserveDetailed(after: action, picture: picture, bringing: brought)
             } else {
                 try await detailed.reobserveDetailed(after: action, picture: picture)
             }
@@ -7501,15 +7501,10 @@ public actor SessionCoordinator {
             }
             return .continueTurn
         }
-        // An application the request started is still making its windows: only one that was running may end the wait.
-        var brought: AppRef?
         if executionResult.outcome == .success {
             switch afterwards {
-            case .reobserve, .untilChange:
+            case .reobserve, .untilChange, .readOnceReady:
                 break
-            case .readOnceReady:
-                if case let .activate(app) = step.action { brought = app }
-                if executionResult.openedApplicationWasRunning == true { brought = executionResult.openedApplication }
             case .goOn:
                 return .continueTurn
             case let .awaitReady(next):
@@ -7553,7 +7548,7 @@ public actor SessionCoordinator {
                 updated = try await reobserveForLoop(
                     after: executionResult.wasRefusedUntouched ? .wait(milliseconds: 0) : step.action,
                     asking: executionResult.outcome == .success ? next : nil, picture: picture,
-                    bringing: brought
+                    bringing: BroughtApplication(by: step.action, result: executionResult, next: afterwards)
                 )
             }
             currentObservation = updated

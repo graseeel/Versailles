@@ -172,6 +172,14 @@ struct DecisionRedactionTests {
         #expect(serialized.contains("<redacted:api-key>"))
     }
 
+    @Test func decisionKeepsOrdinaryPlaceholdersContainingPin() {
+        for hint in ["Shipping address", "Pineapple", "PIN", "PIN_code", "Pincode", "cardPin"] {
+            let page = snapshot(elements: [element("e1", placeholder: hint)])
+            let evidence = DecisionBatchBuilder.serializeSnapshot(page)
+            #expect(evidence.contains(hint) == ["Shipping address", "Pineapple"].contains(hint))
+        }
+    }
+
     @Test("common field keeps its redacted placeholder; app name is redacted")
     func commonFieldPlaceholderAndAppName() {
         let snapshot = snapshot(

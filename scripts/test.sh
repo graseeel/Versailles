@@ -48,15 +48,18 @@ only_target() {
             first=${words# } first=${first%% *}
             for directory in Tests/*Tests; do
                 target=${directory#Tests/}
-                if [ -d "Tests/$first" ]; then
-                    [ "$target" = "$first" ] || continue
-                else
-                    # A test is named after its target, file, types and function: a target without one of the
-                    # words, in its text or in a file name, has no test that matches.
-                    for word in $words; do
-                        grep -rqF -- "$word" "$directory" || find "$directory" -name "*$word*" | grep -q . || continue 2
-                    done
-                fi
+                # A test is named after its target, file, types and function: a target without one of the words, in its
+                # text or in a file name, has no test that matches.
+                for word in $words; do
+                    [ "$word" != "$target" ] || continue
+                    # The name of another target is often in a comment or a path. Only a declaration makes it part of a test.
+                    if [ "$word" = "$first" ] && [ -d "Tests/$first" ]; then
+                        grep -rqE "(struct|class|enum|actor|extension|func) .*$word" "$directory" && continue
+                    else
+                        grep -rqF -- "$word" "$directory" && continue
+                    fi
+                    find "$directory" -name "*$word*" | grep -q . || continue 2
+                done
                 [ -z "$found" ] || [ "$found" = "$target" ] || return 0
                 found=$target
             done

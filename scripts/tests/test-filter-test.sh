@@ -7,7 +7,7 @@ ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/versailles-test-filter.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 
-mkdir -p "$WORK/bin" "$WORK/scripts" "$WORK/Tests/AppleTests/Deep" "$WORK/Tests/PearTests" "$WORK/Tests/Fixtures"
+mkdir -p "$WORK/bin" "$WORK/scripts" "$WORK/Tests/AppleTests/Deep" "$WORK/Tests/PearTests" "$WORK/Tests/PlumTests" "$WORK/Tests/Fixtures"
 cp "$ROOT/scripts/test.sh" "$WORK/scripts/"
 printf '#!/bin/sh\n' > "$WORK/scripts/where-tests-stop.sh"
 printf '#!/bin/sh\nfor argument; do printf "<%%s>" "$argument"; done\n' > "$WORK/bin/swift"
@@ -15,6 +15,8 @@ printf '#!/bin/sh\necho "${SYSTEM:-Darwin}"\n' > "$WORK/bin/uname"
 chmod +x "$WORK/bin/swift" "$WORK/bin/uname" "$WORK/scripts/where-tests-stop.sh"
 echo 'struct SeedTests { @Test func sprouts() {} }; struct SharedTests {}' > "$WORK/Tests/AppleTests/Deep/Seeds.swift"
 echo 'struct StemTests { @Test func bends() {} }; struct SharedTests {}' > "$WORK/Tests/PearTests/Stem.swift"
+echo '// Like AppleTests, but green.
+struct GreenPearTests { @Test func ripens() {} }' > "$WORK/Tests/PlumTests/Green.swift"
 
 FAIL=0
 # picks <target or "all"> <arguments for test.sh...>
@@ -47,6 +49,10 @@ picks PearTests --filter 'Stem.*bends'
 picks AppleTests --filter Seeds.swift
 picks AppleTests --skip-build --filter 'SeedTests|sprouts' --parallel
 # More than one can, or it is not known: everything is built.
+# The name of a target may also be part of a type of another one.
+picks all --filter PearTests
+picks all --filter 'PearTests.ripens|bends'
+picks PearTests --filter PearTests.StemTests
 picks all --filter SharedTests
 picks all --filter 'SeedTests|StemTests'
 picks all --filter SeedTests --filter StemTests

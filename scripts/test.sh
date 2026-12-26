@@ -30,6 +30,7 @@ only_target() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --test-product | --test-product=* | --build-system | --build-system=*) return 0 ;;
+            --package-path | --package-path=*) return 0 ;; # The tests are in another tree.
             --filter) [ $# -ge 2 ] || return 0; patterns="$patterns|$2"; shift ;;
             --filter=*) patterns="$patterns|${1#--filter=}" ;;
         esac
@@ -69,10 +70,12 @@ only_target() {
 }
 
 target=$(only_target "$@")
-if [ -n "$target" ]; then
-    echo "test.sh: only $target can match the filter; building just that target." >&2
-    set -- --test-product "$target" "$@"
-fi
+case " $* " in
+    *' --skip-build '*)
+        echo "test.sh: each target runs as it was last built; a filtered run builds only its own." >&2 ;;
+    *) [ -z "$target" ] || echo "test.sh: only $target can match the filter; building just that target." >&2 ;;
+esac
+[ -z "$target" ] || set -- --test-product "$target" "$@"
 
 # Says where the tests stopped, if they do. `exec` keeps this process number, so it knows which run is its own.
 scripts/where-tests-stop.sh $$ &

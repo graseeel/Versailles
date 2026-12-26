@@ -6897,7 +6897,7 @@ public actor SessionCoordinator {
             func whereItLands(_ subject: ScreenElement) -> DeletingKeyGuard.Landing? {
                 currentObservation.flatMap {
                     DeletingKeyGuard.takesTextForAnItem(asked: currentRequestText, selectedIn: turnSelectedField, on: $0)
-                        ? nil : DeletingKeyGuard.landing(for: subject, in: $0.snapshot)
+                        ? nil : DeletingKeyGuard.landing(for: subject, in: $0.snapshot, on: system)
                 }
             }
             var landing = if let turnSubject { whereItLands(turnSubject) } else { await landingAsked(of: combo, isFirst: executedSteps == 0) }
@@ -7612,7 +7612,7 @@ public actor SessionCoordinator {
     /// the screen was read. An application that does not say leaves the turn's own keys as the proof.
     private func landingAsked(of combo: KeyCombo, isFirst: Bool) async -> DeletingKeyGuard.Landing? {
         guard let landing = currentObservation.flatMap({
-            DeletingKeyGuard.landing(of: combo, asked: currentRequestText, selectedIn: turnSelectedField, isFirst: isFirst, on: $0)
+            DeletingKeyGuard.landing(of: combo, asked: currentRequestText, selectedIn: turnSelectedField, isFirst: isFirst, on: $0, of: system)
         }), await dependencies.executor.isSelected(landing.item) != false else { return nil }
         return landing
     }

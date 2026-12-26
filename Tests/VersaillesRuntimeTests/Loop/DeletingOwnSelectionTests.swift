@@ -186,14 +186,14 @@ struct DeletingOwnSelectionTests {
             var snapshot = LiveTreeAccessibilityReader(app: LoopTestFixtures.sampleApp, nodes: nodes(selected: selected), focusedKey: focus).capture()
             snapshot.truncated = isCut
             return DeletingKeyGuard.landing(of: try KeyCombo(key: "forward-delete"), asked: "apaga esse arquivo", selectedIn: nil, isFirst: true,
-                                            on: ObservationUpdate(snapshot: snapshot, generation: 1))
+                                            on: ObservationUpdate(snapshot: snapshot, generation: 1), of: .linux)
         }
         let landing = try #require(try lands(selected: ["Contrato"]))
         #expect(landing.item.title == "Contrato" && landing.holder.title == (focus == "célula" ? "PDF" : focus))
         // The same for an item that the request chose itself.
         func chosen(_ index: Int, focus: String) -> DeletingKeyGuard.Landing? {
             let snapshot = LiveTreeAccessibilityReader(app: LoopTestFixtures.sampleApp, nodes: nodes(selected: ["Contrato"]), focusedKey: focus).capture()
-            return DeletingKeyGuard.landing(for: snapshot.elements[index], in: snapshot)
+            return DeletingKeyGuard.landing(for: snapshot.elements[index], in: snapshot, on: .linux)
         }
         #expect(chosen(1, focus: focus)?.item.title == "Contrato")
         #expect(chosen(1, focus: "Editor") == nil, "the focus is out of the list")

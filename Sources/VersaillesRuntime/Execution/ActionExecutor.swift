@@ -2637,7 +2637,7 @@ public struct ActionExecutor: Sendable {
         _ text: String, into field: ScreenElement, before: String?, typed: Bool
     ) async throws -> ScreenElement? {
         guard accessibility.readsWrittenFields,
-              WrittenTextCheck.shouldRead(text: text, field: field, typed: typed) else { return nil }
+              WrittenTextCheck.shouldRead(text: text, field: field, typed: typed, on: system) else { return nil }
         let attempts = typed ? 2 : 1
         for attempt in 1...attempts {
             try await clock.sleep(for: Self.writtenTextPause)

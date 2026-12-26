@@ -255,27 +255,27 @@ let hasDesktopLibraries = ["glib-2.0/gio/gio.h", "libsecret-1/libsecret/secret.h
     FileManager.default.fileExists(atPath: "/usr/include/" + $0)
 }
 // The parts of the Mac layer that touch no Apple framework, or guard the ones that do: one copy of each rule.
-// One file a line, in alphabetical order.
+// One file a line, in alphabetical order. Not whole paths: `PortSurvey` reads those here as the files Windows compiles.
 let sharedWithMac: [String] = [
-    "VersaillesMac/Accessibility/SettledHitTest.swift",
-    "VersaillesMac/AppShell/HeardVoice.swift",
-    "VersaillesMac/AppShell/HumanOverlay.swift",
-    "VersaillesMac/AppShell/SessionGateEnrichment.swift",
-    "VersaillesMac/AppShell/WebPageContext.swift",
-    "VersaillesMac/Audio/CleanSpeech.swift",
-    "VersaillesMac/Audio/EchoCanceller.swift",
-    "VersaillesMac/Audio/ListeningVolume.swift",
-    "VersaillesMac/Audio/NearbyVoice.swift",
-    "VersaillesMac/Audio/PlayedSilence.swift",
-    "VersaillesMac/Audio/SystemAudioReference.swift",
-    "VersaillesMac/Audio/VoiceEvidence.swift",
-    "VersaillesMac/Speech/Parakeet/ParakeetSpeechLevels.swift",
-    "VersaillesMac/Speech/Parakeet/ParakeetSpeechProvider.swift",
-    "VersaillesMac/Speech/Parakeet/VoiceModelResidency.swift",
-    "VersaillesMac/Speech/PersonalWords.swift",
-    "VersaillesMac/Speech/UtteranceClock.swift",
-    "VersaillesMac/System/BrowserHistorySites.swift",
-]
+    "Accessibility/SettledHitTest",
+    "AppShell/HeardVoice",
+    "AppShell/HumanOverlay",
+    "AppShell/SessionGateEnrichment",
+    "AppShell/WebPageContext",
+    "Audio/CleanSpeech",
+    "Audio/EchoCanceller",
+    "Audio/ListeningVolume",
+    "Audio/NearbyVoice",
+    "Audio/PlayedSilence",
+    "Audio/SystemAudioReference",
+    "Audio/VoiceEvidence",
+    "Speech/Parakeet/ParakeetSpeechLevels",
+    "Speech/Parakeet/ParakeetSpeechProvider",
+    "Speech/Parakeet/VoiceModelResidency",
+    "Speech/PersonalWords",
+    "Speech/UtteranceClock",
+    "System/BrowserHistorySites",
+].map { "VersaillesMac/\($0).swift" }
 // The Mac's tests of those files, which run here too: one copy of each test.
 let sharedTests: [String] = [
     "VersaillesMacTests/Accessibility/SettledHitTestTests.swift",

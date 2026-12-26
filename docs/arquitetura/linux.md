@@ -74,7 +74,7 @@ Um teste do `VersaillesRuntimeTests` que grava um ajuste e o lê em seguida pode
 ## O que ainda falta
 
 - Provar quem falou em toda frase curta dita por cima de um filme com falas: algumas ficam em dúvida e são ignoradas na conversa aberta. Chamar pelo nome resolve. Tudo isso foi medido numa sala simulada, não com caixa de som e microfone de verdade.
-- O que o Mac tem e aqui ainda não, no Windows também:
+- O que o Mac e o Windows têm e aqui ainda não:
   - segurar o atalho para falar, com os pedidos feitos enquanto a pessoa ainda fala, e segurá-lo para responder a uma pergunta;
   - na conversa aberta, mandar ao modelo as palavras que podem ser para ele (`mayGoOn`). Aqui elas são ignoradas;
   - vários provedores em ordem, com o seguinte no lugar de um que falha, e a entrada com a conta do ChatGPT;

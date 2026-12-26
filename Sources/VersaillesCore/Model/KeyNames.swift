@@ -54,7 +54,9 @@ extension KeyCombo {
         if !modifiers.isDisjoint(with: [.control, .command]) { parts.append("Ctrl+") }
         if modifiers.contains(.option) { parts.append("Alt+") }
         if modifiers.contains(.shift) { parts.append("Shift+") }
-        return parts.joined() + keyWrittenOnAMac(english: english)
+        // The keyboard is the one of a PC: the key called "delete" here is the one that erases to the left.
+        let names = ["return": "Enter", "delete": "Backspace", "forward-delete": "Delete", "print-screen": "Print Screen", "start-menu": "Super"]
+        return parts.joined() + (names[key] ?? keyWrittenOnAMac(english: english))
     }
 
     private func writtenOnWindows(english: Bool) -> String {

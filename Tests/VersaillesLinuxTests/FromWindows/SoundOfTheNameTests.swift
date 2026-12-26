@@ -7,7 +7,7 @@ import VersaillesRuntime
 struct SoundOfTheNameTests {
     private static let root = {
         var url = URL(fileURLWithPath: #filePath)
-        for _ in 0..<3 { url.deleteLastPathComponent() }
+        for _ in 0..<4 { url.deleteLastPathComponent() }
         return url
     }()
     private static let weights = root.appendingPathComponent("Resources/NameSound/versailles.f16")

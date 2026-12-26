@@ -467,7 +467,7 @@ extension WindowsPillTests {
             (width / 2 - 40 * dpi / 96...width / 2 + 40 * dpi / 96).map { ($0, 18 * dpi / 96 + 1) }
         }
         let lums = border.map { Int((($0 & 0xFF) + (($0 >> 8) & 0xFF) + (($0 >> 16) & 0xFF)) / 3) }
-        #expect(lums.contains { $0 > 0 })
+        #expect(lums.contains { $0 > 0 }, "black, or not read: \(lums.count) points")
         let maxJump = zip(lums, lums.dropFirst()).map { abs($0 - $1) }.max() ?? 0
         #expect(maxJump < 25, "light border should blend smoothly, max step was \(maxJump)")
     }

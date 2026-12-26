@@ -65,6 +65,70 @@ struct EarlyRoundTests {
         #expect(session.writer.requests.count == 1)
     }
 
+    @Test("an application came to the front: the next step is thought of while its window settles")
+    func opened() async throws {
+        let session = makeSession(["open \"Notas\"\n", "click @b\ndone\n"], opens: notes)
+        await session.observer.onWait { early in
+            await show(second, early, of: notes, until: session.writer)
+            #expect(await waitUntil { session.writer.requests.count == 2 }, "asked during the wait")
+            #expect(await session.executor.executedSteps.count == 1, "its answer is only held")
+            return reading(second, 3, of: notes)
+        }
+        await session.run()
+        #expect(session.writer.requests.count == 2)
+        let steps = await session.executor.executedSteps
+        #expect(steps.map { LoopDiagnostics.verb(of: $0.action) } == ["open", "click"])
+        #expect(steps.last?.provenance?.snapshotGeneration == 3, "planned on the screen that was confirmed")
+        #expect(session.early.count == 1 && session.early.first?.hasPrefix("early round=1 used=yes") == true, "\(session.early)")
+    }
+
+    @Test("the application is opened by the words alone, and the model is needed for the rest")
+    func openedLocally() async {
+        let session = makeSession(["click @b\ndone\n"], opens: notes, isWholeRouter: true)
+        await session.observer.onWait { early in
+            await show(second, early, of: notes, until: session.writer, has: 1)
+            #expect(await waitUntil { session.writer.requests.count == 1 }, "asked during the wait")
+            return reading(second, 3, of: notes)
+        }
+        await session.run("abre as Notas e clica em Confirmar")
+        #expect(session.writer.requests.count == 1)
+        #expect(await session.executor.executedSteps.map { LoopDiagnostics.verb(of: $0.action) } == ["open", "click"])
+        #expect(session.early.first?.hasPrefix("early round=1 used=yes") == true, "\(session.early)")
+    }
+
+    @Test("the text is written with no round: nothing is asked ahead of it", arguments: ["abre as Notas e escreve um poema", "open Notes and write a poem"])
+    func writtenDirectly(_ request: String) async {
+        let session = makeSession(["Rosas são vermelhas"], opens: notes, isWholeRouter: true)
+        await session.observer.onWait { early in
+            for _ in 0..<200 {
+                early(.screen(reading(second, 2, of: notes)))
+                await Task.yield()
+            }
+            return reading(second, 3, of: notes)
+        }
+        await session.run(request)
+        #expect(session.early.isEmpty, "\(session.early)")
+        // It went on to the new note by itself.
+        #expect(await session.executor.executedSteps.map { LoopDiagnostics.verb(of: $0.action) } == ["open", "press"])
+    }
+
+    @Test("an application still on its way: the one from before is in front, or its window has nothing of its own yet, or nobody knows which one opened",
+          arguments: ["before", "empty", "loading", "unknown"])
+    func stillOpening(_ what: String) async {
+        let session = makeSession(["open \"Notas\"\n", "click @b\ndone\n"], opens: what == "unknown" ? nil : notes)
+        await session.observer.onWait { early in
+            // The whole answer is in before the screen is handed out.
+            #expect(await waitUntil { session.log.lines.contains { $0.hasPrefix("call ") && $0.contains("round=0 ") } })
+            early(.screen(what == "before" ? reading(first, 2) : reading(what == "empty" ? bareWindow : what == "loading" ? bareWindow + [spinner] + second : second,
+                                                                        2, of: notes)))
+            return reading(second, 3, of: notes)
+        }
+        await session.run()
+        #expect(session.early.isEmpty, "\(session.early)")
+        #expect(session.writer.requests.count == 2)
+        #expect(await session.executor.executedSteps.count == 2)
+    }
+
     @Test("another screen in the end: the early answer is dropped and the round asked again on it")
     func screenDiffers() async throws {
         let session = makeSession(["click @a\n", "click @a\ndone\n", "click @c\ndone\n"])
@@ -293,17 +357,28 @@ struct EarlyRoundTests {
     }
 
     /// `time`: what the limits of the loop run on; the real clock when there is none.
-    private func makeSession(_ answers: [String?], sound: SwitchedSound? = nil, time: ManualTimeSource? = nil) -> Session {
-        let writer = ScriptedWriter(answers), executor = FakeStepExecutor(), overlay = LoopFakeOverlay()
+    private func makeSession(_ answers: [String?], sound: SwitchedSound? = nil, time: ManualTimeSource? = nil, opens app: AppRef? = nil,
+                             isWholeRouter: Bool = false) -> Session {
+        let writer = ScriptedWriter(answers), overlay = LoopFakeOverlay()
+        let executor = FakeStepExecutor(customHandler: app.map { app in { @Sendable step in
+            var result = ActionExecutionResult(step: step, outcome: .success, duration: .zero, effectApplied: true)
+            if case .openApplication = step.action { result.openedApplication = app }
+            return result
+        } })
         let observer = ScriptedWait(), log = RetestLogLines()
-        var engine = TurnRouterEngine(generator: writer)
+        let catalog = InstalledAppsCatalog(initialApps: app.map {
+            [InstalledApp(displayName: $0.name, bundleID: $0.bundleID ?? "", path: "/System/Applications/Notes.app", alternateNames: ["Notes"])]
+        } ?? [])
+        var engine = isWholeRouter ? TurnRouterEngine(fastPath: FastPathEngine(appResolver: catalog, system: .mac), generator: writer)
+            : TurnRouterEngine(generator: writer)
         engine.textModelWait = TextModelWaitLimits(firstText: .seconds(60), betweenText: .seconds(60),
                                                    firstTextBeforeNewTry: .seconds(60))
         engine.onPlannerCall = { log.append("call " + $0.logLine) }
         let (activity, _) = AsyncStream.makeStream(of: UserInputEvent.self)
         let coordinator = SessionCoordinator(
             dependencies: SessionCoordinator.Dependencies(
-                router: engine, gate: FakeStepGate(), executor: executor, observer: observer, voice: FakeVoiceIO(),
+                router: isWholeRouter ? InvokedRouter(engine: engine, agent: AgentProcessIdentity(), isOfOnePress: false, log: { _ in }) : engine,
+                gate: FakeStepGate(), executor: executor, observer: observer, voice: FakeVoiceIO(),
                 overlay: overlay, journal: ActionJournal(), eventBus: EventBus(), userActivity: activity,
                 diagnostics: log.append, mediaPlayback: sound),
             configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(20),
@@ -321,9 +396,26 @@ private actor SwitchedSound: MediaPlaybackProbing {
     func isAnySoundPlaying() async -> Bool? { isPlaying }
 }
 
-private func reading(_ elements: [ScreenElement], _ generation: UInt64) -> ScreenObservation {
+/// What a window has before the application puts anything in it.
+private let bareWindow: [ScreenElement] = {
+    let bar = Rect(x: 0, y: 0, width: 400, height: 28)
+    let buttons = ["AXCloseButton", "AXMinimizeButton", "AXFullScreenButton"].map { subrole in
+        var button = kit.element(subrole, .button, "AXButton", label: subrole, at: bar, actions: ["AXPress"])
+        button.subrole = subrole
+        return button
+    }
+    return [kit.element("w", .window, "AXWindow", label: "Notas", at: Rect(x: 0, y: 0, width: 400, height: 300), actions: [])] + buttons
+        + [kit.element("t", .staticText, "AXStaticText", label: "Notas", at: bar, actions: []),
+           kit.element("m", .menuItem, "AXMenuItem", label: "Sistema", at: bar, actions: ["AXPress"])]
+}()
+private let spinner = kit.element("s", .other, "AXProgressIndicator", label: "", at: Rect(x: 180, y: 140, width: 32, height: 32), actions: [])
+
+private let notes = AppRef(bundleID: "com.apple.Notes", name: "Notas", pid: 73)
+
+private func reading(_ elements: [ScreenElement], _ generation: UInt64, of app: AppRef? = nil) -> ScreenObservation {
     let now = ContinuousClock.now
     var update = kit.screen(elements, generation: generation)
+    if let app { (update.snapshot.app, update.snapshot.windowTitle) = (app, app.name) }
     let metadata = ObservationMetadata(focusedApp: update.snapshot.app)
     update.metadata = metadata
     return ScreenObservation(
@@ -336,14 +428,15 @@ private func reading(_ elements: [ScreenElement], _ generation: UInt64) -> Scree
 
 /// Hands the screen of the wait over, and again while nothing was asked with it. The loop asks ahead only once it has read that the answer
 /// being run is over: on a loaded machine that may come after the first screen does, and then it rightly asks for nothing.
-private func show(_ elements: [ScreenElement], _ early: @Sendable (EarlyReading) -> Void, until writer: ScriptedWriter) async {
+private func show(_ elements: [ScreenElement], _ early: @Sendable (EarlyReading) -> Void, of app: AppRef? = nil, until writer: ScriptedWriter,
+                  has count: Int = 2) async {
     let end = ContinuousClock.now.advanced(by: SignalWait.limit)
     repeat {
-        early(.screen(reading(elements, 2)))
+        early(.screen(reading(elements, 2, of: app)))
         // Long enough that the screen before this one has been seen: a second call for the same round would be the test's own.
         let again = ContinuousClock.now.advanced(by: .seconds(5))
-        while writer.requests.count < 2, ContinuousClock.now < again, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) }
-    } while writer.requests.count < 2 && ContinuousClock.now < end && !Task.isCancelled
+        while writer.requests.count < count, ContinuousClock.now < again, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) }
+    } while writer.requests.count < count && ContinuousClock.now < end && !Task.isCancelled
 }
 
 /// An observer whose first wait after an action is the test's own; the later ones end at once on the same screen.

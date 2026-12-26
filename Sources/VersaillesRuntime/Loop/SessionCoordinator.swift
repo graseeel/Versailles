@@ -2519,8 +2519,8 @@ public actor SessionCoordinator {
                 if earlyRound?.turn == next.generation { earlyRound?.call.drop(.changed) }
                 continue
             }
-            guard next.answer.endedAfter(next.taken), canAskAhead(next) else { continue }
             let update = portableUpdate(from: observation)
+            guard next.answer.endedAfter(next.taken), canAskAhead(next), next.mayBeAsked(on: update.snapshot) else { continue }
             var scene = turnScenes[next.step.id]
             let role = scene?.targetRole
             scene?.effect = Self.effect(
@@ -5557,7 +5557,7 @@ public actor SessionCoordinator {
                                 // After a click of a request to play, the answer is held until the wait for the sound is over,
                                 // and dropped with the request if it plays.
                                 // Nor after the press that is all that was asked for, or the last part of what was.
-                                mayAskAhead(after: step, continueCalls: continueCalls) && onlyAnswer == nil && !isTheAct && !mayBeTheLast ? NextRoundAhead(
+                                mayAskAhead(after: step, of: transcript, continueCalls: continueCalls) && onlyAnswer == nil && !isTheAct && !mayBeTheLast ? NextRoundAhead(
                                     transcript: transcript, step: step, round: iteration + 1,
                                     executedSteps: doneBefore + 1, turnDeadline: turnDeadline, generation: generation,
                                     answer: answer, taken: stepsTaken
@@ -6531,14 +6531,16 @@ public actor SessionCoordinator {
     }
 
     /// Whether the round after `step` may be asked for before the screen settles. Not after what takes far longer than the
-    /// wait to show (a page, an application), nor where the loop has its own way on: results to wait for, a text to write
+    /// wait to show (a page), nor where the loop has its own way on: results to wait for, a text to write
     /// into the item just created, a limit reached.
-    private func mayAskAhead(after step: ActionStep, continueCalls: Int) -> Bool {
+    private func mayAskAhead(after step: ActionStep, of transcript: Transcript, continueCalls: Int) -> Bool {
         guard turnCreatedItemApplication == nil, continueCalls < configuration.maxStepsPerTurn else {
             return false
         }
         switch step.action {
-        case .openURL, .openApplication, .activate: return false
+        case .openURL, .activate: return false
+        // "Abre as Notas e escreve um poema": it is written there, with no round.
+        case .openApplication: return step.origin != .fastPath || restForItem(of: transcript) == nil
         default: return true
         }
     }
@@ -7567,7 +7569,7 @@ public actor SessionCoordinator {
                 // Refused before it acted: nothing is on its way, so the screen is read at once.
                 updated = try await reobserveForLoop(
                     after: executionResult.wasRefusedUntouched ? .wait(milliseconds: 0) : step.action,
-                    asking: executionResult.outcome == .success ? next : nil, picture: picture,
+                    asking: executionResult.outcome == .success ? next?.opening(executionResult.openedApplication) : nil, picture: picture,
                     bringing: brought
                 )
             }

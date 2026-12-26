@@ -66,15 +66,20 @@ final class UpdateModelTests {
     private let settings: UpdateSettings
     private let old = AppVersionNumber("0.2.1")!, new = AppVersionNumber("0.2.2")!
 
-    /// This test's own preferences, gone when it ends. A suite known by name leaves an empty file in the shared folder
-    /// even after its domain is removed, so this one is a path inside a temporary folder.
+    /// This test's own preferences, gone when it ends. On the Mac a suite known by name leaves an empty file in the shared
+    /// folder even after its domain is removed, so there it is a path inside a temporary folder. Elsewhere the file goes
+    /// too, and Foundation reads a path as three domains in one file: a removed value came back from the other two.
     private let folder = FileManager.default.temporaryDirectory.appending(path: "update-tests-" + UUID().uuidString)
     private let suite: String
     private let defaults: UserDefaults
 
     init() throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        #if canImport(AppKit)
         suite = folder.appending(path: "Versailles.UpdateModelTests").path
+        #else
+        suite = "Versailles.UpdateModelTests." + UUID().uuidString
+        #endif
         defaults = try #require(UserDefaults(suiteName: suite))
         settings = UpdateSettings(defaults: defaults)
     }
@@ -336,6 +341,8 @@ final class UpdateModelTests {
         model.start()
         await pollWhile { model.updatedTo == nil }
         #expect(model.updatedTo == old && settings.updatedTo == old && changes == 1)
+        // Off the Mac any test that saves its own preferences writes these too.
+        defaults.synchronize()
         model.updateWasSeen()
         #expect(model.updatedTo == nil && settings.updatedTo == nil)
         #expect(self.model().updatedTo == nil)

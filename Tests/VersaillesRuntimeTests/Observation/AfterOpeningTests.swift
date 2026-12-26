@@ -9,9 +9,10 @@ private let desk = AppRef(bundleID: "com.example.desk", name: "Mesa", pid: 20)
 private let sums = AppRef(bundleID: "com.example.sums", name: "Somas", pid: 21)
 private let frame = Rect(x: 0, y: 0, width: 400, height: 600)
 
-private func element(_ role: ElementRole, _ raw: String, title: String? = nil, value: String? = nil, subrole: String? = nil) -> ScreenElement {
+private func element(_ role: ElementRole, _ raw: String, title: String? = nil, value: String? = nil, subrole: String? = nil,
+                     isEnabled: Bool = true) -> ScreenElement {
     ScreenElement(id: ElementID(rawValue: raw), role: role, rawRole: raw, subrole: subrole, title: title, value: value,
-                  frame: Rect(x: 10, y: 10, width: 100, height: 40), app: sums)
+                  frame: Rect(x: 10, y: 10, width: 100, height: 40), isEnabled: isEnabled, app: sums)
 }
 
 /// An application that was opened, for a step that needs what its window shows.
@@ -118,8 +119,8 @@ struct AfterOpeningTests {
     }
 
     @Test("in doubt, the whole wait", arguments: [
-        "page", "pageNotReached", "cutShort", "unreadable", "loading", "saysLoading", "grows", "growsUnderAName", "empty", "onlyWindowButtons",
-        "onlyFloatingPlayer", "announcesNothing", "neverStops", "sheet", "anotherWindowJustLikeIt", "requestEnds",
+        "page", "pageNotReached", "cutShort", "unreadable", "loading", "saysLoading", "grows", "growsUnderAName", "loadingUnderAName", "empty", "onlyWindowButtons",
+        "onlyFloatingPlayer", "nothingEnabled", "announcesNothing", "neverStops", "sheet", "anotherWindowJustLikeIt", "requestEnds",
         "requestEndsAndAnotherStarts",
     ], [true, false])
     func inDoubt(why: String, wasRunning: Bool) async throws {
@@ -130,6 +131,8 @@ struct AfterOpeningTests {
             case "pageNotReached": scene.pageFingerprint = 1
             case "cutShort": scene.isCutShort = true
             case "unreadable": scene.isUnreadable = true
+            case "loadingUnderAName": scene.others = [element(.staticText, "AXStaticText", title: "Estado", value: "Carregando…")]
+            case "nothingEnabled": (scene.isFilled, scene.others) = (false, [element(.button, "AXButton", isEnabled: false)])
             case "grows", "growsUnderAName": scene.others = [element(.staticText, "AXStaticText", title: name, value: "10 %")]
             case "onlyFloatingPlayer":
                 (scene.isFilled, scene.others) = (false, [element(.button, "AXButton", subrole: ScreenElement.floatingPlayerSubrole)])

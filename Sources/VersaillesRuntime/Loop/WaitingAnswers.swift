@@ -58,16 +58,14 @@ struct WaitingAnswers {
         })
     }
 
-    private static func text(of element: ScreenElement) -> String? { texts(of: element).first }
-
-    private static func texts(of element: ScreenElement) -> [String] {
-        [element.title, element.label, element.role == .staticText ? element.value : nil].compactMap { $0 }.filter { !$0.isEmpty }
+    private static func text(of element: ScreenElement) -> String? {
+        [element.title, element.label, element.role == .staticText ? element.value : nil].compactMap { $0 }.first { !$0.isEmpty }
     }
 
     /// Whether `screen` shows that something is still on its way: a progress indicator, a browser that offers to stop loading,
     /// words that say so, an amount that grew, or a page with nothing in it yet.
     static func isLoading(_ screen: AccessibilitySnapshot, since before: AccessibilitySnapshot?) -> Bool {
-        let earlier = Set(before?.elements.flatMap(texts) ?? [])
+        let earlier = Set(before?.elements.compactMap(text) ?? [])
         var pageIsEmpty = true
         let page = screen.elements.first { $0.rawRole == "AXWebArea" }?.frame
         for element in screen.elements {
@@ -81,15 +79,10 @@ struct WaitingAnswers {
             if element.role == .staticText || element.role == .button, !loadingWords.isDisjoint(with: words) || saysItIsAtWork(text, words) {
                 return true
             }
-            // Under a name, "Progresso", the amount is the value.
-            if element.role == .staticText, texts(of: element).contains(where: { !earlier.contains($0) && isAmount($0) }) { return true }
+            if element.role == .staticText, !earlier.contains(text), text.contains(where: \.isNumber),
+               text.contains("%") || !["kb", "mb", "gb"].allSatisfy({ !words.contains($0) }) { return true }
         }
         return page != nil && pageIsEmpty
-    }
-
-    private static func isAmount(_ text: String) -> Bool {
-        guard text.count <= 80, text.contains(where: \.isNumber) else { return false }
-        return text.contains("%") || !Set(["kb", "mb", "gb"]).isDisjoint(with: TextNormalizer.words(TextNormalizer.normalize(text)))
     }
 
     /// "Verificando sua conta", "Exporting…", "Please wait", "Só um momento": a few words that say what is being done, or ask for time.

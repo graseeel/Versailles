@@ -138,17 +138,79 @@ jobs:
       - name: Test portable targets
         run: swift test
 
+  # A fork can edit runs-on. Keep the desktop off the public runner pool and ask it
+  # to test a verified merge commit instead. Only a completed build can give a verdict.
+  windows-instabox:
+    name: Try the Windows desktop
+    if: vars.WINDOWS_INSTABOX == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 45
+    outputs:
+      verdict: ${{ steps.desktop.outputs.verdict }}
+    steps:
+      - id: desktop
+        env:
+          URL: ${{ secrets.WINDOWS_CI_URL }}
+          AUTH: ${{ secrets.WINDOWS_CI_TOKEN }}
+          PR: ${{ github.event.pull_request.number || 'main' }}
+        run: |
+          if [[ -z $URL || -z $AUTH ]]; then echo "Desktop not configured"; exit 0; fi
+          id="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_SHA"
+          request() {
+            curl -qfs --max-time "$1" -X "$2" -H "Content-Length: 0" -H "Authorization: Bearer $AUTH" "${URL%/}/$id$3"
+          }
+          status=$(request 60 POST "/$PR") || { echo "Desktop unavailable"; exit 0; }
+          echo "Desktop replied after ${SECONDS}s"
+          if [[ $status == busy ]]; then echo "Desktop busy"; exit 0; fi
+          [[ $status == accepted ]] || exit 0
+          seen=0 names=0
+          LC_ALL=C
+          while (( SECONDS < 2400 )); do
+            sleep 10
+            report=$(request 20 GET "") || { echo "Desktop disconnected"; exit 0; }
+            while read -r step seconds rc; do
+              if [[ $step =~ ^[A-Za-z]+$ && $seconds =~ ^[0-9]+$ && $rc =~ ^-?[0-9]+$ ]]; then
+                echo "$step took ${seconds}s (exit $rc)"
+              elif [[ $step == Failed && $seconds =~ ^[A-Za-z0-9_]{1,80}$ && -z $rc ]] && (( ++names <= 20 )); then
+                echo "  failed: $seconds"
+              fi
+            done < <(tail -n "+$((seen+1))" <<< "$report")
+            seen=$(grep -c " " <<< "$report" || true)
+            case "${report##*$'\n'}" in
+              running) continue ;;
+              passed|failed) echo "verdict=${report##*$'\n'}" >> "$GITHUB_OUTPUT" ;;
+              *) echo "Desktop unavailable" ;;
+            esac
+            exit 0
+          done
+          echo "Desktop timed out"
+
   windows:
     name: Windows build and tests
-    runs-on: windows-2022
+    needs: windows-instabox
+    if: ${{ !cancelled() }}
+    runs-on: ${{ needs.windows-instabox.outputs.verdict && 'ubuntu-latest' || 'windows-2022' }}
+    permissions:
+      contents: read
     timeout-minutes: 90
     env:
       SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: 64
     steps:
+      - name: Check the desktop result
+        if: runner.os == 'Linux'
+        run: |
+          echo "The steps and the failed tests are in the job Try the Windows desktop"
+          test "${{ needs.windows-instabox.outputs.verdict }}" = passed
       - name: Keep the line endings of the repository
+        if: runner.os == 'Windows'
         run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
+        if: runner.os == 'Windows'
+        with:
+          persist-credentials: false
       - name: Install Swift 6.4.4
+        if: runner.os == 'Windows'
         run: |
           $installer = "$env:RUNNER_TEMP\swift.exe"
           curl.exe -sSfL --retry 3 -o $installer https://download.swift.org/swift-6.4.4-release/windows10/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-windows10.exe
@@ -158,20 +220,33 @@ jobs:
       # find prebuilt bundles; a single unfiltered `swift test` hangs on the
       # Swift 6.4 Windows toolchain when targets build/run in parallel.
       - name: Build all targets
+        if: runner.os == 'Windows'
         run: scripts\build-windows.cmd build --build-system native --build-tests -j 2
       - name: Test VersaillesCoreTests
+        timeout-minutes: 10
+        if: runner.os == 'Windows'
         run: scripts\build-windows.cmd test --build-system native --skip-build --filter VersaillesCoreTests
       - name: Test VersaillesPlatformTests
+        timeout-minutes: 10
+        if: runner.os == 'Windows'
         run: scripts\build-windows.cmd test --build-system native --skip-build --filter VersaillesPlatformTests
       - name: Test VersaillesProvidersTests
+        timeout-minutes: 10
+        if: runner.os == 'Windows'
         run: scripts\build-windows.cmd test --build-system native --skip-build --filter VersaillesProvidersTests
       - name: Test VersaillesRuntimeTests
+        timeout-minutes: 10
+        if: runner.os == 'Windows'
         run: scripts\build-windows.cmd test --build-system native --skip-build --filter VersaillesRuntimeTests --skip wordsThatKeepChangingNeverPayForADraft
       - name: Test VersaillesWindowsTests, except the ones that open windows
+        timeout-minutes: 10
+        if: runner.os == 'Windows'
         env:
           SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: 4
         run: scripts\build-windows.cmd test --build-system native --skip-build --filter VersaillesWindowsTests --skip WindowsPillTests
       - name: Test the ones that open windows, except on a real Edge, Explorer or Paint
+        timeout-minutes: 10
+        if: runner.os == 'Windows'
         run: >-
           scripts\build-windows.cmd test --build-system native --skip-build --filter WindowsPillTests
           --skip reopeningBringsSettingsInFrontOfAnotherApp

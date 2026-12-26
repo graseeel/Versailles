@@ -1230,7 +1230,8 @@ public struct PlannerPromptBuilder: Sendable {
             element.placeholder,
             element.help,
         ], cache: &normalizedCache)
-        return labelEvidence.contains("password") || labelEvidence.contains("senha") || labelEvidence.contains("passcode") || labelEvidence.contains("pin")
+        return labelEvidence.contains("password") || labelEvidence.contains("senha") || labelEvidence.contains("passcode")
+            || (labelEvidence.contains("pin") && ObservationValuePolicy.isSecureSingleElement(element))
     }
 
     private func shortened(_ text: String, maxCharacters: Int) -> String {

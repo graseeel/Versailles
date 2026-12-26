@@ -1245,7 +1245,8 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
     /// first look to the last, and the reading must look whole (`BroughtApplication.mayBeWhole`).
     ///
     /// Nil leaves the rest of the wait to the ceiling, as always: the application came forward without a window (it is
-    /// making or restoring one), a window came, went or took the place of the first, or it was not ready in time.
+    /// making or restoring one), a window came, went or took the place of the first, it could not be read, or it was not
+    /// ready in time.
     private func readOnceReady(
         _ brought: BroughtApplication, startedAt: ContinuousClock.Instant, staleFrameSequence: UInt64, picture: Bool
     ) async throws -> ScreenObservation? {
@@ -1269,6 +1270,8 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         let ceiling = startedAt.advanced(by: configuration.settleTimeout)
         var window: ScreenLook?
         var readings = 0
+        // The last reading that was given up.
+        var earlier: AccessibilitySnapshot?
         while clock.now < ceiling {
             try Task.checkCancellation()
             let lookedAt = clock.now
@@ -1280,21 +1283,26 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
                 // A reading started now must end by the ceiling: what is not ready by then is read there.
                 let readTime = maxDuration(latestObservation?.measurement.snapshotDuration ?? .zero, steadyTime)
                 if found.focus != nil || !brought.needsOnlyFocus, clock.now.advanced(by: readTime) <= ceiling {
-                    let observation = try await captureSnapshotBody(
-                        kind: .reobserve, operationStartedAt: startedAt, settleDuration: startedAt.duration(to: clock.now),
-                        settleEvidence: .ready, staleFrameSequence: staleFrameSequence, wantsPicture: picture,
-                        mayBeGivenUp: !brought.needsOnlyFocus)
+                    let observation: ScreenObservation
+                    do {
+                        observation = try await captureSnapshotBody(
+                            kind: .reobserve, operationStartedAt: startedAt, settleDuration: startedAt.duration(to: clock.now),
+                            settleEvidence: .ready, staleFrameSequence: staleFrameSequence, wantsPicture: picture,
+                            mayBeGivenUp: !brought.needsOnlyFocus)
+                    } catch where !(error is CancellationError) {
+                        return nil
+                    }
+                    let read = observation.update.snapshot
                     let epoch = invalidationEpoch
                     // No element of it may be acted on until the look after it agrees.
                     latestGenerationInvalidated = true
-                    guard brought.needsOnlyFocus || BroughtApplication.mayBeWhole(observation.update.snapshot) else { return nil }
+                    guard brought.needsOnlyFocus || BroughtApplication.mayBeWhole(read, since: earlier) else { return nil }
                     let left = clock.now.duration(to: lookedAt.advanced(by: steadyTime))
                     if left > .zero { try await clock.sleep(for: left) }
                     let after = await look(expecting: app.pid)
                     try Task.checkCancellation()
                     guard epoch == invalidationEpoch else { throw CancellationError() }
                     let staysAsRead = brought.needsOnlyFocus || isQuiet(since: lookedAt)
-                    let read = observation.update.snapshot
                     if after == found, staysAsRead, !windowsCameOrWent(), read.app.pid == app.pid,
                        read.windowTitle == found.windowTitle, read.windowIdentity == found.windowIdentity {
                         latestGenerationInvalidated = false
@@ -1302,7 +1310,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
                         return observation
                     }
                     if let after, !after.isSameWindow(as: found) { return nil }
-                    readings += 1
+                    (readings, earlier) = (readings + 1, read)
                     // Two at most before the one at the ceiling: a window that keeps changing is not read again and again.
                     if !brought.needsOnlyFocus, readings == 2 { return nil }
                 }

@@ -28,14 +28,15 @@ public struct BroughtApplication: Hashable, Sendable {
     }
 
     /// Whether `screen` may be all that a window just opened shows: read to the end, something to act on besides the window's
-    /// own buttons, nothing loading, and no page, which may change without a word. An amount it opened with ("12 GB") is
-    /// not growing.
-    static func mayBeWhole(_ screen: AccessibilitySnapshot) -> Bool {
+    /// own buttons and a video that floats over it, nothing loading, and no page, which may change without a word. An amount
+    /// it opened with ("12 GB") is not growing: one that was not in the reading before, `earlier`, may be.
+    static func mayBeWhole(_ screen: AccessibilitySnapshot, since earlier: AccessibilitySnapshot?) -> Bool {
         !screen.truncated && screen.pageFingerprint == nil && !screen.elements.contains { $0.rawRole == "AXWebArea" }
-            && !WaitingAnswers.isLoading(screen, since: screen)
+            && !WaitingAnswers.isLoading(screen, since: earlier ?? screen)
             && screen.elements.contains { element in
                 element.role.isControl && ![.menuBar, .menu, .menuItem].contains(element.role)
                     && !PlayerOnScreen.windowButtonSubroles.contains(element.subrole ?? "")
+                    && element.subrole != ScreenElement.floatingPlayerSubrole
             }
     }
 }

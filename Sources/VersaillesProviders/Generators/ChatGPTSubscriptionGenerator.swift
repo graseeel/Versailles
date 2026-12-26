@@ -55,7 +55,7 @@ public struct ChatGPTSubscriptionGenerator: GeneratorProvider, Sendable {
     public let configuration: Configuration
     private let tokens: any ChatGPTTokenSource
     private let transport: any HTTPTransport
-    private let effortMemory = GeneratorSupport.EffortMemory()
+    private let effortMemory: GeneratorSupport.EffortMemory
 
     /// `tokens` is asked once per request, so a renewed token is always picked up.
     public init(
@@ -63,9 +63,20 @@ public struct ChatGPTSubscriptionGenerator: GeneratorProvider, Sendable {
         tokens: any ChatGPTTokenSource,
         transport: any HTTPTransport = URLSessionTransport()
     ) {
+        self.init(configuration: configuration, tokens: tokens, transport: transport, effortMemory: .process)
+    }
+
+    /// With a memory of its own, so one test's refusals do not reach another's.
+    init(
+        configuration: Configuration,
+        tokens: any ChatGPTTokenSource,
+        transport: any HTTPTransport,
+        effortMemory: GeneratorSupport.EffortMemory
+    ) {
         self.configuration = configuration
         self.tokens = tokens
         self.transport = transport
+        self.effortMemory = effortMemory
     }
 
     public func warmUp() async {
@@ -80,6 +91,7 @@ public struct ChatGPTSubscriptionGenerator: GeneratorProvider, Sendable {
         let transport = transport
         return GeneratorSupport.withEffortFallback(
             ladder: Self.effortLadder(for: request, configuration: configuration),
+            baseURL: configuration.baseURL,
             model: request.modelOverride ?? configuration.model,
             memory: effortMemory,
             isRefusal: { error in

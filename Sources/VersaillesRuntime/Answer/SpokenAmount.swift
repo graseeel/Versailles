@@ -44,7 +44,7 @@ struct SpokenAmount: Hashable, Sendable {
             unit = Unit(one: said, many: said, money: said)
             break
         }
-        var words = text.replacingOccurrences(of: #"(?<=\d)(?=(?:kg|g|km|cm|mm|m|ml|l)$)"#, with: " ", options: .regularExpression)
+        var words = text.replacing(pattern: #"(?<=\d)(?=(?:kg|g|km|cm|mm|m|ml|l)$)"#, with: " ")
             .split(separator: " ").map(String.init)
         // "87 reais e 50 centavos".
         var cents: Decimal = 0

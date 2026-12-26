@@ -10,11 +10,14 @@ Use the full Xcode 27 or newer.
 ```sh
 scripts/check-portable.sh                      # seconds
 scripts/test.sh                                # warnings are errors; first build takes about 5 min (M1, 8 GB)
-scripts/test.sh --filter VersaillesCoreTests   # one test target or suite
+scripts/test.sh --filter VersaillesCoreTests   # one test target or suite; builds only that target
 scripts/package-app.sh                         # signed .app under ~/.versailles-build/; first time about 9 min
 ```
 
 - Test with `scripts/test.sh`, not bare `swift test`: it skips the tests that need a permission or a screen.
+- To only compile, use the flags of `scripts/test.sh`: `swift build --build-tests -Xswiftc -warnings-as-errors`.
+  A plain `swift build` in the same folder recompiles everything, and so does the next `scripts/test.sh` (7 min each
+  on a busy M1, against 5 s).
 - With no graphical session (SSH, login window) some tests still fail. Say so; do not edit them to pass.
 - Never run the bare app executable: macOS would give its permissions to the terminal.
 

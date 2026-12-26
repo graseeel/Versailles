@@ -143,11 +143,17 @@ public struct OpenAICompatibleGenerator: GeneratorProvider, Sendable {
 
     public let configuration: Configuration
     private let transport: any HTTPTransport
-    private let effortMemory = GeneratorSupport.EffortMemory()
+    private let effortMemory: GeneratorSupport.EffortMemory
 
     public init(configuration: Configuration, transport: any HTTPTransport = URLSessionTransport()) {
+        self.init(configuration: configuration, transport: transport, effortMemory: .process)
+    }
+
+    /// With a memory of its own, so one test's refusals do not reach another's.
+    init(configuration: Configuration, transport: any HTTPTransport, effortMemory: GeneratorSupport.EffortMemory) {
         self.configuration = configuration
         self.transport = transport
+        self.effortMemory = effortMemory
     }
 
     public func warmUp() async {
@@ -217,7 +223,7 @@ public struct OpenAICompatibleGenerator: GeneratorProvider, Sendable {
     /// (HTTP 400) before sending anything, runs it again with the next effort of the ladder, ending with none.
     ///
     /// Only the provider default is dropped: an effort the request itself asked for is never removed, and
-    /// without a default this is `stream(configuration)` unchanged. A refusal is remembered per model.
+    /// without a default this is `stream(configuration)` unchanged. A refusal is remembered (see `EffortMemory`).
     func withEffortFallback<Event: Sendable>(
         request: RichGenerationRequest,
         stream: @escaping @Sendable (Configuration) -> AsyncThrowingStream<Event, Error>
@@ -225,6 +231,7 @@ public struct OpenAICompatibleGenerator: GeneratorProvider, Sendable {
         let configuration = configuration
         return GeneratorSupport.withEffortFallback(
             ladder: Self.effortLadder(for: request, configuration: configuration),
+            baseURL: configuration.baseURL,
             model: request.base.modelOverride ?? configuration.model,
             memory: effortMemory
         ) { effort in

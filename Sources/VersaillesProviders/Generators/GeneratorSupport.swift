@@ -412,24 +412,31 @@ enum GeneratorSupport {
         }
     }
 
-    /// What one provider's reasoning-effort default turned out to accept, remembered per model.
+    /// What a reasoning-effort default turned out to accept, remembered per endpoint and model.
     ///
-    /// `EffortLadder` asks for the lowest effort first; the first rung an API refuses (HTTP 400) is skipped from then
-    /// on, so the extra round trip is paid once per model and not on every call.
+    /// `EffortLadder` asks for the lowest effort first; a rung an API refuses (HTTP 400) is skipped by the calls that
+    /// follow, so the extra round trip is not paid on every one. Not for good: a 400 can have a passing cause and the
+    /// app stays open for weeks, so after `callsPerRefusal` calls the lowest effort is asked for again.
     final class EffortMemory: @unchecked Sendable {
+        /// Shared by every generator, since the app builds its providers again for each invocation.
+        static let process = EffortMemory()
+        static let callsPerRefusal = 50
+
         private let lock = NSLock()
-        private var firstRung: [String: Int] = [:]
+        private var skips: [String: (rung: Int, callsLeft: Int)] = [:]
 
         init() {}
 
-        func start(for model: String) -> Int {
+        func start(for key: String) -> Int {
             lock.lock(); defer { lock.unlock() }
-            return firstRung[model] ?? 0
+            guard let skip = skips[key] else { return 0 }
+            skips[key] = skip.callsLeft > 1 ? (skip.rung, skip.callsLeft - 1) : nil
+            return skip.rung
         }
 
-        func remember(_ rung: Int, for model: String) {
+        func remember(_ rung: Int, for key: String) {
             lock.lock(); defer { lock.unlock() }
-            firstRung[model] = max(firstRung[model] ?? 0, rung)
+            skips[key] = (max(skips[key]?.rung ?? 0, rung), Self.callsPerRefusal)
         }
     }
 
@@ -440,6 +447,7 @@ enum GeneratorSupport {
     /// after the first event, any other error and cancellation end the stream as they are. `ladder` should end with nil.
     static func withEffortFallback<Event: Sendable>(
         ladder: [String?],
+        baseURL: URL,
         model: String,
         memory: EffortMemory,
         isRefusal: @escaping @Sendable (any Error) -> Bool = { error in
@@ -449,9 +457,13 @@ enum GeneratorSupport {
         stream: @escaping @Sendable (String?) -> AsyncThrowingStream<Event, Error>
     ) -> AsyncThrowingStream<Event, Error> {
         guard ladder.count > 1 else { return stream(ladder.first ?? nil) }
+        // The endpoint, because compatible servers share model names; the first effort, because a rung is only a
+        // position in its own ladder.
+        let key = "\(baseURL.absoluteString) \(model) \(ladder[0] ?? "")"
         return AsyncThrowingStream { continuation in
             let task = Task {
-                var rung = min(memory.start(for: model), ladder.count - 1)
+                let first = min(memory.start(for: key), ladder.count - 1)
+                var rung = first
                 while true {
                     var yielded = false
                     do {
@@ -459,7 +471,8 @@ enum GeneratorSupport {
                             yielded = true
                             continuation.yield(event)
                         }
-                        memory.remember(rung, for: model)
+                        // Only a refusal met by this call: using what is remembered must not renew it.
+                        if rung > first { memory.remember(rung, for: key) }
                         continuation.finish()
                         return
                     } catch where !yielded && !Task.isCancelled && rung < ladder.count - 1 && isRefusal(error) {

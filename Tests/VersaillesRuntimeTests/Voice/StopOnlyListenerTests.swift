@@ -113,6 +113,29 @@ private func say(_ texts: [String], _ session: ScriptedStopSession, to listener:
 
 @Suite("StopOnlyListener: the microphone that hears only stop phrases")
 struct StopOnlyListenerTests {
+    @Test("a late close leaves the next microphone's stop commands connected")
+    func lateCloseKeepsNewCommands() async throws {
+        let stopping = AsyncStream<Void>.makeStream()
+        let resume = LoopLatch()
+        let audio = ScriptedAudioInput {
+            stopping.continuation.yield()
+            await resume.enterAndWait()
+        }
+        let recognizer = ScriptedOnDeviceRecognizer()
+        let listener = StopOnlyListener(audioInput: audio, recognizer: recognizer, clock: ManualTimeSource().source)
+        let old = await listener.open(locale: "pt-BR")
+        let closing = Task { await listener.close() }
+        _ = await stopping.stream.first { _ in true }
+        var next = await listener.open(locale: "pt-BR").makeAsyncIterator()
+        await resume.open()
+        await closing.value
+        try #require(await recognizer.sessions.last).say("pare", isFinal: true)
+        #expect(await next.next() == .stop)
+        await listener.close()
+        #expect(await old.first { _ in true } == nil)
+        #expect(await !listener.isListening)
+    }
+
     @Test("only a stop phrase comes out; other speech is dropped")
     func onlyStopPhrasesComeOut() async throws {
         let audio = FakeAudioInput.openMicrophone()
@@ -453,6 +476,12 @@ private final class ScriptedAudioInput: AudioInput, @unchecked Sendable {
         return stream
     }
 
+    private let onStop: @Sendable () async -> Void
+
+    init(onStop: @escaping @Sendable () async -> Void = {}) {
+        self.onStop = onStop
+    }
+
     private var stops = 0
     var stopCount: Int { lock.withLock { stops } }
 
@@ -462,6 +491,7 @@ private final class ScriptedAudioInput: AudioInput, @unchecked Sendable {
             return self.continuation
         }
         continuation?.finish()
+        await onStop()
     }
 
     func deliver() {

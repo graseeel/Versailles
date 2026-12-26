@@ -7,7 +7,7 @@ import WinSDK
 /// Round-trips secrets through Windows Credential Manager. Each test uses a
 /// unique service name so parallel runs never collide; `defer` removes the
 /// entries even when an assertion fails mid-test.
-@Suite("WindowsCredentialStore")
+@Suite("WindowsCredentialStore", .serialized)
 struct WindowsCredentialStoreTests {
     private func makeStore() -> WindowsCredentialStore {
         WindowsCredentialStore(service: "dev.versailles.test.\(UUID().uuidString)")

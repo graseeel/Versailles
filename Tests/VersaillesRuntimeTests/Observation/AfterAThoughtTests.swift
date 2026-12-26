@@ -88,23 +88,28 @@ struct AfterAThoughtTests {
         await stage.observer.stop()
     }
 
-    @Test("what comes late is still waited for", arguments: ["focusFirst", "sheet", "loading", "saving", "slow"])
+    @Test("what comes late is still waited for", arguments: [
+        "focusFirst", "sheet", "loading", "saving", "loadingForAButton", "savingForAButton", "page", "slow",
+    ])
     func late(what: String) async throws {
         let stage = Stage()
-        try await stage.readBeforeAsking()
+        // Its name ends as the words that say something is under way do.
+        let export = element("export", .button, "AXButton", value: "Exportar…")
+        try await stage.readBeforeAsking(what.hasSuffix("ForAButton") ? screen("0", export) : screen("0"))
         try await stage.think()
         let observation = try await stage.act(click, (20, { stage in
             switch what {
             case "focusFirst": stage.show(screen("0", focused: true)); await stage.announce(.focusChanged)
-            case "sheet": stage.show(screen("half")); await stage.announce(.windowCreated)
-            case "loading": stage.show(screen("0", element("wait", .other, "AXProgressIndicator"))); await stage.announce(.treeChanged)
+            case "sheet": stage.show(screen("1")); await stage.announce(.windowCreated)
+            case "loading", "loadingForAButton": stage.show(screen("0", element("wait", .other, "AXProgressIndicator"))); await stage.announce(.treeChanged)
             // Said in words alone, and the sheet comes after them.
-            case "saving": stage.show(screen("0", element("note", .staticText, "AXStaticText", value: "Salvando…"))); await stage.announce(.treeChanged)
+            case "saving", "savingForAButton": stage.show(screen("0", element("note", .staticText, "AXStaticText", value: "Salvando…"))); await stage.announce(.treeChanged)
+            case "page": stage.show(screen("0", element("page", .other, "AXWebArea"))); await stage.announce(.treeChanged)
             default: break
             }
         }), (300, { stage in
             stage.show(screen("whole"))
-            await stage.announce(what == "saving" ? .windowCreated : .treeChanged)
+            await stage.announce(what.hasPrefix("saving") ? .windowCreated : .treeChanged)
         }))
         #expect(shown(observation) == "whole")
         await stage.observer.stop()

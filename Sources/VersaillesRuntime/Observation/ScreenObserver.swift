@@ -1439,14 +1439,17 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         default:
             break
         }
-        // Some only say it in words: "Salvando…".
-        func busy(_ snapshot: AccessibilitySnapshot) -> Int {
-            snapshot.elements.count { element in
-                ["AXBusyIndicator", "AXProgressIndicator"].contains(element.rawRole)
-                    || [element.value, element.title, element.label].contains { $0?.hasSuffix("…") == true || $0?.hasSuffix("...") == true }
-            }
+        // A page comes empty, and may fill up without a word.
+        func hasPage(_ snapshot: AccessibilitySnapshot) -> Bool { snapshot.elements.contains { $0.rawRole == "AXWebArea" } }
+        guard hasPage(before) || !hasPage(after) else { return false }
+        func indicators(_ snapshot: AccessibilitySnapshot) -> Int {
+            snapshot.elements.count { ["AXBusyIndicator", "AXProgressIndicator"].contains($0.rawRole) }
         }
-        guard busy(after) <= busy(before) else { return false }
+        // Some only say it in words: "Salvando…". Counted apart: the button that started it, "Exportar…", may be gone.
+        func words(_ snapshot: AccessibilitySnapshot) -> Set<String> {
+            Set(snapshot.elements.flatMap { [$0.value, $0.title, $0.label] }.compactMap(\.self).filter { $0.hasSuffix("…") || $0.hasSuffix("...") })
+        }
+        guard indicators(after) <= indicators(before), words(after).isSubset(of: words(before)) else { return false }
         guard before.elements.count == after.elements.count else { return true }
         return zip(before.elements, after.elements).contains { old, new in
             old.role != new.role || old.title != new.title || old.label != new.label

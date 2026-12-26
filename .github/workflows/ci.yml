@@ -45,6 +45,9 @@ jobs:
     runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 25
     container: swift:6.4
+    env:
+      # Same limit as scripts/test.sh, and for the same reason.
+      SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: 64
     steps:
       - uses: actions/checkout@v4
       - name: Check portable imports

@@ -104,6 +104,7 @@ struct FasterActionsTests {
         reader: any AccessibilityReader,
         input: any InputDriver = FakeInputDriver(),
         guide: (any PointerGuide)?,
+        trail: PointerTrail = PointerTrail(),
         clock: any Clock<Duration> = RecordingClock(),
         pointerClock: any Clock<Duration> = RecordingClock(),
         log: FakeLogSink = FakeLogSink()
@@ -113,6 +114,7 @@ struct FasterActionsTests {
             applications: FakeApplicationController(runningApplications: [notes]),
             accessibility: reader,
             pointerGuide: guide,
+            pointerTrail: trail,
             clock: clock,
             pointerClock: pointerClock,
             style: { ActionStyle(typingMode: .fastTyping, visibility: .foreground) },
@@ -154,9 +156,37 @@ struct FasterActionsTests {
         #expect(result.duration >= trip)
     }
 
-    /// The last step of a request comes back once the click went out; the same trip and pulse end behind it, and the
-    /// cursor is off the screen before anyone may check another step.
-    @Test(.timeLimit(.minutes(5))) func theLastClickDoesNotWaitForTheCursorButTheNextCheckDoes() async {
+    @Test func theNextCheckCancelsTheLastPulseBeforeRemovingTheGuide() async {
+        final class Guide: PointerGuide {
+            let events = LockedValue<[String]>([])
+            func travel(to point: Point) async {}
+            func click() async { events.mutate { $0.append("click") } }
+            func beginTyping(near point: Point?) async {}
+            func waitForClickPulse() async {
+                events.mutate { $0.append("pulse") }
+                do { try await Task.sleep(for: .seconds(2)) }
+                catch { events.mutate { $0.append("cancelled") } }
+            }
+            func finish() async { events.mutate { $0.append("hidden") } }
+        }
+        let guide = Guide()
+        let trail = PointerTrail()
+        let reader = FakeAccessibilityReader(snapshots: [makeSnapshot()], frontmost: notes)
+        let first = executor(reader: reader, guide: guide, trail: trail)
+        let next = executor(reader: reader, guide: nil, trail: trail)
+        let result = await first.executeLastStep(
+            step(.click(target: .element(button), button: .left, count: 1)), approvedTarget: target(button),
+            approvedDropTarget: nil, approvedApplication: nil, openURLWith: nil, scrollPoint: nil
+        )
+        #expect(result.outcome == .success)
+        #expect(await waitUntil { guide.events.value.count >= 2 })
+        #expect(guide.events.value == ["click", "pulse"])
+        await next.pointerGone()
+        #expect(guide.events.value == ["click", "pulse", "cancelled", "hidden"])
+    }
+
+    /// Even a guide that ignores cancellation must be gone before the next check.
+    @Test(.timeLimit(.minutes(5))) func theLastClickReturnsBeforeTheTripAndANewCheckCutsItShort() async {
         let snapshot = makeSnapshot()
         let guide = FakePointerGuide(holdTravel: true)
         let executor = executor(reader: FakeAccessibilityReader(snapshots: [snapshot], frontmost: notes), guide: guide)
@@ -184,7 +214,7 @@ struct FasterActionsTests {
         #expect(!gone.value)
         guide.releaseTravel()
         await checking.value
-        #expect(guide.recordedCalls().suffix(2) == [.click, .finish])
+        #expect(guide.recordedCalls().last == .finish)
         await executor.pointerGone()
     }
 

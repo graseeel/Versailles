@@ -6,7 +6,7 @@ import Testing
 // person holds. When the press becomes a tap that types, or the microphone is not there, what that press loaded
 // goes back at once instead of after the 60 s idle time (~600 MB of the Neural Engine, field measurement).
 
-private struct QuietRuntime: ParakeetRuntime {
+private final class QuietRuntime: ParakeetRuntime {
     func transcribe(_ samples: [Float]) async throws -> (text: String, confidence: Double?) { ("", nil) }
 }
 
@@ -15,6 +15,7 @@ private struct QuietRuntime: ParakeetRuntime {
 private final class HeldLoads: @unchecked Sendable {
     private let lock = NSLock()
     private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var isReleased = false
     private var count = 0
     /// How many loads are held until `release`; later ones end at once.
     private let held: Int
@@ -30,7 +31,12 @@ private final class HeldLoads: @unchecked Sendable {
         }
         if mustWait {
             await withCheckedContinuation { continuation in
-                lock.withLock { waiting.append(continuation) }
+                // Between `started` going up and this line it may have been released already.
+                let mustWait = lock.withLock { () -> Bool in
+                    if !isReleased { waiting.append(continuation) }
+                    return !isReleased
+                }
+                if !mustWait { continuation.resume() }
             }
         }
         try Task.checkCancellation()
@@ -40,6 +46,7 @@ private final class HeldLoads: @unchecked Sendable {
     func release() {
         let continuations = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
             defer { waiting.removeAll() }
+            isReleased = true
             return waiting
         }
         for continuation in continuations { continuation.resume() }
@@ -157,5 +164,38 @@ struct ParakeetAbandonedListeningTests {
         let inference = ParakeetCoreMLInference(idleTimeout: .seconds(60), sleep: neverFires) { QuietRuntime() }
         #expect(await inference.listeningAbandoned() == .nothing)
         #expect(await !inference.isLoaded)
+    }
+
+    /// A window read while the person spoke is for nobody once the listening is given up.
+    @Test(.timeLimit(.minutes(5))) func aWindowBeingReadStopsWithTheListening() async throws {
+        // The first window it reads is the warm-up.
+        let reader = WindowedReader(held: [1]), progress = ParakeetProgress()
+        let inference = ParakeetCoreMLInference(idleTimeout: .seconds(60), sleep: neverFires) { reader }
+        try await inference.prepareForListening()
+        let ahead = Task { try await inference.readAhead(WindowedReader.voice(238_080), words: PersonalWords(), progress: progress) }
+        try await waitUntil("the window begins") { reader.isHeld(1) }
+
+        #expect(await inference.listeningAbandoned() == .released)
+        reader.release(1)
+        await #expect(throws: CancellationError.self) { try await ahead.value }
+        #expect(progress.count == 0)
+        #expect(await !inference.isLoaded)
+        #expect(await inference.unloadScheduled == false)
+    }
+
+    /// The model left during a long silence and a window was loading it again: nobody asks for that load once more.
+    @Test(.timeLimit(.minutes(5))) func aWindowWaitingForTheModelDoesNotLoadItAgain() async throws {
+        let loads = HeldLoads()
+        let inference = ParakeetCoreMLInference(idleTimeout: .seconds(60), sleep: neverFires) { try await loads.load() }
+        let ahead = Task { try await inference.readAhead([], words: PersonalWords(), progress: ParakeetProgress()) }
+        try await waitUntil("the load begins") { loads.started == 1 }
+
+        #expect(await inference.listeningAbandoned() == .released)
+        loads.release()
+        await #expect(throws: CancellationError.self) { try await ahead.value }
+        await settle()
+        #expect(loads.started == 1)
+        #expect(await !inference.isLoaded)
+        #expect(await inference.unloadScheduled == false)
     }
 }

@@ -36,8 +36,8 @@ public enum ParakeetListeningRelease: String, Sendable {
 /// about once a second (only when there is new speech, one at a time) and publishes it as a partial, so the
 /// live-speech path can act before the release. When the person pauses it does so at once, and that partial says so
 /// (`Transcript.endsSegment`). With music behind the voice no silence is heard, and the pause is where the words stop
-/// changing. The final is that same text when only silence followed the pause; otherwise it is one
-/// transcription of the whole utterance.
+/// changing. The final is one transcription of the whole utterance. Neither it nor a partial reads again a window that
+/// ended before (`ParakeetProgress`): the text is the same, and a long utterance costs at the release what a short one does.
 /// Measured 20/12/2026 on an M5 (warm model): 50–80 ms per partial for 1–7 s of audio, 0.34 s of CPU for the
 /// seven partials of a 7 s request, no measurable memory growth.
 public final class ParakeetSpeechToTextProvider: SpeechToTextProvider, SpeechPrewarming {
@@ -154,8 +154,12 @@ struct ParakeetPartialPolicy: Sendable {
     /// RMS level that counts as speech while the recording does not tell voice from background
     /// (`ParakeetSpeechLevels`): silence never costs a transcription.
     var speechLevel: Float = 0.02
-    /// Past this much audio, no more partials (each would cost more than it gives); the final still comes.
+    /// Past this much audio, no more partials (each would cost more than it gives); the final still comes, and each
+    /// window that ends is read for it meanwhile.
     var maximumAudio: Duration = .seconds(30)
+    /// Past this much, what is left waits for the final again: a microphone forgotten open beside a television would keep
+    /// the model reading, and in memory, for as long as it stayed so.
+    var maximumAhead: Duration = .seconds(600)
     /// A partial that took `t` delays the next one by at least `t × loadFactor`: a slow Mac spends at most about
     /// a third of the time on partials.
     var loadFactor: Double = 3
@@ -166,6 +170,35 @@ struct ParakeetPartialPolicy: Sendable {
         Int(Double(duration.components.seconds) * 16_000 + Double(duration.components.attoseconds) * 16_000 / 1e18)
     }
 }
+
+/// What a reader keeps of an utterance that may still be going on, so that it need not read all of it again. Only the
+/// reader knows what is in it. One per utterance, whose audio only grows and which is always read with the same words of
+/// the person.
+///
+/// `@unchecked Sendable` justification: `stored` is only touched inside `lock`.
+final class ParakeetProgress: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: (any Sendable)?
+
+    var kept: (any Sendable)? {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+}
+
+/// A reader that takes the audio in windows and never reads again one with audio after it. One that keeps nothing is only
+/// a `ParakeetTranscribing`: it is given the whole audio each time, and nothing ahead of the final.
+protocol ParakeetWindowReading: ParakeetTranscribing {
+    /// Reads only the windows `progress` does not have.
+    func read(_ samples: [Float], words: PersonalWords, progress: ParakeetProgress) async throws -> ParakeetReading
+    /// The samples of the first window `progress` does not have.
+    func nextWindow(after progress: ParakeetProgress) -> Range<Int>
+    /// Reads that window, for `progress` alone. `window`: its audio, all of it, of an utterance that goes on after it.
+    func readAhead(_ window: [Float], words: PersonalWords, progress: ParakeetProgress) async throws
+}
+#if canImport(CoreML)
+extension ParakeetCoreMLInference: ParakeetWindowReading {}
+#endif
 
 protocol ParakeetTranscribing: Sendable {
     func transcribe(_ samples: [Float]) async throws -> (text: String, confidence: Double?)
@@ -191,6 +224,8 @@ actor ParakeetSpeechSession: SpeechToTextSession {
     private let format: AudioFormat
     private let providerID: String
     private let inference: any ParakeetTranscribing
+    /// The same reader, when it keeps the windows it read.
+    private let windowed: (any ParakeetWindowReading)?
     private let words: PersonalWords
     private var samples: [Float] = []
     private var cancelled = false
@@ -205,6 +240,14 @@ actor ParakeetSpeechSession: SpeechToTextSession {
     /// passes a clock its fake transcriber advances, so the outcome never depends on how loaded the machine is.
     private let clock: any Clock<Duration>
     private var partialTask: Task<Void, Never>?
+    /// What was read of this utterance for good, which no other reading repeats.
+    private var progress = ParakeetProgress()
+    /// A window being read while the person speaks, past `maximumAudio`.
+    private var aheadTask: Task<Void, Never>?
+    /// How much audio there has to be before the next one is looked at.
+    private var samplesBeforeNextAhead = 0
+    /// How many of them failed in this utterance.
+    private var aheadMisses = 0
     /// Samples already covered by the last partial (or found silent).
     private var samplesAtLastPartial = 0
     private var partialIntervalSamples = 16_000
@@ -238,6 +281,7 @@ actor ParakeetSpeechSession: SpeechToTextSession {
         self.format = format
         self.providerID = providerID
         self.inference = inference
+        windowed = inference as? any ParakeetWindowReading
         self.words = words
         self.partials = partials
         levels = ParakeetSpeechLevels(fixedLevel: (partials ?? .standard).speechLevel)
@@ -257,6 +301,45 @@ actor ParakeetSpeechSession: SpeechToTextSession {
         levels.append(converted)
         publishResumedSpeech()
         startPartialIfDue()
+        readAheadIfDue()
+    }
+
+    /// Past `maximumAudio` nothing more is published, but the final needs each window that ends, whatever is said next:
+    /// read now, it is not waited for at the release. One at a time, and never beside a partial.
+    private func readAheadIfDue() {
+        guard let windowed, let partials, partialTask == nil, aheadTask == nil, aheadMisses < 2,
+              samples.count > ParakeetPartialPolicy.samples(partials.maximumAudio),
+              samples.count <= ParakeetPartialPolicy.samples(partials.maximumAhead),
+              samples.count >= samplesBeforeNextAhead, samples.count - samplesAtLastPartial >= loadSamples else { return }
+        let range = windowed.nextWindow(after: progress)
+        guard samples.count > range.upperBound else { return }
+        // Silence waits for a voice after it. Until then this may be a microphone left open, and reading it would hold the
+        // model in memory for words that are not coming; if the end comes first, the final reads it, as it always did.
+        guard levels.hasSpeech(after: range.lowerBound, threshold: levels.threshold) else {
+            samplesBeforeNextAhead = samples.count + ParakeetPartialPolicy.samples(partials.interval)
+            return
+        }
+        let start = samples.count, window = Array(samples[range]), progress = progress
+        aheadTask = Task { [clock, words] in
+            // One that fails is read by the final, which says so if it fails too.
+            let took = await clock.measure { try? await windowed.readAhead(window, words: words, progress: progress) }
+            self.aheadTask = nil
+            guard windowed.nextWindow(after: progress) != range else {
+                // Tried once more, after as long as a window lasts; then all that is missing is left to the final. Another
+                // load of the model, which starts over from the first window, is not a failure.
+                self.aheadMisses += 1
+                self.samplesBeforeNextAhead = start + range.count
+                return
+            }
+            // A slow Mac rests between two, as between partials.
+            self.samplesBeforeNextAhead = start + Int(Double(ParakeetPartialPolicy.samples(took)) * partials.loadFactor)
+        }
+    }
+
+    /// Partials and the final with the same words, or what was acted on early would not be what was asked.
+    private nonisolated func read(_ samples: [Float], progress: ParakeetProgress) async throws -> ParakeetReading {
+        if let windowed { return try await windowed.read(samples, words: words, progress: progress) }
+        return words.isEmpty ? try await inference.read(samples) : try await inference.read(samples, words: words)
     }
 
     /// Re-transcribes the utterance so far when the person paused after new speech, or when enough new speech arrived.
@@ -288,13 +371,10 @@ actor ParakeetSpeechSession: SpeechToTextSession {
         if pauses { samplesAtLastPause = samples.count }
         let snapshot = samples
         let id = utteranceID
-        partialTask = Task { [inference, clock, words] in
+        partialTask = Task { [clock, progress] in
             var result: (text: String, confidence: Double?)?
             let took = await clock.measure {
-                if words.isEmpty { result = try? await inference.transcribe(snapshot) } else {
-                    // The same words as the final, or what was acted on early would not be what was asked.
-                    result = (try? await inference.read(snapshot, words: words)).map { ($0.text, $0.confidence) }
-                }
+                result = (try? await self.read(snapshot, progress: progress)).map { ($0.text, $0.confidence) }
             }
             self.partialFinished(result, id: id, took: took)
         }
@@ -377,7 +457,8 @@ actor ParakeetSpeechSession: SpeechToTextSession {
 
     /// Emits the final transcript before returning: always one transcription of the whole utterance. What was read at
     /// the last pause never stands for it, even when only silence seems to follow: a "não" said low passes for silence,
-    /// and the request would go on without it (21/12/2026).
+    /// and the request would go on without it (21/12/2026). So every sample is read, silence included; only what
+    /// `progress` has, windows read to their end and with audio after them, is not read twice.
     ///
     /// With no buffered audio the utterance closes explicitly **without a final**: the stream stays
     /// open for the next utterance and nothing is emitted (the contract allows an utterance to
@@ -393,6 +474,10 @@ actor ParakeetSpeechSession: SpeechToTextSession {
             partialTask.cancel()
             await partialTask.value
         }
+        // A window being read ahead is one the final needs: it ends, instead of being read again.
+        await aheadTask?.value
+        samplesBeforeNextAhead = 0
+        aheadMisses = 0
         samplesAtLastPartial = 0
         samplesAtLastPause = 0
         lastPartialText = ""
@@ -409,10 +494,17 @@ actor ParakeetSpeechSession: SpeechToTextSession {
         self.heardAt.removeAll()
         let id = utteranceID
         let started = startedAt
+        let progress = progress
+        self.progress = ParakeetProgress()
         utteranceID = UUID()
         startedAt = Date()
-        let task = Task { [inference, words] in
-            words.isEmpty ? try await inference.read(current) : try await inference.read(current, words: words)
+        let task = Task {
+            do { return try await self.read(current, progress: progress) } catch VersaillesError.timeout where self.windowed != nil {
+                // A call of the model never answered. That load of it is gone, and what it had read with it: another one
+                // reads everything, once.
+                try Task.checkCancellation()
+                return try await self.read(current, progress: progress)
+            }
         }
         transcriptionTask = task
         defer { transcriptionTask = nil }
@@ -438,7 +530,9 @@ actor ParakeetSpeechSession: SpeechToTextSession {
         cancelled = true
         transcriptionTask?.cancel()
         partialTask?.cancel()
+        aheadTask?.cancel()
         samples.removeAll()
+        progress = ParakeetProgress()
         pair.continuation.finish()
     }
 

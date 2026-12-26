@@ -38,6 +38,7 @@ extension WindowsSessionAssembly {
             applicationResolver: catalog,
             textInserter: textInserter,
             pointerGuide: pointerGuide,
+            pointerTrail: pointerTrail,
             menuCommand: WindowsMenuCommand(),
             style: { ActionStyle.load() },
             logSink: StderrLogSink()

@@ -7,6 +7,74 @@ struct ParakeetGlobalToken: Equatable, Sendable {
     let probability: Float
 }
 
+/// Who read a window: this load of the model, with these words of the person.
+struct ParakeetWindowReader: Equatable, Sendable {
+    let load: UUID
+    let words: PersonalWords
+}
+
+/// What `ParakeetProgress` keeps for this model.
+///
+/// A window with audio after it has a fixed range and is not the last one: its pieces, where the next one starts and what
+/// the decoder carries to it are the same whatever is said next. It comes in once it was read to its end, never before.
+struct ParakeetReadWindows: Sendable {
+    var reader: ParakeetWindowReader?
+    var pieces: [[ParakeetGlobalToken]] = []
+    /// The fingerprint of the audio each window was read from.
+    var audio: [Int?] = []
+    var timeJump: Int?
+    /// What the runtime's decoder carries to the next window, as a value: a reading writes over its own arrays.
+    var decoder: (any Sendable)?
+}
+
+extension ParakeetProgress {
+    var windows: ParakeetReadWindows {
+        get { kept as? ParakeetReadWindows ?? ParakeetReadWindows() }
+        set { kept = newValue }
+    }
+
+    var count: Int { windows.pieces.count }
+
+    /// The state to go on with in the first window not read yet, which `rebuild` makes from what the decoder carried there;
+    /// nil to start from the first one. What was kept is only used when it is what `reader` would find again at the start
+    /// of `samples`. On any doubt it is let go and everything is read, as if nothing had been: the worst is the time it
+    /// takes, never another word.
+    func resume<Carried: Sendable, State>(
+        by reader: ParakeetWindowReader, over samples: [Float], _ rebuild: (Carried) throws -> State
+    ) -> State? {
+        let read = windows
+        if read.wasRead(from: samples), let state = read.state(for: reader, rebuild) { return state }
+        windows = ParakeetReadWindows(reader: reader)
+        return nil
+    }
+
+    /// The state to read the next window with, `first` when it is the first one; nil when it is not to be read now. What
+    /// another load read is let go, and whoever listens starts over. What this one read and cannot go on from stays, and
+    /// the final reads all of it: let go here, it would be read again and again.
+    func resumeAhead<Carried: Sendable, State>(
+        by reader: ParakeetWindowReader, from first: State, _ rebuild: (Carried) throws -> State
+    ) -> State? {
+        let read = windows
+        if !read.pieces.isEmpty, read.reader == reader { return read.state(for: reader, rebuild) }
+        windows = ParakeetReadWindows(reader: reader)
+        return read.pieces.isEmpty ? first : nil
+    }
+}
+
+private extension ParakeetReadWindows {
+    func state<Carried: Sendable, State>(for reader: ParakeetWindowReader, _ rebuild: (Carried) throws -> State) -> State? {
+        guard !pieces.isEmpty, self.reader == reader, let carried = decoder as? Carried else { return nil }
+        return try? rebuild(carried)
+    }
+
+    func wasRead(from samples: [Float]) -> Bool {
+        audio.count == pieces.count && audio.indices.allSatisfy { index in
+            let range = ParakeetWindowing.window(index)
+            return range.upperBound < samples.count && audio[index] == ParakeetWindowing.fingerprint(samples[range])
+        }
+    }
+}
+
 /// Window geometry and overlap merge for utterances longer than one model input.
 ///
 /// Geometry and merge strategy are adapted from FluidAudio's `ChunkProcessor` and `TdtDecoderV3`
@@ -44,22 +112,66 @@ enum ParakeetWindowing {
         (sampleCount + samplesPerFrame - 1) / samplesPerFrame
     }
 
-    /// Runs every window through `runWindow(range, isLast, startFrame)` and merges the overlap.
-    /// The window decoder carries its own state; this function owns only the resume/merge policy.
+    /// The range of a window that has audio after it.
+    static func window(_ index: Int) -> Range<Int> {
+        index * strideSamples..<index * strideSamples + windowSamples
+    }
+
+    /// The same for the same sound, and only while the app runs.
+    static func fingerprint(_ samples: ArraySlice<Float>) -> Int {
+        var hasher = Hasher()
+        samples.withUnsafeBytes { hasher.combine(bytes: $0) }
+        return hasher.finalize()
+    }
+
+    /// Runs the windows `progress` does not have through `runWindow(range, isLast, startFrame)`, keeps there the ones that
+    /// can no longer change, and merges the overlap of all of them.
+    /// The window decoder carries its own state, and `decoder` gives it as a value; this function owns only the
+    /// resume/merge policy. Without a `fingerprint` of the audio of a window, nobody goes on from what is kept.
     static func decodeUtterance(
         totalSamples: Int,
+        progress: ParakeetProgress = ParakeetProgress(),
+        fingerprint: (Range<Int>) -> Int? = { _ in nil },
+        decoder: () throws -> (any Sendable)? = { nil },
         runWindow: (_ range: Range<Int>, _ isLast: Bool, _ startFrame: Int) async throws -> ParakeetWindowDecoding
     ) async throws -> [ParakeetGlobalToken] {
-        var timeJump: Int?
-        var perWindow: [[ParakeetGlobalToken]] = []
-        for range in windows(totalSamples: totalSamples) {
-            try Task.checkCancellation()
-            let output = try await runWindow(range, range.upperBound == totalSamples, startFrame(previousTimeJump: timeJump))
-            let offset = range.lowerBound / samplesPerFrame
-            perWindow.append(output.tokens.map { .init(id: $0.id, frame: $0.frame + offset, probability: $0.probability) })
-            timeJump = output.timeJump
+        guard let last = windows(totalSamples: totalSamples).last else { return [] }
+        var read = progress.windows
+        while window(read.pieces.count).upperBound < totalSamples {
+            read = try await decodeNextWindow(after: read, of: progress, fingerprint: fingerprint, decoder: decoder) {
+                try await runWindow($0, false, $1)
+            }
         }
-        return mergeAll(perWindow)
+        try Task.checkCancellation()
+        let output = try await runWindow(last, true, startFrame(previousTimeJump: read.timeJump))
+        return mergeAll(read.pieces + [placed(output.tokens, in: last)])
+    }
+
+    /// Reads the window after the ones in `read`, which has audio after it, and keeps it in `progress` if anyone else can
+    /// go on from there.
+    @discardableResult static func decodeNextWindow(
+        after read: ParakeetReadWindows,
+        of progress: ParakeetProgress,
+        fingerprint: (Range<Int>) -> Int?,
+        decoder: () throws -> (any Sendable)?,
+        runWindow: (_ range: Range<Int>, _ startFrame: Int) async throws -> ParakeetWindowDecoding
+    ) async throws -> ParakeetReadWindows {
+        try Task.checkCancellation()
+        var read = read
+        let range = window(read.pieces.count)
+        let output = try await runWindow(range, startFrame(previousTimeJump: read.timeJump))
+        read.pieces.append(placed(output.tokens, in: range))
+        read.audio.append(fingerprint(range))
+        read.timeJump = output.timeJump
+        // A state that cannot be kept is no reason to fail: this reading still has its own.
+        read.decoder = try? decoder()
+        if read.decoder != nil { progress.windows = read }
+        return read
+    }
+
+    private static func placed(_ tokens: [ParakeetTimedToken], in window: Range<Int>) -> [ParakeetGlobalToken] {
+        let offset = window.lowerBound / samplesPerFrame
+        return tokens.map { .init(id: $0.id, frame: $0.frame + offset, probability: $0.probability) }
     }
 
     /// First frame to decode in a window, from the previous window's `timeJump` (nil for the first).

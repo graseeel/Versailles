@@ -1268,6 +1268,10 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         let readsFrom = brought.wasRunning ? startedAt : startedAt.advanced(by: configuration.quietAfterLaunch)
         let steadyTime = brought.needsOnlyFocus ? Self.steadyTime : configuration.quietAfterChange
         let ceiling = startedAt.advanced(by: configuration.settleTimeout)
+        // A reading started now must end by the ceiling: what is not ready by then is read there.
+        func hasTimeToRead() -> Bool {
+            clock.now.advanced(by: maxDuration(latestObservation?.measurement.snapshotDuration ?? .zero, steadyTime)) <= ceiling
+        }
         var window: ScreenLook?
         var readings = 0
         // The last reading that was given up.
@@ -1275,21 +1279,20 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         while clock.now < ceiling {
             try Task.checkCancellation()
             let lookedAt = clock.now
-            let mayRead = brought.needsOnlyFocus
-                || (lookedAt >= readsFrom && isQuiet(since: lookedAt.advanced(by: .zero - configuration.quietAfterChange)))
+            let mayRead = brought.needsOnlyFocus || (lookedAt >= readsFrom && hasTimeToRead()
+                && isQuiet(since: lookedAt.advanced(by: .zero - configuration.quietAfterChange)))
             if mayRead, let found = await look(expecting: app.pid) {
                 guard found.windowFrame != nil, !windowsCameOrWent(), window?.isSameWindow(as: found) ?? true else { return nil }
                 window = found
-                // A reading started now must end by the ceiling: what is not ready by then is read there.
-                let readTime = maxDuration(latestObservation?.measurement.snapshotDuration ?? .zero, steadyTime)
-                if found.focus != nil || !brought.needsOnlyFocus, clock.now.advanced(by: readTime) <= ceiling {
+                if found.focus != nil || !brought.needsOnlyFocus, hasTimeToRead() {
                     let observation: ScreenObservation
                     do {
                         observation = try await captureSnapshotBody(
                             kind: .reobserve, operationStartedAt: startedAt, settleDuration: startedAt.duration(to: clock.now),
                             settleEvidence: .ready, staleFrameSequence: staleFrameSequence, wantsPicture: picture,
                             mayBeGivenUp: !brought.needsOnlyFocus)
-                    } catch where !(error is CancellationError) {
+                    } catch where !brought.needsOnlyFocus && !(error is CancellationError) {
+                        // Its window may be giving its place to another.
                         return nil
                     }
                     let read = observation.update.snapshot
@@ -1950,6 +1953,8 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         switch change.kind {
         case .windowCreated, .windowClosed, .applicationActivated, .applicationDeactivated:
             listening?.sawNewSurface = true
+            // It left the front: what was read of it is not what the person sees.
+            if change.kind == .applicationDeactivated, let app = change.app { contentChangedAt[app.pid] = clock.now }
         case .treeChanged, .focusChanged, .valueChanged:
             if let app = change.app { contentChangedAt[app.pid] = clock.now }
         }

@@ -33,7 +33,7 @@ public final class FakeAccessibilityReader: AccessibilityReader, @unchecked Send
         var queries: [AccessibilityQuery] = []
         var announcesChanges: Bool?
         var refusesNextSubscription = false
-        var refusedLastSubscription = false
+        var refusedBy: Set<Int32> = []
         var selections: [ElementID: ElementSelection] = [:]
         var textFields: [ScreenElement]?
         var askedAgain: [ElementID] = []
@@ -114,7 +114,7 @@ public final class FakeAccessibilityReader: AccessibilityReader, @unchecked Send
     }
 
     public func observesChanges(of app: AppRef) -> Bool? {
-        state.withValue { $0.refusedLastSubscription ? false : $0.announcesChanges }
+        state.withValue { $0.refusedBy.contains(app.pid) ? false : $0.announcesChanges }
     }
 
     /// What `selection(in:)` answers for `element`; nil by default, as a reader that cannot ask.
@@ -273,9 +273,11 @@ public final class FakeAccessibilityReader: AccessibilityReader, @unchecked Send
 
     public func changes(for app: AppRef?) -> AsyncStream<AccessibilityChange> {
         let refused = state.withValue { value in
-            value.refusedLastSubscription = value.refusesNextSubscription
+            guard let pid = app?.pid else { return false }
+            let refuses = value.refusesNextSubscription
             value.refusesNextSubscription = false
-            return value.refusedLastSubscription
+            if refuses { value.refusedBy.insert(pid) } else { value.refusedBy.remove(pid) }
+            return refuses
         }
         if refused { return AsyncStream.makeStream().stream }
         let base = changeBroadcast.makeStream()

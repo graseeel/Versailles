@@ -83,11 +83,17 @@ public struct GeminiGenerator: GeneratorProvider, Sendable {
 
     public let configuration: Configuration
     private let transport: any HTTPTransport
-    private let effortMemory = GeneratorSupport.EffortMemory()
+    private let effortMemory: GeneratorSupport.EffortMemory
 
     public init(configuration: Configuration, transport: any HTTPTransport = URLSessionTransport()) {
+        self.init(configuration: configuration, transport: transport, effortMemory: .process)
+    }
+
+    /// With a memory of its own, so one test's refusals do not reach another's.
+    init(configuration: Configuration, transport: any HTTPTransport, effortMemory: GeneratorSupport.EffortMemory) {
         self.configuration = configuration
         self.transport = transport
+        self.effortMemory = effortMemory
     }
 
     public func warmUp() async {
@@ -102,6 +108,7 @@ public struct GeminiGenerator: GeneratorProvider, Sendable {
         let transport = transport
         return GeneratorSupport.withEffortFallback(
             ladder: Self.effortLadder(for: richRequest, configuration: config),
+            baseURL: config.baseURL,
             model: selectedModel,
             memory: effortMemory
         ) { effort in
@@ -142,6 +149,7 @@ public struct GeminiGenerator: GeneratorProvider, Sendable {
         let transport = transport
         return GeneratorSupport.withEffortFallback(
             ladder: Self.effortLadder(for: request, configuration: config),
+            baseURL: config.baseURL,
             model: selectedModel,
             memory: effortMemory
         ) { effort in

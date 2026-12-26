@@ -9,20 +9,22 @@ private let desk = AppRef(bundleID: "com.example.desk", name: "Mesa", pid: 20)
 private let sums = AppRef(bundleID: "com.example.sums", name: "Somas", pid: 21)
 private let frame = Rect(x: 0, y: 0, width: 400, height: 600)
 
-private func element(_ role: ElementRole, _ raw: String, value: String? = nil, subrole: String? = nil) -> ScreenElement {
-    ScreenElement(id: ElementID(rawValue: raw), role: role, rawRole: raw, subrole: subrole, value: value,
+private func element(_ role: ElementRole, _ raw: String, title: String? = nil, value: String? = nil, subrole: String? = nil) -> ScreenElement {
+    ScreenElement(id: ElementID(rawValue: raw), role: role, rawRole: raw, subrole: subrole, title: title, value: value,
                   frame: Rect(x: 10, y: 10, width: 100, height: 40), app: sums)
 }
 
 /// An application that was opened, for a step that needs what its window shows.
 private struct Stage {
     let time = SteppedObservationClock()
+    let opened: ContinuousClock.Instant
     let reader: StagedReader
     let observer: ScreenObserver
 
     init(scansPages: Bool = false, _ change: (inout StagedReader.Scene) -> Void = { _ in }) {
         var scene = StagedReader.Scene(front: sums, title: "Somas", window: frame, focus: element(.group, "AXGroup"), value: "half", isPage: false)
         change(&scene)
+        opened = time.now
         reader = StagedReader(scene, clock: time)
         var configuration = ScreenObserverConfiguration(ownProcessID: -1, frontmostLookupTimeout: .seconds(60))
         configuration.notificationsEndWait = false
@@ -116,18 +118,19 @@ struct AfterOpeningTests {
     }
 
     @Test("in doubt, the whole wait", arguments: [
-        "page", "pageNotReached", "cutShort", "unreadable", "loading", "saysLoading", "grows", "empty", "onlyWindowButtons",
+        "page", "pageNotReached", "cutShort", "unreadable", "loading", "saysLoading", "grows", "growsUnderAName", "empty", "onlyWindowButtons",
         "onlyFloatingPlayer", "announcesNothing", "neverStops", "sheet", "anotherWindowJustLikeIt", "requestEnds",
         "requestEndsAndAnotherStarts",
     ], [true, false])
     func inDoubt(why: String, wasRunning: Bool) async throws {
+        let name = why == "growsUnderAName" ? "Progresso" : nil
         let stage = Stage { scene in
             switch why {
             case "page": scene.isPage = true
             case "pageNotReached": scene.pageFingerprint = 1
             case "cutShort": scene.isCutShort = true
             case "unreadable": scene.isUnreadable = true
-            case "grows": scene.others = [element(.staticText, "AXStaticText", value: "10 %")]
+            case "grows", "growsUnderAName": scene.others = [element(.staticText, "AXStaticText", title: name, value: "10 %")]
             case "onlyFloatingPlayer":
                 (scene.isFilled, scene.others) = (false, [element(.button, "AXButton", subrole: ScreenElement.floatingPlayerSubrole)])
             case "loading": scene.others = [element(.other, "AXProgressIndicator")]
@@ -142,7 +145,9 @@ struct AfterOpeningTests {
         let whileHeld = wasRunning ? 70 : 270
         switch why {
         case "neverStops": for delay in stride(from: 15, to: 440, by: 40) { stage.after(delay) }
-        case "grows": stage.after(whileHeld) { $0.others = [element(.staticText, "AXStaticText", value: "20 %")] }
+        // Early enough for a second reading.
+        case "grows", "growsUnderAName":
+            stage.after(wasRunning ? 70 : 210) { $0.others = [element(.staticText, "AXStaticText", title: name, value: "20 %")] }
         case "sheet": stage.after(60, .windowCreated)
         case "anotherWindowJustLikeIt": stage.after(whileHeld, nil) { $0.identity = 2 }
         // What was heard goes with the request: the silence after it says nothing.
@@ -196,16 +201,33 @@ struct AfterOpeningTests {
         #expect(stage.reader.treeCount == 2)
     }
 
-    @Test("whoever stays or comes in front instead is asked nothing", arguments: [
-        (nil, true, 1), (nil, false, 1), (70, true, 4), (270, false, 4),
+    /// The last two come in front between the questions of the look after the reading, in a window without a focus.
+    @Test("whoever stays or comes in front instead is asked nothing, and ends the early look", arguments: [
+        (nil, true, 1), (nil, false, 1), (70, true, 4), (270, false, 4), (101, true, 6), (301, false, 6),
     ] as [(Int?, Bool, Int)])
     func someoneElseInFront(from delay: Int?, wasRunning: Bool, questions: Int) async throws {
-        let stage = Stage { if delay == nil { $0.front = desk } }
-        if let delay { stage.after(delay, nil) { $0.front = desk } }
+        let stage = Stage { ($0.front, $0.focus) = (delay == nil ? desk : sums, nil) }
+        if let delay { stage.after(delay, .applicationDeactivated, from: sums) { $0.front = desk } }
         let (observation, spent) = try await stage.open(wasRunning: wasRunning)
         #expect(observation.measurement.settleEvidence == .timeout)
         #expect(spent < .milliseconds(510), "\(spent)")
         #expect(stage.reader.questionCount == questions, "with the reading at the ceiling")
+    }
+
+    @Test("what there is no time to read is not looked at either")
+    func quietTooLate() async throws {
+        let stage = Stage()
+        for delay in [150, 240, 335] { stage.after(delay) }
+        let (observation, _) = try await stage.open(wasRunning: false)
+        #expect(observation.measurement.settleEvidence == .timeout)
+        #expect(stage.reader.questionCount == 1, "the reading at the ceiling alone")
+    }
+
+    @Test("a step that goes only to the focus is told at once that nothing can be read")
+    func unreadableForTheFocus() async throws {
+        let stage = Stage { $0.isUnreadable = true }
+        await #expect(throws: VersaillesError.self) { _ = try await stage.open(wasRunning: true, needsOnlyFocus: true) }
+        #expect(stage.time.now < stage.opened.advanced(by: .milliseconds(100)))
     }
 
     @Test("a browser, whose page is waited for anyway, is not read twice", arguments: [true, false])

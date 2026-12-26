@@ -80,8 +80,9 @@ struct SpotlightInstalledApplicationSourceTests {
         #expect(events.values == ["first-end", "second-end"])
     }
 
-    @available(macOS 15.0, *)
+    @available(macOS 15, *)
     @Test(.timeLimit(.minutes(5))) func cancellingQueuedScanSkipsItsBodyAndReleasesNext() async throws {
+        let executor = OneJobAtATimeExecutor()
         let serializer = SpotlightScanSerializer()
         let gate = SerializerTestGate()
         let events = LockedEvents()
@@ -94,21 +95,20 @@ struct SpotlightInstalledApplicationSourceTests {
             }
         }
         await gate.waitUntilFirstStarted()
-        let order = OneAtATimeExecutor()
-        let cancelled = Task(executorPreference: order) {
+        let cancelled = Task(executorPreference: executor) {
             try await serializer.scan {
                 events.append("cancelled-ran")
                 return []
             }
         }
+        // Cancelled any earlier, it could still be on its way into the queue.
+        await executor.waitForQueuedJobs()
         let last = Task {
             try await serializer.scan {
                 events.append("last-ran")
                 return []
             }
         }
-        // Cancelled only once it waits its turn: a scan cancelled on its way in can still start.
-        await Task(executorPreference: order) {}.value
         cancelled.cancel()
         await gate.open()
         _ = try await first.value
@@ -482,14 +482,19 @@ private final class LockedEvents: @unchecked Sendable {
     }
 }
 
-/// Runs on one queue: a task given to it second starts only after the first one has reached its first wait.
-@available(macOS 15.0, *)
-private final class OneAtATimeExecutor: TaskExecutor {
-    private let queue = DispatchQueue(label: "test.one-at-a-time")
+/// Runs one job at a time, in order. A block queued behind a task's first job therefore runs once that task
+/// has finished or suspended, which tells a test how far it got without waiting on the clock.
+@available(macOS 15, *)
+private final class OneJobAtATimeExecutor: TaskExecutor {
+    private let queue = DispatchQueue(label: "spotlight-serializer-test")
 
     func enqueue(_ job: consuming ExecutorJob) {
         let job = UnownedJob(job)
         queue.async { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
+    }
+
+    func waitForQueuedJobs() async {
+        await withCheckedContinuation { continuation in queue.async { continuation.resume() } }
     }
 }
 

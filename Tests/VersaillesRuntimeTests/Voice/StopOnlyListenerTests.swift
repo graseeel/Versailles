@@ -108,11 +108,10 @@ private func eventually(_ condition: @Sendable () async -> Bool) async -> Bool {
 }
 
 /// Says each text once the listener weighed the one before it: its time goes on only after that, on any machine.
-private func say(_ texts: [String], _ session: ScriptedStopSession, to listener: StopOnlyListener,
-                 wordTimes: [UInt64]? = nil) async {
+private func say(_ texts: [String], _ session: ScriptedStopSession, to listener: StopOnlyListener) async {
     for text in texts {
         let before = await listener.weighedForTesting
-        session.say(text, wordTimes: wordTimes)
+        session.say(text)
         #expect(await eventually { await listener.weighedForTesting > before }, "\(text)")
     }
 }
@@ -199,12 +198,15 @@ struct StopOnlyListenerTests {
         let session = try #require(await recognizer.sessions.first)
         let heard = HeardCommands()
         let reader = Task { for await command in commands { heard.add(command) } }
-        #expect(await eventually { time.sleeperCount == 0 })
+        #expect(await eventually { await listener.gaveAudioForTesting })
         let named = time.source.now()
-        // Each is read before the time goes on: read late, the name would be noted late, or "pode" taken as the answer.
-        await say(["Versailles, pode"], session, to: listener)
+        session.say("Versailles, pode")
+        // It waits for the word after "pode": the name was read.
+        await time.waitForSleepers()
         time.advance(by: .milliseconds(500))
-        await say(["Versailles, pode mandar"], session, to: listener, wordTimes: [1, 2, 3, 4])
+        let weighed = await listener.weighedForTesting
+        session.say("Versailles, pode mandar", wordTimes: [1, 2, 3, 4])
+        #expect(await eventually { await listener.weighedForTesting > weighed })
         #expect(await eventually { time.advance(by: .milliseconds(100)); return !heard.values.isEmpty })
         #expect(heard.answers == ["pode mandar"])
         guard case let .answer(answer)? = heard.values.first else { return }
@@ -289,7 +291,7 @@ struct StopOnlyListenerTests {
             heard.end()
         }
         // The first audio arrived: the wait for it is over, and nothing else sleeps yet.
-        if audio is FakeAudioInput { #expect(await eventually { time.sleeperCount == 0 }) }
+        if audio is FakeAudioInput { #expect(await eventually { await listener.gaveAudioForTesting }) }
         return (listener, heard, reader)
     }
 
@@ -338,7 +340,7 @@ struct StopOnlyListenerTests {
         #expect(await eventually { await recognizer.sessions.count == 2 })
         #expect(await eventually { await listener.isListening })
         // The limit for opening again no longer runs.
-        #expect(await eventually { time.sleeperCount == 0 })
+        #expect(await eventually { await listener.gaveAudioForTesting })
         try #require(await recognizer.sessions.last).say("para de descer")
         #expect(await eventually { heard.values == [.stop] })
         #expect(!heard.ended)
@@ -434,7 +436,7 @@ struct StopOnlyListenerTests {
         await time.waitForSleepers()
         time.advance(by: .milliseconds(1_900))
         audio.deliver()
-        #expect(await eventually { time.sleeperCount == 0 })
+        #expect(await eventually { await listener.gaveAudioForTesting })
         time.advance(by: .seconds(10))
         for _ in 0..<200 { await Task.yield() }
         #expect(!heard.ended)

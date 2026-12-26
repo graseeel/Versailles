@@ -58,14 +58,12 @@ struct CallOverTheTypingFieldTests {
             wake.shutdown()
             await wake.settleForTesting()
         }
-        /// Time passes until it is so. What clearly will not happen fails here, and the other tests still run.
-        func until(_ condition: () async -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async {
-            for _ in 0..<2_000 {
+        /// Time passes until it is so.
+        func until(_ condition: () async -> Bool) async {
+            await waitWhile(every: .milliseconds(1)) {
                 clock.advance(by: .milliseconds(20))
-                if await condition() { return }
-                try? await Task.sleep(for: .milliseconds(1))
+                return await !condition()
             }
-            Issue.record("it never came to be so", sourceLocation: sourceLocation)
         }
         func listens() async -> Bool { await wake.listenerForTesting?.state == .dormant && audio.isOpen && !wake.requestRunning }
 
@@ -81,17 +79,20 @@ struct CallOverTheTypingFieldTests {
                 return await listens()
             }
         }
-        /// Somebody in the room says it, after a silence.
+        /// Somebody in the room says it, after a silence, and the listening has read it when this returns.
         func hear(_ words: String) async {
             await silence()
             let before = recognizer.sessions.value.count
             await until {
                 audio.say(level: 0.3)
-                return recognizer.sessions.value.count > before
+                return await wake.listenerForTesting?.state == .recognizing
             }
-            // Not opened, and already told: the others of this file still run.
+            // Time stands still until the words are read: on a busy machine the seconds the recognizer has would run
+            // out before it read them.
+            await waitWhile { recognizer.sessions.value.count == before }
             guard recognizer.sessions.value.count > before else { return }
             recognizer.sessions.value[before].hear(words)
+            await waitWhile { await wake.listenerForTesting?.state == .recognizing }
         }
         /// The request of the call, or what was typed, is over.
         func ends() { if let session { finish(session, madeRequest: true) } }
@@ -162,9 +163,9 @@ struct CallOverTheTypingFieldTests {
         await app.wake.settleForTesting()
         #expect(app.wake.requestRunning && !app.audio.isOpen, "the end of the field is not the end of the call")
         app.ends()
-        // The window is announced before its microphone has opened.
-        await app.until { app.windows == [true] && app.audio.isOpen }
-        #expect(!app.wake.requestRunning)
+        await app.until { app.windows == [true] }
+        await app.wake.settleForTesting()
+        #expect(app.audio.isOpen && !app.wake.requestRunning)
         await app.turnOff()
     }
 

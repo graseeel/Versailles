@@ -37,23 +37,13 @@ Task {
 host.onAction = { action in
     // The questions are answered inside the overlay.
     assembly.uiOverlay?.handleAction(action)
+    assembly.heard(action)
     switch action {
-    case .hotkeyPressed:
-        let listens = assembly.hearsSpeech
-        host.showInvocation(focusVoice: listens)
-        if listens { Task { await assembly.listenForTheBar() } }
-    case .invocationOpened: assembly.personCalled()
-    case .invocationListeningStopped: Task { await assembly.endListening() }
-    case .invocationTextSubmitted(let text): Task { await assembly.submitText(text) }
-    case .invocationVoiceToggle: Task { await assembly.toggleListening() }
-    case .stopRequested: Task { await assembly.interrupt() }
     case .openSettings: settings.open()
     case .openOnboarding: settings.open(welcome: true)
     case .settingsChanged(let change): settings.heard(change)
-    case .personLeft: Task { await assembly.personLeft() }
-    case .personReturned: Task { await assembly.personReturned() }
     case .quitRequested: Task { await shutdown() }
-    case .invocationCancelled, .confirmationResolved: break
+    default: break
     }
 }
 instance.onSecondLaunch { settings.open() }

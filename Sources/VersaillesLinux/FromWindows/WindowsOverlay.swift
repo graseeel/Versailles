@@ -14,6 +14,8 @@ public enum WindowsUIAction: Sendable, Equatable {
     case confirmationResolved(requestID: String, approved: Bool)
     /// The shortcut of the bar (`setShortcut`), or tray "Falar agora".
     case hotkeyPressed
+    /// The keys of the shortcut as they move, for who holds them to talk. `at` is on the clock of `MicrophoneTail`.
+    case shortcut(ShortcutPhase, at: UInt64)
     /// Text submitted in the invocation bar.
     case invocationTextSubmitted(String)
     /// Invocation bar "Falar" button.

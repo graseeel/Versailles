@@ -259,7 +259,16 @@ struct WindowsInvokedRouter: TurnRouter, DirectTextWriting, EarlyRoundPlanning, 
 /// `SessionCoordinator` is single-use, so `reloadConfiguration()` stops the
 /// current one and builds a fresh pipeline from the saved provider
 /// configuration; `start()` after `stop()` does the same.
+///
+/// Here it is put together, started and stopped. What each part connects is in a file of its own: `LinuxScreenSession`,
+/// `LinuxVoiceSession`, `LinuxWake`, `LinuxPresence` and `LinuxProviderSession`.
 public final class WindowsSessionAssembly: @unchecked Sendable {
+    /// In the place of the screen of this computer and of the hands on it. What asks is always the real gate.
+    struct TestHooks: Sendable {
+        var observer: (any Observer)?
+        var executor: (any StepExecutor)?
+    }
+
     // MARK: - Platform ports (public so the app shell and CLI can reach them)
 
     public let screen: WindowsScreenSource
@@ -271,7 +280,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     public let listening: SharedMicrophone
     public let tail: MicrophoneTail
     public let speakers: WindowsAudioOutput
-    private let assistantSpeakers: AssistantSpeakers
+    let assistantSpeakers: AssistantSpeakers
     /// The overlay the coordinator drives (native pill or a custom one).
     public let overlay: any Overlay
     /// The native overlay when one is in use: own-point filtering for user
@@ -292,28 +301,34 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     private let includeConsoleHostsAsOwn: Bool
     let secrets: any SecretStore
     let configurationStore: ConfigurationStore
+    let transport: any HTTPTransport
+    /// What the voice, and what tells whether the person is there, keep between sessions: a new thing to keep goes in them.
+    let voiceSession = LinuxVoiceSession()
+    let presence = LinuxPresence()
+    /// The app leaves it empty.
+    var test = TestHooks()
     /// Lowers the sound of the computer while the person speaks, and gives it back.
-    private let listeningVolume = ListeningVolume()
+    let listeningVolume = ListeningVolume()
     private var listeningTask: Task<Void, Never>?
     private let sessionLock = NSLock()
-    private let stateLock = NSLock()
+    let stateLock = NSLock()
     private var session: SessionCoordinator?
     /// The session being put together: whoever needs one meanwhile waits for it.
     private var building: Task<Void, Never>?
-    private var silentMode: Bool
-    private var calledVoice: CalledVoiceIO?
-    private var canListen = false
-    private var parakeet: WindowsParakeet?
-    private var stopListener: StopOnlyListener?
+    var silentMode: Bool
+    var calledVoice: CalledVoiceIO?
+    var canListen = false
+    var parakeet: WindowsParakeet?
+    var stopListener: StopOnlyListener?
     /// Listens for the name between requests. Nil with nothing on the screen to show it.
     private(set) var names: NameListening?
     /// Another folder in the tests that start it: the person's model would take seconds to load, and be cut in the middle.
     var voiceModels = WindowsVoiceModels()
     let answerVoices: WindowsVoiceModels? = WindowsVoiceModels(models: [.answers], key: WindowsVoiceModels.answerChoiceKey)
-    private var answerVoice: LinuxAnswerVoice?
-    private var fastPath: FastPathEngine?
-    private var readingApplications: Task<Void, Never>?
-    private var lastReading: ContinuousClock.Instant?
+    var answerVoice: LinuxAnswerVoice?
+    var fastPath: FastPathEngine?
+    var readingApplications: Task<Void, Never>?
+    var lastReading: ContinuousClock.Instant?
     private var rebuilding: Task<Void, Never>?
     private var needsRebuild = false
 
@@ -328,21 +343,24 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     ///   - pointerGuide: injectable for tests; default builds it around
     ///     `uiHost`.
     ///   - secrets: defaults to Credential Manager chained over env vars.
+    ///   - transport: what asks the providers.
     public init(
         uiHost: WindowsUIHost? = nil,
         includeConsoleHostsAsOwn: Bool = true,
         overlay: (any Overlay)? = nil,
         pointerGuide: WindowsPointerGuide? = nil,
         secrets: (any SecretStore)? = nil,
+        transport: any HTTPTransport = URLSessionTransport(),
         configurationStore: ConfigurationStore = ConfigurationStore()
     ) {
         self.uiHost = uiHost
         self.includeConsoleHostsAsOwn = includeConsoleHostsAsOwn
         self.configurationStore = configurationStore
+        self.transport = transport
         self.silentMode = UserDefaults.standard.bool(forKey: Self.silentModeDefaultsKey)
         // The person may call before the first session is ready, which tells it for sure.
-        canListen = voiceModels.inUse != nil
-            || (try? configurationStore.load()).flatMap(WindowsProviderForm.speech)?.enabled == true
+        canListen = voiceModels.inUse != nil || !Self.isLocalOnly(beside: configurationStore)
+            && (try? configurationStore.load()).flatMap(WindowsProviderForm.speech)?.enabled == true
 
         screen = WindowsScreenSource()
         accessibility = WindowsAccessibilityReader(includeConsoleHostsAsOwn: includeConsoleHostsAsOwn)
@@ -379,48 +397,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         catalog.setMissHandler { [weak self] in self?.readApplications() }
         readApplications()
         guard let uiHost else { return }
-        names = NameListening(app: .init(
-            recognizer: { [weak self] in
-                guard self?.parakeetInUse() != nil else { return nil }
-                // Whichever is in use when somebody speaks.
-                return SpeechProviderWakeRecognizer(provider: WindowsParakeetProvider(hear: { [weak self] in
-                    guard let engine = self?.parakeetInUse() else { throw VersaillesError.providerUnavailable("No voice model") }
-                    return try await engine.read($0)
-                }, reserve: nil), isOnDevice: true)
-            },
-            microphone: { NameMicrophone(tail: tail) },
-            soundPlaying: { CoreAudioPlaybackProbe.anotherProcessIsAudible() },
-            whoSaid: { [weak self] in await self?.whoSaid([$0.phrase, $0.request].compactMap { $0 }.joined(separator: " "), at: $0.wordTimes) },
-            isOrder: { [weak self, recentRequest] in
-                recentRequest.isAnswered(byName: $0) || self?.stateLock.withLock { self?.fastPath }?.isAnOrderHeardWrong($0) == true
-            },
-            nameSound: SoundOfTheName.inTheApp(),
-            actsAtOnce: { [weak self] in
-                guard let self, let local = stateLock.withLock({ self.fastPath }) else { return false }
-                return HeardVoice.actsAtOnce($0, calledByName: true, fastPath: local, locale: WakeSettings.recognizerLocale())
-            },
-            show: { [weak self] in
-                // A browser builds its page only when asked: by the end of the sentence it is there.
-                self?.personCalled()
-                uiHost.overlayShow(stateCode: WindowsOverlay.stateCode(for: .listening), detail: $0)
-            },
-            level: { uiHost.setAudioLevel($0) },
-            hide: { [weak self] in Task { if await self?.currentSession()?.state == .idle { uiHost.overlayHide() } } },
-            open: { [weak self] in await self?.called($0) ?? false },
-            isResting: { [weak self] in await self?.isResting() ?? true },
-            requestMicrophoneOpened: { [microphone] in for await _ in microphone.level { return } }), tail: tail)
-    }
-
-    /// Which programs there are, with the apps of the Store: over half a second, so it is done on the side. At the start, and
-    /// again when a name is not found, for what was installed meanwhile: at most every 5 s, as on the Mac.
-    private func readApplications() {
-        stateLock.withLock {
-            if let last = lastReading, .now - last < .seconds(5) { return }
-            lastReading = .now
-            readingApplications = Task.detached(priority: .utility) { [catalog, applications] in
-                catalog.replaceApps(applications.readAgain())
-            }
-        }
+        names = listenForTheName(showingOn: uiHost)
     }
 
     // MARK: - Session lifecycle
@@ -462,7 +439,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         await ensureSession()
     }
 
-    private func ensureSession() async {
+    func ensureSession() async {
         let building = sessionLock.withLock { () -> Task<Void, Never>? in
             if building == nil, session == nil { building = Task { await buildSession() } }
             return building
@@ -475,58 +452,13 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         listeningVolume.recover()
         let events = await eventBus.subscribe()
         listeningTask?.cancel()
-        let conversation = stateLock.withLock { calledVoice }.map { openConversation(over: $0, coordinator) }
-        listeningTask = Task {
-            for await event in events {
-                await conversation?.handle(event)
-                if case let .stateChanged(state) = event {
-                    if state != .idle { prepareAnswer() }
-                    await names?.changed(to: state)
-                }
-            }
-            await conversation?.end()
-        }
+        listeningTask = follow(coordinator, events)
         await coordinator.start(monitorVoice: true)
         sessionLock.withLock { (session, building) = (coordinator, nil) }
         await names?.apply()
     }
 
-    private func openConversation(over voice: CalledVoiceIO, _ coordinator: SessionCoordinator) -> OpenConversation {
-        OpenConversation(
-            voice: voice,
-            session: .init(listen: { [uiHost] in
-                guard await coordinator.listenAgain() else { return false }
-                uiHost?.overlayShow(stateCode: WindowsOverlay.stateCode(for: .listening), detail: appText("Pode continuar a falar", "You can keep talking"))
-                return true
-            }, close: { await coordinator.endListening() }),
-            window: {
-                let settings = WakeSettings.load()
-                return settings.followUpEnabled ? settings.listeningDuration : nil
-            },
-            volume: { [listeningVolume] in $0 ? listeningVolume.listeningBegan() : listeningVolume.listeningEnded() })
-    }
-
-    /// Whether words heard after the request, in the microphone still open, are for the assistant: the Mac's own rule,
-    /// given what was just said, answered and asked back.
-    func isForTheConversation(_ words: String, soundPlaying: Bool) -> Bool {
-        guard let fastPath = stateLock.withLock({ fastPath }) else { return false }
-        return recentRequest.accepts { [recentRequest] line in
-            HeardVoice.isForTheConversation(words, fastPath: fastPath, locale: Self.speechLocale(), soundPlaying: soundPlaying,
-                                            names: WakePhraseDetector(settings: .load()), lastActionLine: line,
-                                            conversation: recentRequest.conversation, question: recentRequest.question())
-        }
-    }
-
-    /// What `ask` answers, or no when `limit` ends first: the words said next wait behind it.
-    static func answers(before limit: @escaping @Sendable () async -> Void, _ ask: @escaping @Sendable () async -> Bool) async -> Bool {
-        let (answers, answer) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingOldest(1))
-        let asking = Task { answer.yield(await ask()) }
-        let waiting = Task { await limit(); answer.finish() }
-        defer { asking.cancel(); waiting.cancel() }
-        return await answers.first { _ in true } ?? false
-    }
-
-    private func currentSession() -> SessionCoordinator? {
+    func currentSession() -> SessionCoordinator? {
         sessionLock.withLock { session }
     }
 
@@ -535,52 +467,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         await stateLock.withLock { readingApplications }?.value
         let registry = await buildRegistry()
         let router = await makeRouter(registry: registry)
-        let executor = ActionExecutor(
-            input: input,
-            applications: applications,
-            accessibility: accessibility,
-            eventBus: eventBus,
-            configuration: ActionExecutorConfiguration(interruptOnMouseMove: false),
-            applicationResolver: CatalogAndFolders(catalog: catalog),
-            textInserter: textInserter,
-            pointerGuide: pointerGuide,
-            style: { ActionStyle.load() },
-            logSink: StderrLogSink()
-        )
-        let reserve = await registry.speechToTextProvider(), parakeet = parakeetInUse()
-        let speechToText = parakeet.map { WindowsParakeetProvider(hear: $0.read, reserve: reserve, prepare: $0.prepare) } ?? reserve ?? UnavailableSpeechToTextProvider()
-        let textToSpeech = await registry.textToSpeechProvider() ?? systemVoice()
-        let voice = CalledVoiceIO(VoicePipeline(dependencies: .init(
-            audioInput: listening.requests,
-            speechToText: speechToText,
-            textToSpeech: textToSpeech,
-            audioOutput: assistantSpeakers,
-            hostTime: { WindowsAudioInput.nowNanos() },
-            releasedAt: { [tail] in tail.releasedAt }
-        )), soundPlaying: { CoreAudioPlaybackProbe.anotherProcessIsAudible() != false },
-            isRequest: { [weak self, accessibility] words, soundPlaying in
-                if self?.isForTheConversation(words, soundPlaying: soundPlaying) == true { return true }
-                // As the Mac's open window: what that rule refused may be written on something to click in front.
-                guard !soundPlaying else { return false }
-                return await Self.answers(before: { try? await Task.sleep(for: .milliseconds(250)) }) {
-                    await NamedInFront.isNamed(words, by: accessibility)
-                }
-            },
-            measure: { [weak self] in await self?.whoSaid($0.text, at: $0.wordTimes) },
-            isItsTargetHere: { [weak self] in await self?.hasItsTarget($0, measured: $1) == true },
-            wordsCount: { [uiHost] in uiHost?.invocationGivesWay() ?? true })
-        // While a request runs, the same microphone hears only what stops it, and over a question its answer. Only with a
-        // recognizer on this computer: nobody asked for that sound to go anywhere.
-        let stopListener = parakeet.map { engine in
-            StopOnlyListener(
-                audioInput: listening.commands, recognizer: ParakeetSentences(hear: engine.read),
-                mayOpenMicrophone: { versailles_win_has_microphone() != 0 },
-                names: { WakePhraseDetector(settings: .load()) }, diagnostics: { WindowsTrace.log($0) },
-                hostTime: { WindowsAudioInput.nowNanos() }, onCommand: { [tail] in tail.begin() })
-        }
-        stateLock.withLock {
-            (calledVoice, canListen, self.stopListener) = (voice, !(speechToText is UnavailableSpeechToTextProvider), stopListener)
-        }
+        let hooks = test
+        let (voice, stopListener) = await makeVoice(over: registry)
         let gate = SafetyStepGate(
             ownProcessIdentity: agentIdentity(),
             preferencesStore: UserDefaultsConfirmationPreferencesStore(),
@@ -590,117 +478,21 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         var dependencies = SessionCoordinator.Dependencies(
             router: router,
             gate: gate,
-            executor: executor,
-            observer: screenObserver,
+            executor: hooks.executor ?? makeExecutor(),
+            observer: hooks.observer ?? screenObserver,
             voice: voice,
             overlay: HumanOverlay(base: overlay),
             journal: journal,
             eventBus: eventBus,
             userActivity: filteredActivity(),
-            gateContextEnrichmentProvider: SessionGateEnrichment(
-                readAddress: { [accessibility] in await accessibility.address(of: $0) },
-                readAgain: { [accessibility] in await StepReread.of($0, on: $1, with: accessibility) }),
             diagnostics: { WindowsTrace.log($0) },
-            frontWaiter: WindowsFrontApplicationWaiter(),
             stopListener: stopListener,
-            mediaPlayback: CoreAudioPlaybackProbe(),
             recentRequest: recentRequest
         )
-        dependencies.measureVoice = { [weak self] in await self?.whoSaid($0, at: $1) }
-        dependencies.newItemMenuProbe = LinuxNewItemProbe()
-        dependencies.openApplications = LinuxOpenApplications()
-        dependencies.clipboardChanges = { GnomeShell().copies() }
+        connectScreen(to: &dependencies)
+        connectVoice(to: &dependencies)
+        connectPresence(to: &dependencies)
         return SessionCoordinator(dependencies: dependencies, configuration: sessionConfiguration(), applicationResolver: resolver)
-    }
-
-    private func buildRegistry() async -> ProviderRegistry {
-        let factory = ProviderFactory(secretStore: secrets, transport: URLSessionTransport())
-        var configuration = (try? configurationStore.load()) ?? ProvidersConfiguration()
-        // Pass the user's personal words to OpenAI-compatible STT via `prompt` without mutating saved config or logging them.
-        let words = PersonalWords.load().words
-        if !words.isEmpty {
-            let hint = words.joined(separator: ", ")
-            for index in configuration.providers.indices
-                where configuration.providers[index].type == .openAISpeech
-                && configuration.providers[index].effectiveKind == .speechToText
-                && (configuration.providers[index].options["prompt"]?.isEmpty ?? true) {
-                configuration.providers[index].options["prompt"] = hint
-            }
-        }
-        let result = await factory.build(configuration: configuration)
-        for issue in result.issues {
-            WindowsTrace.log("provider \(issue.providerID.rawValue): \(issue.kind.rawValue) \(issue.message)")
-        }
-        return result.registry
-    }
-
-    /// For the test in Settings: five seconds of the microphone, kept only until they are read.
-    func hearMicrophone() async -> (level: Float, words: String?)? {
-        let microphone = WindowsAudioInput()
-        let end = Task {
-            try? await Task.sleep(for: .seconds(5))
-            await microphone.stop()
-        }
-        defer { end.cancel() }
-        var heard: [AudioChunk] = []
-        do {
-            for try await chunk in try await microphone.start(AudioInputConfiguration(voiceProcessing: false)) { heard.append(chunk) }
-        } catch {
-            return nil
-        }
-        guard let loudest = heard.map({ ChunkRMSLevel.level(of: $0) }).max() else { return nil }
-        let words = try? await parakeetInUse()?.words(in: heard)
-        return (loudest, words.flatMap { $0.isEmpty ? nil : $0 })
-    }
-
-    /// The model chosen for this computer. With none in use, it leaves the memory.
-    private func parakeetInUse() -> WindowsParakeet? {
-        let folder = voiceModels.inUse.flatMap(voiceModels.folder(of:))
-        return stateLock.withLock {
-            if parakeet?.folder != folder { parakeet = folder.map { WindowsParakeet(folder: $0) } }
-            return parakeet
-        }
-    }
-
-    /// The Mac's own rule for an order heard over sound that nobody can tell who gave.
-    private func hasItsTarget(_ words: String, measured: MeasuredVoice) async -> Bool {
-        guard let fastPath = stateLock.withLock({ fastPath }) else { return false }
-        return await HeardVoice.hasItsTarget(words, measured: measured, on: TargetHere(applications: resolver, reader: accessibility),
-                                             fastPath: fastPath, locale: Self.speechLocale())
-    }
-
-    /// What played is read by the reader of the microphone: a video in another language becomes the same wrong words only when the
-    /// same one hears both.
-    private func whoSaid(_ words: String, at times: [UInt64]?) async -> MeasuredVoice? {
-        await NativeMicrophone.whoSaid(words, at: times, read: parakeetInUse().map {
-            ParakeetReader(hear: $0.read, reserve: nil, locale: Self.speechLocale()).readWhatPlayed
-        })
-    }
-
-    /// Says the answers when no provider does.
-    private func systemVoice() -> any TextToSpeechProvider {
-        let folder = answerVoices.flatMap { voices in voices.inUse.flatMap(voices.folder(of:)) }
-        let natural = stateLock.withLock {
-            if answerVoice?.folder != folder { answerVoice = folder.map { LinuxAnswerVoice(folder: $0) } }
-            return answerVoice
-        }
-        if let natural { return natural }
-        return WindowsSapiTextToSpeechProvider()
-    }
-
-    /// A request began, and its answer may be spoken.
-    private func prepareAnswer() {
-        stateLock.withLock { silentMode ? nil : answerVoice }?.prepare(Self.speechLocale())
-    }
-
-    /// The installed applications, with what only the system knows of them.
-    private var resolver: DefaultBrowserApplicationResolver {
-        let sites = BrowserHistorySites.shared
-        return DefaultBrowserApplicationResolver(
-            base: catalog, defaultBrowser: WindowsApplicationController.defaultBrowser,
-            knownSite: { sites.site(named: $0) }, firstKnownSitesArrived: { await sites.firstIndexArrived() },
-            isRunning: WindowsApplicationController.isRunning,
-            frontBundleID: WindowsApplicationController.frontBundleID, defaultMail: WindowsApplicationController.defaultMail)
     }
 
     private func makeRouter(registry: ProviderRegistry) async -> any TurnRouter {
@@ -741,11 +533,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         engine.onPlannerCall = { report in WindowsTrace.log(report.logLine) }
         engine.onDecisionCall = { report in WindowsTrace.log(report.logLine) }
         engine.onSpeculation = { event in WindowsTrace.log(event.logLine) }
-        // The planner is told which of the apps named in the request exist here and whether they are open.
-        engine.citedApplications = CitedApplicationFinder(
-            applications: resolver, openBundleIDs: { WindowsApplicationController.openIdentities() })
+        if isLocalMode { engine.missingDecision = .localMode }
+        connectScreen(to: &engine, over: resolver)
         engine.onScreenIntent = { report in WindowsTrace.log(report.logLine) }
-        engine.menuCommand = LinuxWindowCommand()
         engine.onOrdinalGiveUp = { report in WindowsTrace.log(report.logLine) }
         engine.onStageText = { stage, text in ShortcutTrace.transcripts.record(stage, text) }
         return WindowsInvokedRouter(engine: engine, agent: agentIdentity())
@@ -753,7 +543,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
 
     func sessionConfiguration() -> SessionCoordinatorConfiguration {
         // Only moving the mouse does not stop it: a click, a key and Esc twice still do.
-        SessionCoordinatorConfiguration(interruptOnMouseMove: false, defaultLocale: Self.speechLocale(), silentMode: silentMode)
+        var configuration = SessionCoordinatorConfiguration(interruptOnMouseMove: false, defaultLocale: Self.speechLocale(), silentMode: silentMode)
+        connectVoice(to: &configuration)
+        return configuration
     }
 
     private static let promptConfiguration = PlannerPromptConfiguration(isLinux: true)
@@ -776,23 +568,6 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             bundleIDPrefixes: ["dev.versailles"],
             processNames: names.sorted()
         )
-    }
-
-    /// Real user input for the interrupt detector, minus clicks that land on
-    /// our own overlay windows (pill, confirmation card, invocation bar).
-    private func filteredActivity() -> AsyncStream<UserInputEvent> {
-        let withPoint = input.userActivityWithPoint
-        let overlay = self.uiOverlay
-        return AsyncStream { continuation in
-            let task = Task {
-                for await (event, point) in withPoint {
-                    if let point, overlay?.isOwnPoint(point) == true { continue }
-                    continuation.yield(event)
-                }
-                continuation.finish()
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
     }
 
     // MARK: - High-level API
@@ -821,22 +596,6 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         await session.runTurn(transcript: transcript)
     }
 
-    /// Starts a voice listening turn.
-    public func startListening() async {
-        await ensureSession()
-        guard hearsSpeech else { return await sayThereIsNoVoice() }
-        stateLock.withLock { calledVoice }?.press()
-        await currentSession()?.beginListening(locale: nil)
-    }
-
-    /// Before the microphone: with nothing to understand it, opening it would only end in "couldn't start listening".
-    private func sayThereIsNoVoice() async {
-        uiHost?.overlayShow(stateCode: WindowsOverlay.stateCode(for: .error),
-                            detail: appText("Baixe uma voz em Configurações › Voz", "Download a voice in Settings › Voice"))
-        try? await Task.sleep(for: .seconds(6))
-        if await currentSession()?.state == .idle { uiHost?.overlayHide() }
-    }
-
     /// Provider, voice, language or words changed: the session is built again, once the request under way ends. Changes that
     /// come while it waits are in the same building.
     @discardableResult
@@ -861,106 +620,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         }
     }
 
-    /// There is a recognizer for what the person says.
-    public var hearsSpeech: Bool { stateLock.withLock { canListen } }
-
-    /// The bar opened. A browser has its page to read only some time after it is asked: asked now, it is there by the time the
-    /// person ends the phrase.
-    public func personCalled() {
-        DispatchQueue.global(qos: .utility).async { _ = hiddenRects() }
-    }
-
-    /// The bar opened to speak or type: listens at once, unless a request is under way. A reply read aloud gives way.
-    public func listenForTheBar() async {
-        await ensureSession()
-        // Still open from the last request: this is a new one.
-        await endListening()
-        guard let session = currentSession() else { return }
-        let state = await session.state, isReadingAloud = await session.isReadingAloud
-        if [.idle, .interrupted, .error].contains(state) || isReadingAloud { await startListening() }
-    }
-
-    /// The person types instead, or closed the bar: the microphone closes, and nothing is told to be interrupted.
-    public func endListening() async {
-        guard let session = currentSession(), await session.state == .listening else { return }
-        stateLock.withLock { calledVoice }?.endConversation()
-        await session.endListening()
-    }
-
-    /// The screen locked. Nothing is heard behind it, where nothing shows that the microphone is open, and a question left
-    /// there is not for whoever comes next to answer.
-    public func personLeft() async {
-        recentRequest.conversation.forget()
-        stateLock.withLock { calledVoice }?.endConversation()
-        await names?.personLeft()
-        await stateLock.withLock { stopListener }?.close()
-        if await currentSession()?.hasPendingConfirmation == true { await interrupt() } else { await endListening() }
-    }
-
-    /// The person is back, and what is shown is seen.
-    public func personReturned() async { await names?.personReturned() }
-
-    /// "Manter a voz sempre pronta" or "Acionar pela voz" changed.
-    func voiceSettingsChanged() async {
-        if let parakeet = parakeetInUse() {
-            if VoiceModelResidency.keepVoiceModelLoaded() || WakeSettings.load().isActive { parakeet.prepare() } else { parakeet.mayLeave() }
-        }
-        await names?.apply()
-    }
-
-    /// Somebody said the name. With a request it is done, and otherwise listened to. False: something else goes on.
-    private func called(_ call: WakeActivation) async -> Bool {
-        await ensureSession()
-        guard call.phrase != nil || call.isByTheSound, let session = currentSession(), let voice = stateLock.withLock({ calledVoice }) else { return false }
-        guard await isResting() else { return false }
-        guard let request = call.request, !request.isEmpty else {
-            voice.press(by: call.origin)
-            // They went on talking and none of it was written: the microphone of the request hears it again. Not with a name that
-            // was written as something else, which would be part of the request.
-            if call.isUnfinished, !call.isByTheSound, tail.offersACall { tail.hearTheCallAgain() }
-            await session.beginListening(locale: nil)
-            return true
-        }
-        voice.converse()
-        let now = Date()
-        var transcript = Transcript(id: UUID(), text: request, isFinal: true, locale: Self.speechLocale(), startedAt: now, updatedAt: now,
-                                    providerID: "windows-parakeet", origin: call.origin, soundWhileSaid: call.soundWhileSaid,
-                                    isJudgedRequest: call.isByTheSound)
-        transcript.wordTimes = call.wordTimes
-        transcript.measured = call.measured
-        await session.runTurn(transcript: transcript)
-        return true
-    }
-
-    private func isResting() async -> Bool {
-        guard let session = currentSession() else { return true }
-        let state = await session.state, isReadingAloud = await session.isReadingAloud
-        return [.idle, .interrupted, .error].contains(state) || isReadingAloud
-    }
-
-    /// Stops voice listening (and any active turn) back to idle.
-    public func stopListening() async {
-        await currentSession()?.interrupt(source: .ui)
-    }
-
-    /// Listening when idle/thinking, stopped when listening.
-    public func toggleListening() async {
-        if await currentSession()?.state == .listening {
-            await stopListening()
-        } else {
-            await startListening()
-        }
-    }
-
     /// Immediately interrupts the active turn or listening state.
     public func interrupt() async {
         await currentSession()?.interrupt(source: .ui)
-    }
-
-    /// True when the saved configuration has at least one enabled provider.
-    public func hasEnabledProviders() async -> Bool {
-        let configuration = (try? configurationStore.load()) ?? ProvidersConfiguration()
-        return configuration.providers.contains { $0.enabled }
     }
 
     /// For the session there is and the ones built after it.

@@ -593,6 +593,8 @@ public struct ActionExecutor: Sendable {
 
     public func pointerGone() async { await trail.end() }
 
+    public var drawsPointer: Bool { pointerGuide != nil && style().visibility == .foreground }
+
     public var glidesScrolls: Bool { true }
 
     public func glide(dx: Double, dy: Double, at point: Point, in app: AppRef, checksWindow: Bool) async -> Bool {
@@ -1819,9 +1821,7 @@ public struct ActionExecutor: Sendable {
     @discardableResult
     private func startPointer(at point: Point, pulse: Bool, context: StepContext) -> PointerTrip? {
         guard context.style.visibility == .foreground, let pointerGuide else { return nil }
-        let trip = PointerTrip(guide: pointerGuide, point: point, pulse: pulse)
-        context.pointer.add(trip)
-        return trip
+        return context.pointer.start(guide: pointerGuide, point: point, pulse: pulse)
     }
 
     /// Starts the drawn cursor and gives it at most `pointerArrivalCap` to arrive: what a real mouse action
@@ -3197,7 +3197,14 @@ final class StepPointer: @unchecked Sendable {
     private var trips: [PointerTrip] = []
     private var drawings: [Task<Void, Never>] = []
 
-    func add(_ trip: PointerTrip) { lock.withLock { trips.append(trip) } }
+    @discardableResult
+    func start(guide: any PointerGuide, point: Point, pulse: Bool) -> PointerTrip {
+        lock.withLock { trips.last }?.cancel()
+        let trip = PointerTrip(guide: guide, point: point, pulse: pulse)
+        lock.withLock { trips.append(trip) }
+        return trip
+    }
+
     func add(_ drawing: Task<Void, Never>) { lock.withLock { drawings.append(drawing) } }
 
     func settle() async {

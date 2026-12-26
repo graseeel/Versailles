@@ -113,6 +113,7 @@ public final class AzougueCursor {
     private(set) var currentState = AzougueArt.State.idle
 
     var isVisible: Bool { panel?.isVisible == true }
+    var travel: CABasicAnimation? { sprite.animation(forKey: "travel") as? CABasicAnimation }
     var isAnimating: Bool { settlement != nil || caret.animation(forKey: "blink") != nil }
 
     public convenience init(scale: CGFloat = AzougueCursor.defaultScale) {
@@ -218,8 +219,7 @@ public final class AzougueCursor {
 
     public func typing() {
         guard panel != nil else { return }
-        move(to: point, milliseconds: 0)
-        arrow.removeAllAnimations()
+        arrow.removeAnimation(forKey: "float")
         currentState = .typing
         caret.isHidden = false
         if !reduceMotion() {
@@ -228,7 +228,7 @@ public final class AzougueCursor {
     }
 
     public func click() {
-        guard panel != nil else { return }
+        guard panel != nil, currentState != .typing else { return }
         move(to: point, milliseconds: 0)
         arrow.removeAllAnimations()
         currentState = .click
@@ -246,20 +246,31 @@ public final class AzougueCursor {
         settlement = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(milliseconds)) } catch { return }
             guard let self else { return }
-            self.move(to: self.point, milliseconds: 0)
+            if self.currentState == .typing, let panel = self.panel {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                defer { CATransaction.commit() }
+                self.settlement = nil
+                self.sprite.removeAnimation(forKey: "travel")
+                self.arrow.removeAnimation(forKey: "lean")
+                self.ring.isHidden = true
+                self.place(in: panel, from: self.point, to: self.point)
+            } else {
+                self.move(to: self.point, milliseconds: 0)
+            }
         }
     }
 
-    public func move(to target: CGPoint, milliseconds: Int = 200) {
-        guard let panel else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
-        reset()
-        let reduced = reduceMotion()
-        let moving = milliseconds > 0 && !reduced && target != point
-        let start = moving ? point : target
-        point = target
+    private var displayedPoint: CGPoint {
+        guard let travel else { return point }
+        // Before the first commit the presentation still belongs to the previous panel frame.
+        let shown = travel.beginTime == 0 ? nil : sprite.presentation()?.position
+        guard let position = shown ?? (travel.fromValue as? CGPoint) else { return point }
+        return CGPoint(x: point.x + position.x - sprite.position.x, y: point.y + position.y - sprite.position.y)
+    }
+
+    @discardableResult
+    private func place(in panel: NSPanel, from start: CGPoint, to target: CGPoint) -> CGPoint {
         // Cover the travel segment so WindowServer never needs per-frame window moves.
         let layout = AzougueArt.canvasLayout(for: scale)
         let corner = CGPoint(x: min(start.x, target.x), y: min(start.y, target.y))
@@ -272,12 +283,25 @@ public final class AzougueCursor {
             CGPoint(x: p.x - corner.x + layout.anchor.x, y: p.y - corner.y + layout.anchor.y)
         }
         sprite.position = local(target)
-        if moving {
+        return local(start)
+    }
+
+    public func move(to target: CGPoint, milliseconds: Int = 200) {
+        guard let panel else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        let reduced = reduceMotion()
+        let start = milliseconds > 0 && !reduced ? displayedPoint : target
+        reset()
+        point = target
+        let origin = place(in: panel, from: start, to: target)
+        if start != target {
             currentState = .moving
             let duration = Double(milliseconds) / 1000
             let travel = CABasicAnimation(keyPath: "position")
-            travel.fromValue = local(start)
-            travel.toValue = local(target)
+            travel.fromValue = origin
+            travel.toValue = sprite.position
             travel.duration = duration
             travel.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             sprite.add(travel, forKey: "travel")

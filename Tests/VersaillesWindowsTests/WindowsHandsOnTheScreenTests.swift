@@ -535,6 +535,10 @@ extension WindowsPillTests {
 
         try await driver.execute(.press(try KeyCombo(key: "forward-delete")))
         #expect(await settles { !FileManager.default.fileExists(atPath: folder.path) }, "it was not deleted")
+        // Explorer can only undo it some milliseconds after the folder leaves the disk, and a key pressed before that may be lost.
+        // Its list letting go of the item is what says so, and what the app waits for after a deletion.
+        let emptied = try await seen { item($0) == nil }
+        #expect(emptied != nil, "it stayed in the list")
         try await driver.execute(.press(try KeyCombo(key: "z", modifiers: [.command])))
         #expect(await settles { FileManager.default.fileExists(atPath: folder.path) }, "it did not come back")
 

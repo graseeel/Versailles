@@ -428,7 +428,7 @@ public struct ActionExecutor: Sendable {
     private let menuCommand: (any MenuCommandPressing)?
     private let style: @Sendable () -> ActionStyle
     private let interruptSession: InterruptSession
-    private let trail = PointerTrail()
+    private let trail: PointerTrail
     private let logSink: (any LogSink)?
 
     /// - Parameters:
@@ -436,6 +436,7 @@ public struct ActionExecutor: Sendable {
     ///     Without one, that mode types the text in a single burst instead.
     ///   - pointerGuide: the visible cursor shown going to a point before the real mouse clicks there, in
     ///     foreground mode. Without one nothing is drawn.
+    ///   - pointerTrail: shared by sessions that draw over the same desktop.
     ///   - clock: paces the typing, the drag and the waits for the target app to come to the front.
     ///   - pointerClock: times the short wait a real click gives the visible cursor (`pointerArrivalCap`).
     ///   - typingPacing: how text is typed: blocks with no wait by default, see `TypingPacing`.
@@ -453,6 +454,7 @@ public struct ActionExecutor: Sendable {
         applicationResolver: (any FastPathApplicationResolving)? = nil,
         textInserter: (any TextInserter)? = nil,
         pointerGuide: (any PointerGuide)? = nil,
+        pointerTrail: PointerTrail = PointerTrail(),
         clock: any Clock<Duration> = ContinuousClock(),
         pointerClock: any Clock<Duration> = ContinuousClock(),
         typingPacing: TypingPacing = TypingPacing(),
@@ -470,6 +472,7 @@ public struct ActionExecutor: Sendable {
         self.applicationResolver = applicationResolver
         self.textInserter = textInserter
         self.pointerGuide = pointerGuide
+        self.trail = pointerTrail
         self.clock = clock
         self.pointerClock = pointerClock
         self.typingPacing = typingPacing
@@ -747,7 +750,7 @@ public struct ActionExecutor: Sendable {
         // person sees it reach the target. A step that did not succeed cuts it short, and so does an interruption.
         if outcome != .success { pointer.cancel() }
         if isLast, outcome == .success {
-            // Nothing waits for the drawing here: the same trip ends behind, and whoever checks a step next waits for it.
+            // A later step can dismiss the remaining drawing before its own check.
             trail.follow(pointer, guide: pointerGuide)
         } else {
             await withTaskCancellationHandler {
@@ -3218,23 +3221,32 @@ final class StepPointer: @unchecked Sendable {
 }
 
 /// The drawn cursor of a request's last step, ending its trip after the step came back.
-final class PointerTrail: @unchecked Sendable {
+public final class PointerTrail: @unchecked Sendable {
     private let lock = NSLock()
-    private var ending: Task<Void, Never>?
+    private var endings: Set<Task<Void, Never>> = []
+
+    public init() {}
 
     func follow(_ pointer: StepPointer, guide: (any PointerGuide)?) {
         guard let guide else { return }
         let task = Task {
-            await pointer.settle()
+            await withTaskCancellationHandler {
+                await pointer.settle()
+            } onCancel: {
+                pointer.cancel()
+            }
+            if !Task.isCancelled { await guide.waitForClickPulse() }
             await guide.finish()
         }
-        lock.withLock { ending = task }
+        _ = lock.withLock { endings.insert(task) }
     }
 
     /// Returns once the cursor is off the screen; at once when there is none.
     func end() async {
-        guard let task = lock.withLock({ ending }) else { return }
-        await task.value
-        lock.withLock { if ending == task { ending = nil } }
+        while let task = lock.withLock({ endings.first }) {
+            task.cancel()
+            await task.value
+            _ = lock.withLock { endings.remove(task) }
+        }
     }
 }

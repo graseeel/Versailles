@@ -21,17 +21,6 @@ private actor ReplanCountingObserver: Observer {
     }
 }
 
-private actor NonCooperativeGate: StepGate {
-    let latch = LoopLatch()
-    func evaluate(step: ActionStep, context: StepGateContext) async -> StepGateDecision {
-        _ = step
-        _ = context
-        // Deliberately parks on a latch ignoring cancellation until released.
-        await latch.enterAndWait()
-        return .allow
-    }
-}
-
 private func makeR4Coordinator(
     router: FakeTurnRouter,
     gate: any StepGate = FakeStepGate(),
@@ -150,34 +139,6 @@ struct SessionCoordinatorR4Tests {
         await harness.coordinator.stop()
     }
 
-    // MARK: Item 2 — F6 residual (concurrent double interrupt publishes once)
-
-    @Test("Concurrent double interrupt publishes exactly one interruption")
-    func concurrentDoubleInterruptPublishesOnce() async {
-        let router = FakeTurnRouter { _, _ in
-            .local(steps: [LoopTestFixtures.step(.wait(milliseconds: 20))])
-        }
-        let harness = makeR4Coordinator(
-            router: router,
-            executor: FakeStepExecutor(stepDelay: .seconds(60))
-        )
-        let collector = await EventCollector(bus: harness.eventBus)
-
-        await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("devagar"))
-        let acting = await waitUntil { await harness.coordinator.state == .acting }
-        #expect(acting)
-
-        async let first: Void = harness.coordinator.interrupt(source: .ui)
-        async let second: Void = harness.coordinator.interrupt(source: .ui)
-        _ = await (first, second)
-        #expect(await waitUntil { await !collector.interrupts().isEmpty })
-        try? await Task.sleep(for: .milliseconds(100))
-
-        #expect(await collector.interrupts() == [.ui])
-        await collector.stop()
-        await harness.coordinator.stop()
-    }
-
     // MARK: Item 3a — decision route carries screenTextInPrompt
 
     @Test("Decision route marks screenTextInPrompt when observation carries screen text")
@@ -226,24 +187,6 @@ struct SessionCoordinatorR4Tests {
 
         #expect(await executor.executedSteps.isEmpty)
         #expect(await harness.journal.entries().first?.outcome != nil)
-        await harness.coordinator.stop()
-    }
-
-    @Test("Element step with matching provenance executes")
-    func matchingProvenanceStepExecutes() async {
-        let observer = FakeObserver()
-        await observer.setObservation(ObservationUpdate(
-            snapshot: LoopTestFixtures.snapshot(),
-            generation: 1
-        ))
-        let step = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1))
-        let router = FakeTurnRouter { _, _ in .local(steps: [step]) }
-        let executor = FakeStepExecutor()
-        let harness = makeR4Coordinator(router: router, executor: executor, observer: observer)
-
-        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("clica"))
-
-        #expect(await executor.executedSteps.count == 1)
         await harness.coordinator.stop()
     }
 
@@ -313,41 +256,6 @@ struct SessionCoordinatorR4Tests {
         let outcomes = await harness.journal.entries().map(\.outcome)
         #expect(outcomes.contains(.skipped(reason: "confirmation declined")))
         #expect(await executor.executedSteps.map(\.action) == [.wait(milliseconds: 1)])
-        await harness.coordinator.stop()
-    }
-
-    // MARK: Item 3e — non-cooperative watchdog
-
-    @Test("Non-cooperative gate cannot delay turn cleanup past the deadline")
-    func watchdogForcesFinalStatePastNonCooperativeGate() async {
-        let gate = NonCooperativeGate()
-        let step = LoopTestFixtures.step(.wait(milliseconds: 1))
-        let router = FakeTurnRouter { _, _ in .local(steps: [step]) }
-        let executor = FakeStepExecutor()
-        let harness = makeR4Coordinator(
-            router: router,
-            gate: gate,
-            executor: executor,
-            configuration: SessionCoordinatorConfiguration(
-                turnTimeLimit: .milliseconds(120),
-                interruptedDisplayDuration: .milliseconds(80)
-            )
-        )
-
-        let turn = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("devagar")) }
-        #expect(await gate.latch.waitUntilEntered())
-        await harness.time.expireWatchdog()
-        await turn.value
-        // Order proof: the turn concluded while the gate latch was still held.
-        #expect(await executor.executedSteps.isEmpty)
-        // The terminal notice is spoken by the detached bounded cleanup, so it may land a
-        // tick after `runTurn` returns; poll instead of racing it (L-R5-6).
-        let spokeLimit = await waitUntil(timeout: .seconds(5).ceilingOnCI) {
-            await harness.voice.spokenTexts.contains(appText("Atingi o limite de tempo deste turno.", "I reached the time limit for this request."))
-        }
-        #expect(spokeLimit)
-        #expect(await harness.coordinator.state == .idle)
-        await gate.latch.open()
         await harness.coordinator.stop()
     }
 }

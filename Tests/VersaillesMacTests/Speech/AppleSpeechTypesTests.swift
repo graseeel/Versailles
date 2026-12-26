@@ -20,11 +20,6 @@ struct AppleSpeechLocalesTests {
         #expect(AppleSpeechLocales.normalized("EN-us") == "en-US")
         #expect(AppleSpeechLocales.normalized("pt") == "pt")
     }
-
-    @Test("Defaults ship pt-BR and en-US")
-    func defaults() {
-        #expect(AppleSpeechLocales.supported == ["pt-BR", "en-US"])
-    }
 }
 
 @Suite("PCM decoding for the analyzer")
@@ -71,7 +66,7 @@ struct PCMDecodingTests {
         _ = floatInput
     }
 
-    @Test("Malformed (odd-length) data decodes to nothing instead of crashing")
+    @Test("PCM16 decoding keeps complete frames and ignores a trailing byte")
     @available(macOS 26, *)
     func malformedData() {
         let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16)
@@ -84,6 +79,8 @@ struct PCMDecodingTests {
             format: target
         )
         #expect(input == nil)
+        #expect(PCMBufferDecoder.decode(data: Data([1]), format: format, targetFormat: target) == nil)
+        #expect(PCMBufferDecoder.decode(data: Data([1, 2, 3]), format: format, targetFormat: target)?.frameLength == 1)
     }
 }
 

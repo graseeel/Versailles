@@ -215,6 +215,9 @@ struct UiEngine {
     double ptrX = 0, ptrY = 0;
     int ptrMode = 0;
     double ptrStart = 0;
+    double ptrAngle = 0;
+    double ptrLandingFrom = 0;
+    bool ptrSettled = false;
 
     // Invocation bar
     HWND invocationHwnd = nullptr;
@@ -1832,15 +1835,28 @@ void renderPointer(UiEngine* e) {
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     const PointF at(static_cast<REAL>(tip), static_cast<REAL>(tip));
     const double t = dobra::seconds() - e->ptrStart;
-    if (e->ptrMode == 2 && t < 0.38) {
-        const double grown = dobra::ease(t / 0.38);
+    double angle = e->ptrAngle;
+    double drop = 0;
+    if (e->ptrMode == 2 && t < 0.1) {
+        drop = e->ptrLandingFrom * (1 - dobra::ease(t / 0.1));
+    }
+    if (e->ptrMode == 1 && e->ptrSettled) {
+        const double phase = std::fmod(t, 4.0);
+        const double floatProgress = phase < 2 ? phase / 2 : (4 - phase) / 2;
+        drop = -2 * dobra::ease(floatProgress);
+    }
+    if (e->ptrMode == 2 && t < 0.2) {
+        const double grown = dobra::ease(t / 0.2);
         const REAL radius = static_cast<REAL>(24 * s * (0.2 + 0.8 * grown));
         Pen ring(dobra::rgb(0x29abff, 1 - grown), 2 * s);
         g.DrawEllipse(&ring, at.X - radius, at.Y - radius, radius * 2, radius * 2);
     } else if (e->ptrMode == 2) {
         KillTimer(e->pointerHwnd, IDT_POINTER_PULSE);
     }
-    dobra::arrow(g, at, s);
+    const GraphicsState arrowState = g.Save();
+    g.TranslateTransform(0, static_cast<REAL>(drop * s));
+    dobra::arrow(g, at, s, static_cast<REAL>(angle * 180 / 3.14159265358979));
+    g.Restore(arrowState);
     if (e->ptrMode == 3) {
         const double turn = std::fmod(t, 1.1) / 0.55;
         const double opacity = 1 - 0.65 * dobra::ease(turn < 1 ? turn : 2 - turn);
@@ -3504,17 +3520,28 @@ void versailles_win_ui_overlay_pointer_intent(void* handle, double x, double y) 
     });
 }
 
-void versailles_win_ui_pointer_update(void* handle, double x, double y, int mode) {
+void versailles_win_ui_pointer_update(void* handle, double x, double y, int mode, double angle, int settled) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
-    postCommand(e, [e, x, y, mode] {
+    postCommand(e, [e, x, y, mode, angle, settled] {
+        const double now = dobra::seconds();
+        const int previousMode = e->ptrMode;
+        if (mode == 2 && e->ptrSettled) {
+            const double phase = std::fmod(now - e->ptrStart, 4.0);
+            const double floatProgress = phase < 2 ? phase / 2 : (4 - phase) / 2;
+            e->ptrLandingFrom = -2 * dobra::ease(floatProgress);
+        } else if (mode != 2) {
+            e->ptrLandingFrom = 0;
+        }
         e->ptrX = x; e->ptrY = y; e->ptrMode = mode;
+        e->ptrAngle = angle;
+        e->ptrSettled = mode == 1 && settled != 0;
         if (mode == 0) {
             if (e->pointerHwnd) ShowWindow(e->pointerHwnd, SW_HIDE);
             KillTimer(e->pointerHwnd, IDT_POINTER_PULSE);
         } else {
-            e->ptrStart = dobra::seconds();
-            if (mode == 1) KillTimer(e->pointerHwnd, IDT_POINTER_PULSE);
+            if (mode != previousMode || e->ptrSettled) e->ptrStart = now;
+            if (mode == 1 && !e->ptrSettled) KillTimer(e->pointerHwnd, IDT_POINTER_PULSE);
             else SetTimer(e->pointerHwnd, IDT_POINTER_PULSE, mode == 2 ? 15 : 33, nullptr);
             renderPointer(e);
         }

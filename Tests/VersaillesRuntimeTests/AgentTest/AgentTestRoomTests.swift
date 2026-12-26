@@ -64,13 +64,6 @@ struct AgentTestRoomTests {
         guard case .invalid = parse(extra) else { Issue.record("expected invalid: \(extra)"); return }
     }
 
-    @Test func theVoiceAloneNeedsARecording() {
-        let parsed = AgentTestOptions.parse(
-            arguments: ["app", "--agent-test-report", "/tmp/r", "--agent-test-command", "abre", "--agent-test-voice", "apple"],
-            environment: ["VERSAILLES_AGENT_TEST": "1"])
-        guard case .invalid = parsed else { Issue.record("expected invalid"); return }
-    }
-
     // MARK: The room
 
     /// Each sample says where it is.

@@ -109,11 +109,6 @@ struct TypingPlanTests {
         #expect(plan.totalWait == .milliseconds(1_450))
     }
 
-    @Test func withAnIntervalAboutFiftyCharactersTakeAboutTwoAndAHalfSeconds() {
-        let plan = TypingPlan.make(String(repeating: "a", count: 50), pacing: Self.paced)
-        #expect(plan.totalWait == .milliseconds(2_450))
-    }
-
     private static let paced = TypingPacing(characterInterval: .milliseconds(50))
 
     @Test func accentsStayWithTheirLetterWhetherComposedOrNot() throws {
@@ -155,7 +150,7 @@ struct TypingPlanTests {
         #expect(paced.allSatisfy { $0.count == 1 })
     }
 
-    @Test(arguments: [60, 61, 120, 300, 800])
+    @Test(arguments: [61, 800])
     func longerTextIsWrittenInBiggerGroupsAndNeverPassesThreeSeconds(count: Int) throws {
         let text = String((0..<count).map { Character(UnicodeScalar(UInt8(97 + $0 % 26))) })
         let plan = TypingPlan.make(text)

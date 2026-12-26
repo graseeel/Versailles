@@ -33,6 +33,7 @@ extension WindowsSessionAssembly {
             applicationResolver: CatalogAndFolders(catalog: catalog),
             textInserter: textInserter,
             pointerGuide: pointerGuide,
+            pointerTrail: pointerTrail,
             style: { ActionStyle.load() },
             logSink: StderrLogSink()
         )

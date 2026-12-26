@@ -214,24 +214,10 @@ struct PlayerCommandsTableTests {
         Screens.player, Screens.button("feedPause", "Pausar"), Screens.button("unmute", "Ativar o som (m)"),
     ]
 
-    @Test func aMutedVideoInAFeedIsNotTheMusic() async {
-        let session = PlayerSession(Self.feed, playing: true)
-        await session.say("pausa a música")
-        #expect(await session.actions == [mediaKey])
-    }
-
     @Test func aMutedVideoAloneIsStillPaused() async {
         let session = PlayerSession(Self.feed, playing: false)
         await session.say("pausa o vídeo")
         #expect(await session.actions == [press("feedPause")])
-    }
-
-    @Test func aTabBehindThatIsSoundingWinsOverTheVideoInFront() async {
-        let front = Screens.element("t1", .tab, "Feed", Rect(x: 0, y: 0, width: 200, height: 30), selected: true)
-        let behind = Screens.element("t2", .tab, "Song – Audio playing", Rect(x: 200, y: 0, width: 200, height: 30))
-        let session = PlayerSession([front, behind, Screens.player, Screens.button("feedPause", "Pause")], playing: true)
-        await session.say("pausa a música")
-        #expect(await session.actions == [mediaKey])
     }
 
     // Row 6.

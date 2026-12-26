@@ -4,12 +4,16 @@ import os
 import VersaillesCore
 
 /// A loaded recognizer; the production one wraps the four CoreML graphs.
-protocol ParakeetRuntime: Sendable {
+protocol ParakeetRuntime: AnyObject, Sendable {
     func transcribe(_ samples: [Float]) async throws -> (text: String, confidence: Double?)
     /// The same, with when each piece of the words started.
     func read(_ samples: [Float]) async throws -> ParakeetReading
     /// The same, with the person's words where they were said (`ParakeetWordFixer`).
     func read(_ samples: [Float], words: PersonalWords) async throws -> ParakeetReading
+    /// The same, without reading again the windows `progress` has.
+    func read(_ samples: [Float], words: PersonalWords, progress: ParakeetProgress) async throws -> ParakeetReading
+    /// Reads one more window for `progress`. `window`: its audio, all of it, of an utterance that goes on after it.
+    func readAhead(_ window: [Float], words: PersonalWords, progress: ParakeetProgress) async throws
 }
 
 extension ParakeetRuntime {
@@ -19,6 +23,12 @@ extension ParakeetRuntime {
     }
 
     func read(_ samples: [Float], words _: PersonalWords) async throws -> ParakeetReading { try await read(samples) }
+
+    func read(_ samples: [Float], words: PersonalWords, progress _: ParakeetProgress) async throws -> ParakeetReading {
+        try await read(samples, words: words)
+    }
+
+    func readAhead(_: [Float], words _: PersonalWords, progress _: ParakeetProgress) async throws {}
 }
 
 /// Model loading policy: cancellation between loads, release on cancel, compute-unit fallback.
@@ -74,6 +84,8 @@ actor ParakeetCoreMLInference {
     /// The warm-up of the last press, owned here so that giving the press up (`listeningAbandoned`) stops it: a
     /// warm-up still waiting would start the load again.
     private var preparation: Task<Void, Error>?
+    /// The window being read while the person speaks, owned here for the same reason.
+    private var readingAhead: Task<Void, Error>?
     /// A load given up while it ran (`listeningAbandoned`): it cannot be stopped mid-model, and what it produces
     /// is not kept.
     private var droppedLoad: Task<any ParakeetRuntime, Error>?
@@ -150,6 +162,8 @@ actor ParakeetCoreMLInference {
         preparedFromCold = false
         preparation?.cancel()
         preparation = nil
+        readingAhead?.cancel()
+        readingAhead = nil
         guard runtime != nil || loading != nil else { return .nothing }
         // A `MLModel.load` already running cannot be stopped: if the load still ends well, `finishLoading` drops it.
         droppedLoad = loading
@@ -170,6 +184,34 @@ actor ParakeetCoreMLInference {
     func read(_ samples: [Float]) async throws -> ParakeetReading { try await read(samples, words: PersonalWords()) }
 
     func read(_ samples: [Float], words: PersonalWords) async throws -> ParakeetReading {
+        try await read(samples, words: words, progress: ParakeetProgress())
+    }
+
+    func read(_ samples: [Float], words: PersonalWords, progress: ParakeetProgress) async throws -> ParakeetReading {
+        try await withRuntime { try await $0.read(samples, words: words, progress: progress) }
+    }
+
+    nonisolated func nextWindow(after progress: ParakeetProgress) -> Range<Int> { ParakeetWindowing.window(progress.count) }
+
+    func readAhead(_ window: [Float], words: PersonalWords, progress: ParakeetProgress) async throws {
+        try Task.checkCancellation()
+        // The model left during a long silence, and it is this listening that loads it now: given up, it goes back.
+        if runtime == nil, loading == nil { preparedFromCold = true }
+        let reading = Task {
+            try await self.withRuntime { try await $0.readAhead(window, words: words, progress: progress) }
+        }
+        readingAhead = reading
+        defer { if readingAhead == reading { readingAhead = nil } }
+        try await withTaskCancellationHandler {
+            try await reading.value
+        } onCancel: {
+            reading.cancel()
+        }
+    }
+
+    private func withRuntime<Result: Sendable>(
+        _ body: @Sendable (any ParakeetRuntime) async throws -> Result
+    ) async throws -> Result {
         idleTask?.cancel()
         // Every exit with a loaded runtime re-arms the idle unload, including a cancelled caller
         // that never reaches the inference: otherwise the cancel above would leave no timer.
@@ -177,9 +219,10 @@ actor ParakeetCoreMLInference {
         let ready = try await loadedRuntime()
         try Task.checkCancellation()
         do {
-            return try await ready.read(samples, words: words)
+            return try await body(ready)
         } catch {
-            if !(error is CancellationError) { runtime = nil }
+            // Another load may already be in the place of the one that failed.
+            if !(error is CancellationError), runtime === ready { runtime = nil }
             throw error
         }
     }
@@ -226,7 +269,7 @@ actor ParakeetCoreMLInference {
             // Whoever waited keeps the result before going on: the watcher task above may run later, and the reading
             // would return with no model kept and no idle timer, or a retry would join the load that just failed.
             do {
-                let loaded = try await ParakeetLoadWait.wait(for: task)
+                let loaded = try await ParakeetWait.load(task)
                 finishLoading(task, .success(loaded))
                 return loaded
             } catch {
@@ -276,9 +319,9 @@ actor ParakeetCoreMLInference {
 /// `@unchecked Sendable` justification: `MLModel` is not annotated `Sendable`, but the four models
 /// are `let`s that are never mutated after `init`, and Core ML documents `prediction` as safe to
 /// call concurrently. All per-utterance state (decoder LSTM, `MLMultiArray` scratch buffers,
-/// prediction options) is created inside `transcribe` and never stored on `self`, so concurrent
-/// calls (possible through actor reentrancy in `ParakeetCoreMLInference`) share nothing mutable but `prepared`, which
-/// has its lock.
+/// prediction options) is created inside `read`, from the numbers in its `ParakeetProgress`, and never stored on `self`, so
+/// concurrent calls (possible through actor reentrancy in `ParakeetCoreMLInference`) share nothing mutable but
+/// `prepared`, which has its lock.
 private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
     private let preprocessor: MLModel
     private let encoder: MLModel
@@ -286,6 +329,8 @@ private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
     private let joint: MLModel
     private let tokenizer: ParakeetTokenizer
     private let pureDecoder = ParakeetTDTDecoder()
+    /// A load may land on other units, which may hear a doubtful sound otherwise: one reading never mixes two.
+    private let loadID = UUID()
     /// Samples given to the last word, whose end the model does not say.
     private static let lastWord = 7_200
     /// The last list read, ready for use: it only changes when the person edits it.
@@ -328,15 +373,36 @@ private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
     }
 
     func read(_ input: [Float], words: PersonalWords) async throws -> ParakeetReading {
+        try await read(input, words: words, progress: ParakeetProgress())
+    }
+
+    func readAhead(_ window: [Float], words: PersonalWords, progress: ParakeetProgress) async throws {
+        let list = list(words), reader = ParakeetWindowReader(load: loadID, words: words)
+        guard let first = try progress.resumeAhead(by: reader, from: DecoderState(), DecoderState.init(_:)) else { return }
+        let state = ReadingState(first)
+        try await ParakeetWindowing.decodeNextWindow(
+            after: progress.windows, of: progress,
+            fingerprint: { _ in ParakeetWindowing.fingerprint(window[...]) }, decoder: { try state.decoder.carried() }
+        ) { _, startFrame in
+            try await ParakeetWait.window {
+                try await self.runWindow(window[...], isLast: false, startFrame: startFrame, list: list, state: &state.decoder)
+            }
+        }
+    }
+
+    func read(_ input: [Float], words: PersonalWords, progress: ParakeetProgress) async throws -> ParakeetReading {
         guard !input.isEmpty else { return ParakeetReading(text: "") }
         let samples = ParakeetReading.filledToOneSecond(input)
-        var state = try DecoderState()
         let list = list(words)
-        let merged = try await ParakeetWindowing.decodeUtterance(totalSamples: samples.count) { range, isLast, startFrame in
-            let alignedCount = min(ParakeetWindowing.modelSamples, ((range.count + 1279) / 1280) * 1280)
-            var window = Array(samples[range])
-            window.append(contentsOf: repeatElement(0, count: ParakeetWindowing.modelSamples - window.count))
-            return try await runWindow(window, actualLength: alignedCount, isLast: isLast, startFrame: startFrame, list: list, state: &state)
+        let reader = ParakeetWindowReader(load: loadID, words: words)
+        let state = ReadingState(try progress.resume(by: reader, over: samples, DecoderState.init(_:)) ?? DecoderState())
+        let merged = try await ParakeetWindowing.decodeUtterance(
+            totalSamples: samples.count, progress: progress,
+            fingerprint: { ParakeetWindowing.fingerprint(samples[$0]) }, decoder: { try state.decoder.carried() }
+        ) { range, isLast, startFrame in
+            try await ParakeetWait.window {
+                try await self.runWindow(samples[range], isLast: isLast, startFrame: startFrame, list: list, state: &state.decoder)
+            }
         }
         let confidence = merged.isEmpty ? nil : Double(merged.reduce(0) { $0 + $1.probability } / Float(merged.count))
         // Words only: the pieces inside them say nothing new, and a full stop is placed in the silence after them. A
@@ -348,13 +414,15 @@ private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
     }
 
     private func runWindow(
-        _ audio: [Float],
-        actualLength: Int,
+        _ samples: ArraySlice<Float>,
         isLast: Bool,
         startFrame: Int,
         list: ParakeetWordList?,
         state: inout DecoderState
     ) async throws -> ParakeetWindowDecoding {
+        let actualLength = min(ParakeetWindowing.modelSamples, ((samples.count + 1279) / 1280) * 1280)
+        var audio = Array(samples)
+        audio.append(contentsOf: repeatElement(0, count: ParakeetWindowing.modelSamples - audio.count))
         let audioArray = try MLMultiArray(shape: [1, 240_000], dataType: .float32)
         audio.withUnsafeBufferPointer { source in
             audioArray.dataPointer.bindMemory(to: Float.self, capacity: audio.count)
@@ -529,7 +597,38 @@ private extension MLMultiArray {
     }
 }
 
-private struct DecoderState {
+extension MLMultiArray {
+    /// Its numbers in order. The model may give an array with gaps between the rows.
+    func numbers() throws -> [Float] {
+        guard dataType == .float32 else { throw VersaillesError.providerUnavailable("Invalid Parakeet decoder tensor") }
+        let first = dataPointer.assumingMemoryBound(to: Float.self)
+        var places = [0]
+        for (length, step) in zip(shape, strides) {
+            places = places.flatMap { place in (0..<length.intValue).map { place + $0 * step.intValue } }
+        }
+        return places.map { first[$0] }
+    }
+
+    /// A new array with these numbers.
+    static func holding(_ numbers: [Float], shape: [NSNumber]) throws -> MLMultiArray {
+        let array = try MLMultiArray(shape: shape, dataType: .float32)
+        guard array.count == numbers.count else { throw VersaillesError.providerUnavailable("Invalid Parakeet decoder tensor") }
+        array.dataPointer.assumingMemoryBound(to: Float.self).update(from: numbers, count: numbers.count)
+        return array
+    }
+}
+
+/// What a `DecoderState` holds between two windows, as plain numbers: the model writes over its arrays in place, and may
+/// be unloaded before anyone goes on from here.
+struct ParakeetCarriedState: Equatable, Sendable {
+    var hidden: [Float]
+    var cell: [Float]
+    var lastToken: Int?
+    /// The part of the last prediction that the next step reads.
+    var projection: [Float]?
+}
+
+struct DecoderState {
     var hidden: MLMultiArray
     var cell: MLMultiArray
     var lastToken: Int?
@@ -540,6 +639,37 @@ private struct DecoderState {
         hidden.dataPointer.assumingMemoryBound(to: Float.self).initialize(repeating: 0, count: hidden.count)
         cell.dataPointer.assumingMemoryBound(to: Float.self).initialize(repeating: 0, count: cell.count)
     }
+
+    init(_ carried: ParakeetCarriedState) throws {
+        hidden = try .holding(carried.hidden, shape: [2, 1, 640])
+        cell = try .holding(carried.cell, shape: [2, 1, 640])
+        lastToken = carried.lastToken
+        if let projection = carried.projection {
+            let array = try MLMultiArray.holding(projection, shape: [1, 640, 1])
+            cachedPrediction = try MLDictionaryFeatureProvider(dictionary: ["decoder": MLFeatureValue(multiArray: array)])
+        }
+    }
+
+    func carried() throws -> ParakeetCarriedState {
+        var carried = ParakeetCarriedState(hidden: try hidden.numbers(), cell: try cell.numbers(), lastToken: lastToken)
+        if let cachedPrediction {
+            guard let given = cachedPrediction.featureValue(for: "decoder")?.multiArrayValue else {
+                throw VersaillesError.providerUnavailable("Parakeet decoder returned no projection")
+            }
+            let projection = try MLMultiArray(shape: [1, 640, 1], dataType: .float32)
+            try copy(given, to: projection, hiddenSize: 640)
+            carried.projection = try projection.numbers()
+        }
+        return carried
+    }
+}
+
+/// The decoder of one reading. A window that was given up may still write here: its reading is over, and nobody looks.
+///
+/// `@unchecked Sendable` justification: one window at a time touches it, and the next one begins after it ended.
+private final class ReadingState: @unchecked Sendable {
+    var decoder: DecoderState
+    init(_ decoder: DecoderState) { self.decoder = decoder }
 }
 
 private struct EncoderFrames {
@@ -586,9 +716,8 @@ private extension Array {
     subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
 }
 
-/// Waits for a load task but can be abandoned: cancelling the waiter cancels the task and resumes
-/// the waiter at once with `CancellationError`, without waiting for a non-interruptible load.
-private enum ParakeetLoadWait {
+/// Waits that end even when what they wait for does not.
+enum ParakeetWait {
     private final class Gate<Value: Sendable>: @unchecked Sendable {
         // Justification: all state is guarded by `lock`; the continuation is resumed exactly once.
         private let lock = NSLock()
@@ -619,7 +748,37 @@ private enum ParakeetLoadWait {
         }
     }
 
-    static func wait<Value: Sendable>(for task: Task<Value, Error>) async throws -> Value {
+    /// Far past any window: 0.3 s on the slow cores of an M1. Three of them still fit in the 45 s that the pill gives the
+    /// words to come (`InvocationConfiguration.speechLimit`).
+    static let windowLimit: Duration = .seconds(10)
+
+    /// One window. A call of the model may never answer (seen once, 26/12/2026), and cancelling it does not bring it back:
+    /// past the limit it is left behind, and what it still gives goes nowhere. A cancellation before that waits for it all
+    /// the same, so that no other window runs beside it. The clock stops while the Mac sleeps.
+    static func window<Value: Sendable>(
+        by clock: any Clock<Duration> = SuspendingClock(), _ read: @escaping @Sendable () async throws -> Value
+    ) async throws -> Value {
+        let task = Task { try await read() }, gate = Gate<Value>()
+        let timer = Task {
+            try await clock.sleep(for: windowLimit)
+            // First the answer: cancelled first, it could pass for a window that was only cancelled.
+            gate.finish(.failure(VersaillesError.timeout))
+            task.cancel()
+        }
+        defer { timer.cancel() }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                gate.install(continuation)
+                Task { gate.finish(await task.result) }
+            }
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    /// A load, which can be abandoned: cancelling the waiter cancels the task and resumes the waiter at once with
+    /// `CancellationError`, without waiting for a non-interruptible load.
+    static func load<Value: Sendable>(_ task: Task<Value, Error>) async throws -> Value {
         let gate = Gate<Value>()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in

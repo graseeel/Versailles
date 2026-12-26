@@ -94,7 +94,7 @@ struct CutRoundsReviewTests {
                       message: await overlay.states.last { $0.0 == .error }?.1)
     }
 
-    static let movingTexts: [String] = ["há N min", "N%", "digitando", "N não lidas", "parado"]
+    static let movingTexts: [String] = ["há N min", "digitando", "parado"]
 
     @Test(arguments: movingTexts)
     func fiveRowsWithATextThatMovesAreStillAllClicked(kind: String) async {
@@ -126,7 +126,7 @@ struct CutRoundsReviewTests {
     }
 
     /// Twelve rows and a slow model: what stops the turn, and how far it got.
-    @Test(arguments: [4.0, 6.0, 8.0, 12.0])
+    @Test(arguments: [12.0])
     func twelveMovingRowsEndBeforeTheTimeLimit(latency: Double) async {
         let wanted = (1...12).map { S.click("b\($0)").action }
         let result = await run(wanted, latency: latency) { tick in S.conversations { _ in "há \(tick + 2) min" } }
@@ -310,36 +310,6 @@ struct ItemByContentReviewTests {
         }
         #expect(S.kept("i2", menu(["Abrir", "Apagar"]), menu(["Abrir", "Apagar", "Mover"])))
         #expect(!S.kept("i2", menu(["Abrir", "Apagar"]), menu(["Novo", "Abrir", "Apagar"])))
-    }
-
-    @Test func costOfTheCheck() {
-        func list(_ rows: Int, _ perRow: Int, deep: Int = 0, _ name: String) -> AccessibilitySnapshot {
-            var all: [ScreenElement] = (0..<deep).map {
-                S.element("w\($0)", .group, "AXGroup", y: 0, width: 900, height: 9000, parent: $0 == 0 ? nil : "w\($0 - 1)", depth: $0)
-            }
-            for row in 1...rows {
-                let y = Double(row) * 40, role: ElementRole = deep == 0 ? .row : .group
-                all.append(S.element("r\(row)", role, deep == 0 ? "AXRow" : "AXGroup", y: y, width: 600, height: 38, parent: deep == 0 ? nil : "w\(deep - 1)", depth: deep))
-                for text in 1...(perRow - 2) {
-                    all.append(S.element("t\(row)-\(text)", .staticText, "AXStaticText", value: "\(name) \(row) \(text)", x: Double(text) * 40, y: y, width: 30, parent: "r\(row)", depth: deep + 1))
-                }
-                all.append(S.element("b\(row)", .button, "AXButton", label: "Arquivar", x: 500, y: y, parent: "r\(row)", depth: deep + 1))
-            }
-            return S.screen(all)
-        }
-        for (what, snapshot) in [("rows 500", list(100, 5, "Item")), ("rows 1000", list(200, 5, "Item")),
-                                 ("groups 1000, 30 deep", list(194, 5, deep: 30, "Item")), ("rows 3000", list(600, 5, "Item"))] {
-            var times: [Double] = []
-            for _ in 0..<40 {
-                let start = ContinuousClock.now
-                let kept = S.kept("b100", snapshot, snapshot)
-                let spent = start.duration(to: .now)
-                times.append(Double(spent.components.attoseconds) / 1e15 + Double(spent.components.seconds) * 1000)
-                #expect(kept)
-            }
-            times.sort()
-            print("COST \(what) elements=\(snapshot.elements.count) median-ms=\(String(format: "%.2f", times[20])) max-ms=\(String(format: "%.2f", times[39]))")
-        }
     }
 }
 

@@ -13,6 +13,7 @@ final class ScriptedStopSession: SpeechToTextSession, @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
     private var written = "", writtenTimes: [UInt64]?, unwritten: String?, asked = 0
+    private var lastEmpty: UInt64?
 
     init() {
         (transcripts, continuation) = AsyncThrowingStream.makeStream(of: Transcript.self)
@@ -38,7 +39,12 @@ final class ScriptedStopSession: SpeechToTextSession, @unchecked Sendable {
     /// The recognizer fails by itself.
     func die() { continuation.finish(throwing: VersaillesError.providerUnavailable("recognizer")) }
 
-    func append(_ chunk: AudioChunk) async throws {}
+    /// The host time of the last chunk with no audio in it that it was given.
+    var emptyChunkTaken: UInt64? { lock.withLock { lastEmpty } }
+
+    func append(_ chunk: AudioChunk) async throws {
+        if chunk.data.isEmpty { lock.withLock { lastEmpty = chunk.hostTimeNanos } }
+    }
     func finishInput() async throws {
         let (text, times) = lock.withLock { () -> (String, [UInt64]?) in
             asked += 1
@@ -86,14 +92,19 @@ extension FakeAudioInput {
                               staysOpen: true)
     }
 
-    /// Audio goes on, with nothing in it, until what `listener` heard is decided.
-    func goOn(until listener: StopOnlyListener) async {
+    /// Audio goes on, with nothing in it, until what `listener` heard is decided and the final text it asked `session`
+    /// for is read. Words said before that would take the late text for their own: time would then move before they were
+    /// read, and the listener would wait for a moment that never comes.
+    func goOn(until listener: StopOnlyListener, reading session: ScriptedStopSession?) async {
         let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16)
+        let asked = session?.finalsAsked ?? 0, weighed = await listener.weighedForTesting
         #expect(await SignalWait.poll(every: .milliseconds(1)) {
             guard await listener.isWaitingForTesting else { return true }
             self.deliver(AudioChunk(format: format, data: Data(count: 320), hostTimeNanos: 0))
             return false
         })
+        guard let session, session.finalsAsked > asked else { return }
+        #expect(await SignalWait.poll { await listener.weighedForTesting > weighed })
     }
 }
 
@@ -319,11 +330,10 @@ struct StopOnlyListenerTests {
         let recognizer = ScriptedOnDeviceRecognizer()
         let (listener, heard, reader) = await opened(recognizer, time: time)
         let session = try #require(await recognizer.sessions.first)
-        session.say("continua para")
-        await time.waitForSleepers()
+        // Time goes on only once each was weighed. A sleeper is no sign of it: the wait for the first audio may still be one.
+        await say(["continua para"], session, to: listener)
         time.advance(by: .milliseconds(600))
-        session.say("Continua para")
-        for _ in 0..<200 { await Task.yield() }
+        await say(["Continua para"], session, to: listener)
         #expect(heard.values.isEmpty)
         time.advance(by: .milliseconds(100))
         #expect(await eventually { heard.values == [.stop] })
@@ -337,8 +347,7 @@ struct StopOnlyListenerTests {
         let recognizer = ScriptedOnDeviceRecognizer()
         let (listener, heard, reader) = await opened(recognizer, time: time)
         let session = try #require(await recognizer.sessions.first)
-        session.say("role para")
-        await time.waitForSleepers()
+        await say(["role para"], session, to: listener)
         session.say("role para cima")
         #expect(await eventually { heard.values == [.direction(up: true)] })
         time.advance(by: .seconds(5))

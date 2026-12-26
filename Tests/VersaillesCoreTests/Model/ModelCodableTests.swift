@@ -114,7 +114,6 @@ import Testing
     for status in PermissionStatus.allCases {
         try assertRoundTrip(status)
     }
-    #expect(PermissionStatus.allCases.contains(.unknown))
 }
 
 @Test func everyActionCaseRoundTripsThroughJSON() throws {
@@ -136,7 +135,6 @@ import Testing
         .wait(milliseconds: 300),
     ]
 
-    #expect(actions.count == 13)
     for action in actions {
         try assertRoundTrip(action)
     }

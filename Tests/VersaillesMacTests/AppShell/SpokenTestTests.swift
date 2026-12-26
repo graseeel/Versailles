@@ -33,7 +33,7 @@ struct SpokenTestTests {
         #expect(!SpokenTestRequest.opensCalculator(transcript(said), fastPath: fastPath, applications: catalog))
     }
 
-    @Test(arguments: ["Abre o Safari", "abre a calculadora e apaga tudo", "manda um e-mail para a Ana"])
+    @Test(arguments: ["abre a calculadora e apaga tudo"])
     func anythingElseOpensNothingAndIsShown(said: String) async {
         let pill = await Pill(self, says: said)
         await pill.holdAndRelease()

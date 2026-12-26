@@ -126,8 +126,14 @@ public protocol PointerGuide: Sendable {
     func click() async
     /// Shows the typing mark, first moving the cursor to `point` when it is not on screen yet.
     func beginTyping(near point: Point?) async
+    /// Only the last click may finish its pulse in the background. Return promptly on cancellation.
+    func waitForClickPulse() async
     /// Removes the cursor from the screen.
     func finish() async
+}
+
+public extension PointerGuide {
+    func waitForClickPulse() async {}
 }
 
 /// How long the visible cursor takes to arrive.

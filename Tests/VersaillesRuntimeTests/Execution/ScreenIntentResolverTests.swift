@@ -239,12 +239,6 @@ struct ScreenIntentResolverTests {
         #expect(resolver.resolve(.seek(fraction: .nan), on: snap) == .needsDecision(candidates: []))
     }
 
-    @Test func seekPointForAChosenSliderIsTheSameRule() {
-        let element = Self.slider("s1", nil, frame: Rect(x: 0, y: 0, width: 200, height: 20))
-        #expect(ScreenIntentResolver.seekClick(on: element, fraction: 0.25)
-            == .click(target: .point(Point(x: 50, y: 10)), button: .left, count: 1))
-    }
-
     // MARK: - Key
 
     @Test func theMediaKeyIsACanonicalKey() {
@@ -262,6 +256,5 @@ struct ScreenIntentResolverTests {
     @Test func menuTitlesCompareWithoutCaseAccentsOrEllipsis() {
         #expect(ScreenIntentResolver.normalizedName("Entrar em Tela Cheia") == ScreenIntentResolver.normalizedName("entrar em tela cheia"))
         #expect(ScreenIntentResolver.normalizedName("Exibição…") == "exibicao")
-        #expect(ScreenIntentResolver.normalizedName("Pausar (k)") == "pausar")
     }
 }

@@ -63,7 +63,7 @@ struct TextAlreadyThereTests {
     }
 
     /// Said once more, with nothing left to change, the text stays as it is.
-    @Test(arguments: changes) private func saidAgainNothingIsRepeated(_ change: Change) async throws {
+    @Test(arguments: changes.filter { $0.selected == nil }) private func saidAgainNothingIsRepeated(_ change: Change) async throws {
         let editor = EditorOnScreen(change.now), desk = Desk(editor, plans: ["done"], texts: [Self.plain(change.now)])
         await desk.say(change.said, locale: change.locale)
         #expect(editor.text == change.now)

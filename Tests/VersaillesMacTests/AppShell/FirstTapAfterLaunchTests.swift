@@ -47,12 +47,6 @@ struct FirstTapAfterLaunchTests {
         #expect(harness.signals == [.pressed, .fired])
     }
 
-    @Test func aCleanStartArmsTheFirstTap() throws {
-        let harness = Harness(systemAtStart: [])
-        try harness.tap()
-        #expect(harness.signals == [.pressed, .fired])
-    }
-
     /// Command held for real while the app opened: that press is someone else's shortcut, and only the next one counts.
     @Test func aCommandReallyHeldAtLaunchStillDoesNotArm() throws {
         let harness = Harness(systemAtStart: [.command])

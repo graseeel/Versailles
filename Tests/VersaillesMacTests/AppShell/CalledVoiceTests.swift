@@ -107,10 +107,12 @@ struct CalledVoiceTests {
         let now = Date()
         feed.yield(.transcript(Transcript(id: UUID(), text: said, isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now, providerID: "apple")))
         feed.finish()
+        var received: [String] = []
         for await event in voice.events {
             guard case let .transcript(transcript) = event else { continue }
-            #expect(transcript.text == heard)
+            received.append(transcript.text)
         }
+        #expect(received == [heard])
     }
 }
 

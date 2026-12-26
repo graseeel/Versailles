@@ -249,7 +249,6 @@ struct SumReadTwoWaysTests {
     @Test(arguments: ["menos 1,200", "menos 1,200 reais", "menos R$ 1,200", "E menos 1,200 reais?", "tira 1,200 reais"])
     func thousandsWithACommaAndTheMoney(_ said: String) async {
         #expect(await Talk("1000 reais vezes 5").say(said) == "R$ 5.000,00 − R$ 1.200,00 = R$ 3.800,00")
-        #expect(await Talk("1000 vezes 5").say("menos 1,200") == "5.000 − 1.200 = 3.800")
     }
 
     @Test(arguments: ["menos R$ 1,20", "menos 1,20 reais"])

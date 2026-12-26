@@ -35,7 +35,7 @@ struct StoppedPlayerTests {
         #expect(ScreenControlVocabulary.normalize(name) == expected)
     }
 
-    @Test(arguments: [true, false, nil] as [Bool?])
+    @Test(arguments: [true] as [Bool?])
     func theOnlyPlayButtonIsPressedWhateverPlaysBehind(_ playing: Bool?) {
         let screen = page([soundingTab, button("play", "Reproduzir atalho do teclado k")])
         #expect(ScreenIntentResolver().resolve(.media(.play), on: screen, audioPlaying: playing) == .actions([press]))

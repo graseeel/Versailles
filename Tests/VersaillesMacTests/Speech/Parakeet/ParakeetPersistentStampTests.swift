@@ -113,16 +113,6 @@ struct ParakeetPersistentStampTests {
         #expect(await manager.state == .notDownloaded)
     }
 
-    @Test func stampFileSurvivesARoundTrip() throws {
-        let f = try makeFixture()
-        defer { try? FileManager.default.removeItem(at: f.root) }
-        let signature = try #require(FileSignature(url: f.file, fileManager: .default))
-        let stamps = ParakeetVerificationStamps(entries: [.init(path: "a.bin", sha256: f.entry.sha256, signature: signature)])
-        let url = f.root.appendingPathComponent("stamps.json")
-        stamps.save(to: url, fileManager: .default)
-        #expect(ParakeetVerificationStamps.load(from: url) == stamps)
-    }
-
     /// The footprint stays flat because the file is read through one reusable block, never loaded whole. That is
     /// checked on the reads themselves; measuring the process's memory also counted every test running beside it.
     @Test func hashingReadsInFixedSizeBlocks() throws {

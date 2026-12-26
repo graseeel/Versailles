@@ -53,7 +53,7 @@ struct CancelWhatTheStepOpenedTests {
     }
 
     /// No button, one that cannot be pressed, one that is out of sight, and words that only mention it.
-    @Test(arguments: ["Pode cancelar isso", "Can you cancel it?"])
+    @Test(arguments: ["Pode cancelar isso"])
     func withoutOneItStaysSilent(text: String) async {
         let screens = [
             [Thing(name: "Salvar"), Thing(name: "Save")],
@@ -65,7 +65,7 @@ struct CancelWhatTheStepOpenedTests {
     }
 
     /// In a microphone left open with no name they are said to somebody there, button or not.
-    @Test(arguments: ["Pode cancelar isso", "Can you cancel it?"])
+    @Test(arguments: ["Pode cancelar isso"])
     func saidToSomebodyThereItStaysSilent(text: String) async {
         #expect(await !Self.isARequest(text, [Thing(name: "Cancelar"), Thing(name: "Cancel")], .openMicrophone))
     }

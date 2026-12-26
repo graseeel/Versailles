@@ -290,6 +290,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     public let pointerGuide: WindowsPointerGuide
     public let uiHost: WindowsUIHost?
     public let journal = ActionJournal()
+    let pointerTrail = PointerTrail()
     public let recentRequest = RecentRequest()
     public let eventBus = EventBus()
     public let catalog: InstalledAppsCatalog

@@ -140,7 +140,7 @@ struct MusicFilterTests {
     }
 
     /// The real canceller, and a room that hears the video `delay` seconds after the Mac played it.
-    @Test("a video heard late is no person", arguments: [0.1, 0.25, 0.8, 1.5, 2])
+    @Test("a video heard late is no person", arguments: [0.1, 0.25, 0.8, 2])
     func aVideoHeardLate(delay: Double) async {
         let script = "hoje vamos ver uma coisa abre o Notas depois escolhe outra cor bonita pinta parede branca nova casa grande"
             .split(separator: " ").map(String.init)

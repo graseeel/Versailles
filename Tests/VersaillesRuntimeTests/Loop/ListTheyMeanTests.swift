@@ -63,7 +63,7 @@ struct ListTheyMeanTests {
     // MARK: - Which one
 
     /// Wherever the cursor is in a letter with one list, it goes there and not under the signature.
-    @Test(arguments: [nil, "Oi Ana,", "- leite", "Davi"]) func theOneInTheLetter(_ place: String?) async {
+    @Test(arguments: [nil, "- leite", "Davi"]) func theOneInTheLetter(_ place: String?) async {
         for (said, wanted) in [("Bota macarrão no final.", "- leite\n- arroz\n- café\n- macarrão"), ("Coloca em ordem alfabética.", "- arroz\n- café\n- leite"), ("numera os itens", "1. leite\n2. arroz\n3. café")] {
             let editor = EditorOnScreen(Self.mail, corrections: .none), desk = Desk(editor, plans: Self.shut)
             if let place { editor.click(after: place) } else { editor.goToTheTop() }

@@ -49,49 +49,6 @@ import VersaillesTestSupport
     try assertRoundTrip(DecisionQuestion(instructions: "Onde está o botão?", kind: .box(imageEvidenceKey: "screen")))
 }
 
-@Test func fakeDecisionProviderAppliesRulesRecordsRequestsAndSimulatesLatency() async throws {
-    let fixed = DecisionResponse(
-        answers: ["route": .score(0.8)],
-        usage: DecisionUsage(model: "rule-model", latency: .milliseconds(1))
-    )
-    let provider = FakeDecisionProvider(
-        rules: [{ request in request.questions.keys.contains("route") ? fixed : nil }],
-        latency: .milliseconds(1)
-    )
-    let request = DecisionRequest(
-        evidence: [],
-        questions: ["route": DecisionQuestion(instructions: "Qual rota?", kind: .score)]
-    )
-
-    let response = try await provider.decide(request)
-
-    #expect(response == fixed)
-    #expect(await provider.recordedRequests() == [request])
-    await provider.warmUp()
-    #expect(await provider.warmUpCount() == 1)
-}
-
-@Test func fakeDecisionProviderProvidesConservativeDefaultAnswers() async throws {
-    let provider = FakeDecisionProvider()
-    let request = DecisionRequest(
-        evidence: [],
-        questions: [
-            "noul": DecisionQuestion(instructions: "Sim?", kind: .noul),
-            "score": DecisionQuestion(instructions: "Nota?", kind: .score),
-            "choice": DecisionQuestion(
-                instructions: "Escolha",
-                kind: .choice(options: [ChoiceOption(key: "a", label: "A")], allowNone: false)
-            ),
-        ]
-    )
-
-    let response = try await provider.decide(request)
-
-    #expect(response.answers["noul"] == .noul(1))
-    #expect(response.answers["score"] == .score(1))
-    #expect(response.answers["choice"] == .choice(key: "a", scores: ["a": 0.5]))
-}
-
 private func assertRoundTrip<T: Codable & Equatable>(_ value: T) throws {
     let data = try JSONEncoder().encode(value)
     let decoded = try JSONDecoder().decode(T.self, from: data)

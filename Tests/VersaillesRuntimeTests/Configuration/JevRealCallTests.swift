@@ -108,7 +108,7 @@ struct JevRealCallTests {
 
         let r422 = await tester.testJevWithRealCall(jev(baseURL: server.url("/v1")))
         #expect(r422.failure == .requestRejected)
-        #expect(r422.httpStatus == nil || r422.httpStatus == 422)
+        #expect(r422.httpStatus == 422)
         #expect(r422.messagePtBR.hasPrefix(appText("O provedor recusou o pedido de teste (422): ", "The provider rejected the test request (422): ")))
         #expect(r422.messagePtBR.contains("questions.ping.noul.criteria"))
         #expect(r422.messagePtBR.contains("Input should be a valid dictionary"))

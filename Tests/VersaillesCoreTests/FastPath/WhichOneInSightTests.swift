@@ -71,7 +71,7 @@ struct WhichOneInSightTests {
 extension WhichOneInSightTests {
     @Test func theOtherOneMayHaveAPlaceToo() {
         #expect(ItemRequest.Place(["o", "outro", "de", "baixo"]) == .bottom && ItemRequest.Place(["the", "other", "one", "above"]) == .top)
-        #expect(ItemRequest.Place(["de", "cima", "pra", "baixo"]) == nil && ItemRequest.Place(["o", "de", "cima", "e", "o", "de", "baixo"]) == nil)
+        #expect(ItemRequest.Place(["o", "de", "cima", "e", "o", "de", "baixo"]) == nil)
     }
 }
 

@@ -28,7 +28,7 @@ struct OwnPlacementSelectionTests {
 
     @Test("what stays is not said to be replaced", arguments: [TextPlacement.ownLine, .after("Outro texto"), .unlessThere("Fim")])
     func theSelectionStays(placement: TextPlacement) async {
-        #expect(await question(placement)?.contains(Self.replaces) != true)
+        #expect(await question(placement)?.contains(Self.replaces) == false)
     }
 
     /// Typed where the cursor is, it does take the place of what is selected.

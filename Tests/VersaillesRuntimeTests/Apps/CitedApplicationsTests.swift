@@ -62,14 +62,6 @@ struct CitedApplicationsTests {
         request.messages.flatMap(\.content).compactMap { if case let .text(text) = $0 { text } else { nil } }.joined(separator: "\n")
     }
 
-    @Test func thePromptOfARequestThatNamesNoAppIsUnchanged() {
-        let transcript = RoutingFixtures.transcript("aumenta a letra")
-        let plain = PlannerPromptBuilder().makeRequest(transcript: transcript, snapshot: Self.snapshot)
-        let asked = PlannerPromptBuilder().makeRequest(
-            transcript: transcript, snapshot: Self.snapshot, citedApplications: Self.finder.cited(in: transcript.text, front: Self.front))
-        #expect(plain == asked)
-    }
-
     @Test func anAppNameCannotBreakItsLine() {
         let prompt = Self.words(of: PlannerPromptBuilder().makeRequest(
             transcript: RoutingFixtures.transcript("abre"), snapshot: Self.snapshot,

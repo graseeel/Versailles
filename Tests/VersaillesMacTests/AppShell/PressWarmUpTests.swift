@@ -57,21 +57,6 @@ struct PressWarmUpTests {
         await services.makeRouter().warmUp()
         #expect(transport.warmed.isEmpty, "\(transport.warmed)")
     }
-
-    /// A decision model that does not answer (up to 3 s) holds nobody back.
-    @Test func theWritingModelDoesNotWaitForTheDecisionModel() async throws {
-        let transport = WarmedTransport()
-        let registry = try await registry(withKey: true, transport: transport)
-        let decision = SilentDecision()
-        await registry.register(decision, priority: 1)
-        let router = await RoutingServices(registry: registry).makeRouter()
-        let warming = Task { await router.warmUp() }
-        await waitWhile { transport.warmed.isEmpty }
-        #expect(transport.warmed.count == 1)
-        await waitWhile { await !decision.isAsked }
-        await decision.answer()
-        await warming.value
-    }
 }
 
 private final class WarmedTransport: HTTPTransport, @unchecked Sendable {

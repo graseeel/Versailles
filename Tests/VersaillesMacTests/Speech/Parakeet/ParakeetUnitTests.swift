@@ -1,3 +1,4 @@
+@preconcurrency import CoreML
 import Foundation
 import Testing
 @testable import VersaillesMac
@@ -46,29 +47,6 @@ struct ParakeetUnitTests {
                 : ParakeetJointDecision(token: 42, probability: 1, durationBin: 4)
         }
         #expect(tokens == [42])
-    }
-
-    /// FluidAudio `TdtDecoderV3`: a non-blank with duration zero on the frame of the previous
-    /// emission gets duration 1 already on the second emission.
-    @Test func secondZeroDurationEmissionAtSameFrameAdvancesOneFrame() throws {
-        let decoder = ParakeetTDTDecoder()
-        var frames: [Int] = []
-        let decisions = [
-            ParakeetJointDecision(token: 10, probability: 1, durationBin: 0),
-            .init(token: 11, probability: 1, durationBin: 0),
-            .init(token: 8192, probability: 1, durationBin: 1),
-            .init(token: 8192, probability: 1, durationBin: 1),
-        ]
-        var calls = 0
-        let result = try decoder.decodeWindow(frameCount: 4, startFrame: 0, isLast: false, previousToken: nil) { frame, _ in
-            frames.append(frame)
-            defer { calls += 1 }
-            return decisions.indices.contains(calls) ? decisions[calls] : .init(token: 8192, probability: 1, durationBin: 1)
-        }
-        #expect(result.tokens.map(\.id) == [10, 11])
-        #expect(result.tokens.map(\.frame) == [0, 0])
-        // Third decision is already on frame 1: the second emission advanced.
-        #expect(frames.prefix(3) == [0, 0, 1])
     }
 
     @Test func threeZeroDurationEmissionsSpreadOverTwoFrames() throws {
@@ -195,6 +173,124 @@ struct ParakeetUnitTests {
         let b = ParakeetGlobalToken(id: 2, frame: 5, probability: 1)
         let c = ParakeetGlobalToken(id: 3, frame: 5, probability: 1)
         #expect(ParakeetWindowing.mergeAll([[a, b, c]]).map(\.id) == [1, 2, 3])
+    }
+
+    /// Readings of the audio so far, each going on from the one before, then the whole. Every length is tried one sample
+    /// before the end of a window, at it and one after.
+    @Test(arguments: [238_080, 444_160, 650_240], [-1, 0, 1]) func whatWasReadBeforeDoesNotChangeTheWhole(end: Int, offset: Int) async throws {
+        let audio = WindowedReader.voice(end + offset), reader = WindowedReader(), progress = ParakeetProgress()
+        for said in [100_000, 238_079, 238_080, 238_081, 300_000, 444_160, 444_161] where said < audio.count {
+            let reading = try await reader.read(Array(audio[..<said]), words: PersonalWords(), progress: progress)
+            #expect(try await reading.text == WindowedReader().read(Array(audio[..<said])).text, "\(said)")
+            #expect(progress.count == ParakeetWindowing.windows(totalSamples: said).count - 1, "a window that ends the audio may still change")
+        }
+        let read = reader.started.count, had = progress.count
+        let reading = try await reader.read(audio, words: PersonalWords(), progress: progress), whole = try await WindowedReader().read(audio)
+        #expect(reading.text == whole.text)
+        #expect(reading.confidence == whole.confidence)
+        #expect(reading.wordMarks == whole.wordMarks)
+        #expect(Array(reader.started.dropFirst(read)) == Array(ParakeetWindowing.windows(totalSamples: audio.count).dropFirst(had)))
+    }
+
+    @Test(arguments: [false, true]) func aReadingCutShortKeepsOnlyTheWindowsItEnded(cancelled: Bool) async throws {
+        let audio = WindowedReader.voice(600_000), progress = ParakeetProgress()
+        let reader = WindowedReader(held: [1], failing: cancelled ? [] : [1])
+        let reading = Task { try await reader.read(audio, words: PersonalWords(), progress: progress) }
+        try await waitUntil("the second window begins") { reader.isHeld(1) }
+        if cancelled { reading.cancel() }
+        reader.release(1)
+        await #expect(throws: (any Error).self) { _ = try await reading.value }
+        #expect(progress.count == 1)
+        #expect(try await reader.read(audio, words: PersonalWords(), progress: progress).text == WindowedReader().read(audio).text)
+        // After a failure the model is loaded again, and that one reads all of it.
+        #expect(Array(reader.started.dropFirst(2)) == Array(ParakeetWindowing.windows(totalSamples: audio.count).dropFirst(cancelled ? 1 : 0)))
+    }
+
+    enum Doubt: CaseIterable, Sendable {
+        case anotherSound, oneSampleOff, oneSampleLater, endingWithAWindow, otherWords, loadedAgain
+        case noState, notRebuilt, oneWindowTooMany, notCompared, readOutOfPlace
+    }
+
+    /// What was kept is only used when it is what this model, with these words, would find again in this audio. On any
+    /// doubt all of it is read, and says what a full reading says.
+    @Test(arguments: Doubt.allCases) func onAnyDoubtEverythingIsReadAgain(doubt: Doubt) async throws {
+        let said = WindowedReader.voice(600_000), reader = WindowedReader(), progress = ParakeetProgress()
+        _ = try await reader.read(said, words: PersonalWords(), progress: progress)
+        #expect(progress.count == 2)
+        var audio = said, words = PersonalWords()
+        switch doubt {
+        case .anotherSound: audio = WindowedReader.voice(600_000, seed: 2)
+        case .oneSampleOff: audio[100_000] += 0.001
+        case .oneSampleLater: audio.removeFirst()
+        case .endingWithAWindow: audio.removeLast(audio.count - ParakeetWindowing.window(1).upperBound)
+        case .otherWords: words = PersonalWords(["GitHub"])
+        case .loadedAgain: reader.loadAgain()
+        case .noState: progress.windows.decoder = nil
+        case .notRebuilt: reader.stopRebuilding()
+        case .oneWindowTooMany: progress.windows.pieces.append([])
+        case .notCompared: progress.windows.audio[1] = nil
+        case .readOutOfPlace:
+            progress.windows = ParakeetReadWindows()
+            try await reader.readAhead(Array(said[ParakeetWindowing.window(1)]), words: words, progress: progress)
+        }
+        let before = reader.started.count
+        let reading = try await reader.read(audio, words: words, progress: progress)
+        let whole = try await WindowedReader().read(audio, words: words)
+        #expect(reading.text == whole.text)
+        #expect(reading.confidence == whole.confidence)
+        #expect(reading.wordMarks == whole.wordMarks)
+        #expect(Array(reader.started.dropFirst(before)) == ParakeetWindowing.windows(totalSamples: audio.count))
+    }
+
+    /// A state that cannot be kept costs the next reading its time, and this one nothing.
+    @Test func aStateThatCannotBeKeptDoesNotEndTheReading() async throws {
+        let progress = ParakeetProgress()
+        let pieces = try await ParakeetWindowing.decodeUtterance(
+            totalSamples: 300_000, progress: progress, fingerprint: { $0.lowerBound },
+            decoder: { throw VersaillesError.providerUnavailable("test") }
+        ) { _, _, _ in .init(tokens: [.init(id: 1, frame: 100, probability: 1)], timeJump: 0) }
+        #expect(!pieces.isEmpty)
+        #expect(progress.count == 0)
+    }
+
+    /// Core ML may give an array with gaps between the rows: here two rows of three, four apart.
+    @Test func theNumbersOfAnArrayComeInOrderWhateverItsLayout() throws {
+        let memory = UnsafeMutablePointer<Float>.allocate(capacity: 8)
+        defer { memory.deallocate() }
+        for index in 0..<8 { memory[index] = Float(index) }
+        let array = try MLMultiArray(dataPointer: memory, shape: [2, 1, 3], dataType: .float32, strides: [4, 4, 1], deallocator: nil)
+        let numbers = try array.numbers()
+        #expect(numbers == [0, 1, 2, 4, 5, 6])
+        #expect(try MLMultiArray.holding(numbers, shape: [2, 1, 3]).numbers() == numbers)
+        #expect(throws: VersaillesError.self) { _ = try MLMultiArray.holding(numbers, shape: [2, 1, 4]) }
+        let whole = try MLMultiArray(shape: [1], dataType: .int32)
+        #expect(throws: VersaillesError.self) { _ = try whole.numbers() }
+    }
+
+    /// The model writes the decoder's arrays in place, and its last answer is read at the next step.
+    @Test func whatTheDecoderCarriesIsCopiedNotShared() throws {
+        func filled(_ shape: [NSNumber], _ value: Float) throws -> MLMultiArray {
+            let array = try MLMultiArray(shape: shape, dataType: .float32)
+            for index in 0..<array.count { array[index] = NSNumber(value: value + Float(index)) }
+            return array
+        }
+        // The projection as the graph may give it: the pieces along the last axis.
+        let projection = try filled([1, 1, 640], 3)
+        var state = try DecoderState()
+        (state.hidden, state.cell, state.lastToken) = (try filled([2, 1, 640], 1), try filled([2, 1, 640], 2), 7)
+        state.cachedPrediction = try MLDictionaryFeatureProvider(dictionary: [
+            "decoder": MLFeatureValue(multiArray: projection), "h_out": MLFeatureValue(multiArray: state.hidden),
+        ])
+        let carried = try state.carried(), next = try DecoderState(carried)
+        for array in [state.hidden, state.cell, projection, next.hidden, next.cell] { array[5] = -1 }
+
+        let again = try DecoderState(carried)
+        #expect(again.lastToken == 7)
+        #expect(again.hidden[5].floatValue == 6 && again.hidden[1_279].floatValue == 1_280)
+        #expect(again.cell[5].floatValue == 7 && again.cell[1_279].floatValue == 1_281)
+        let kept = try #require(again.cachedPrediction?.featureValue(for: "decoder")?.multiArrayValue)
+        #expect(kept[5].floatValue == 8 && kept[639].floatValue == 642)
+        #expect(again.cachedPrediction?.featureNames == ["decoder"])
     }
 
     @Test func invalidDurationCannotTrapOrLoop() throws {

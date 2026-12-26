@@ -123,7 +123,7 @@ struct AnswerByVoiceTests {
         /// Nothing more is said.
         func settle() async {
             time.advance(by: StopOnlyListener.unfinishedStopDelay)
-            await audio.goOn(until: listener)
+            await audio.goOn(until: listener, reading: await recognizer.sessions.last)
         }
 
         func runs(_ count: Int = 1) async -> Bool { await waitUntil { await executor.executedSteps.count == count } }

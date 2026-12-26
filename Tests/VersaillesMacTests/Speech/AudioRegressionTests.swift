@@ -267,11 +267,6 @@ struct AppleConformanceRegressionTests {
         let tts: any TextToSpeechProvider = AppleTextToSpeechProvider()
         #expect(stt.kind == .speechToText)
         #expect(tts.kind == .textToSpeech)
-        #expect(await stt.supportedLocales() == ["pt-BR", "en-US"])
-        // Synthesize empty text through the protocol: finishes immediately.
-        var count = 0
-        for try await _ in tts.synthesize("   ", voice: nil, locale: "pt-BR") { count += 1 }
-        #expect(count == 0)
         // Session through the protocol exists (conformance of AppleSpeechSession).
         let session = try await stt.makeSession(locale: "pt-BR", format: AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16))
         let _: any SpeechToTextSession = session

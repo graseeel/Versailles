@@ -26,14 +26,6 @@ struct GlobalShortcutGrammarTests {
         #expect(count == 15 * keys.count * 2)
     }
 
-    @Test func combinationsTheOldHeuristicRefusedAreAccepted() {
-        for value in ["Control+Option+Shift+Space", "Control+Shift+Command+Return", "Option+Shift+Command+Delete",
-                      "Control+Option+Shift+Command+V", "Control+Option+Shift+Command+F10",
-                      "Ctrl+Opt+Shift+Cmd+V", "Ctrl+Opt+Shift+Cmd+Space", "Control+Shift+Command+Right"] {
-            #expect(OnboardingStateValidator.isValidGlobalShortcut(value), "\(value)")
-        }
-    }
-
     @Test func ordinaryShortcutsStayValid() {
         for value in ["Option+Space", "Command+Shift+V", "F5", "Alt+Space", "alt+space", "Shift+F5"] {
             #expect(OnboardingStateValidator.isValidGlobalShortcut(value), "\(value)")

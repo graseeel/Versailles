@@ -515,8 +515,9 @@ struct WhereThePartsMeetTests {
         let session = isARequest ? Session(answers: .hang) : Session(other: PostScreens.video(), answers: .hang)
         #expect(try await !session.ask(asked, thenAnswer: answer))
         #expect(await session.page.pressed.isEmpty)
-        let last = session.recent.conversation.exchanges(now: session.waits.time).last?.said
-        #expect((last == answer) == isARequest)
+        // The turn the answer interrupted may be kept after it: what counts is that the words were kept as a request.
+        let said = session.recent.conversation.exchanges(now: session.waits.time).map(\.said)
+        #expect(said.contains(answer) == isARequest)
     }
 
     // MARK: - Called by name, in both languages
@@ -911,7 +912,10 @@ struct WhereThePartsMeetTests {
             return
         }
         #expect(flow.read(screen("Obrigado")) == .wait)
-        guard case let .run(.performElementAction(pressed, _)) = flow.read(screen("Obrigado", sends: true)) else { return }
+        guard case let .run(.performElementAction(pressed, _)) = flow.read(screen("Obrigado", sends: true)) else {
+            Issue.record("Expected a press once the reply button was ready")
+            return
+        }
         #expect(PostScreens.name(pressed) == "reply.send")
     }
 }

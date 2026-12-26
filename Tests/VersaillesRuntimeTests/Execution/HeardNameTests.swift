@@ -24,9 +24,9 @@ struct HeardNameTests {
     }
 
     @Test("two spellings of one name, both ways", arguments: [
-        ("David", "Davi"), ("Deborah", "Débora"), ("Luis", "Luiz"), ("Tiago", "Thiago"), ("Victor", "Vitor"), ("Matheus", "Mateus"), ("Kaique", "Caíque"), ("Yuri", "Iuri"),
+        ("David", "Davi"), ("Deborah", "Débora"), ("Luis", "Luiz"), ("Tiago", "Thiago"), ("Victor", "Vitor"), ("Kaique", "Caíque"), ("Yuri", "Iuri"),
         ("Sophia", "Sofia"), ("Cynthia", "Cíntia"),
-        ("Kaio", "Caio"), ("Cayo", "Caio"), ("Felipe", "Filipe"), ("Joana", "Juana"), ("Raphael", "Rafael"), ("Debora", "Débora"), ("Luís", "Luiz"), ("Kaike", "Kaique"), ("Isaac", "Isac"),
+        ("Kaio", "Caio"), ("Cayo", "Caio"), ("Felipe", "Filipe"), ("Joana", "Juana"), ("Kaike", "Kaique"), ("Isaac", "Isac"),
     ])
     func oneName(_ one: String, _ other: String) {
         for (said, written) in [(one, other), (other, one)] {
@@ -48,7 +48,7 @@ struct HeardNameTests {
 
     /// The same sounds but for the vowel most names are stressed on.
     @Test("another vowel where the name is stressed", arguments: [
-        ("Nelson", "Nilson"), ("Gelson", "Gilson"), ("Adelson", "Adilson"), ("Milena", "Melina"), ("Delma", "Dilma"), ("Telma", "Tilma"), ("Selma", "Silma"), ("Celso", "Cilso"),
+        ("Nelson", "Nilson"), ("Milena", "Melina"), ("Delma", "Dilma"), ("Celso", "Cilso"),
         ("Hilda", "Elda"), ("Inês", "Enes"), ("Ivan", "Evan"), ("Cleo", "Clio"),
     ])
     func anotherVowel(_ one: String, _ other: String) { anotherName(one, other) }

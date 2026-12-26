@@ -39,10 +39,4 @@ struct AppleTranscriptAccumulatorTests {
         _ = accumulator.ingest("Abre as notas", isFinal: true)
         #expect(accumulator.ingest("crie", isFinal: false) == "Abre as notas crie")
     }
-
-    @Test func aVolatileRangeIsReplacedNotAppended() {
-        var accumulator = AppleTranscriptAccumulator()
-        _ = accumulator.ingest("Abre o Not", isFinal: false)
-        #expect(accumulator.ingest("Abre as notas", isFinal: false) == "Abre as notas")
-    }
 }

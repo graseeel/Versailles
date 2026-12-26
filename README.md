@@ -36,17 +36,18 @@ replace the copy in Applications.
 You need Windows 10 version 1709 or later, or Windows 11, on a 64-bit Intel or
 AMD processor, or an ARM PC with Windows 11.
 
-The Windows installer does not have a paid digital certificate yet, so your
-browser and Windows show a warning before opening it. This is expected and does
-not mean the file is unsafe.
+The installer has no paid digital certificate, so your browser and Windows warn
+you before opening it. Download it only from the Releases page.
 
 1. Download `Versailles-Setup-<version>.exe` and
    `Versailles-Setup-<version>.exe.sha256`.
 2. To check the file (optional), open PowerShell or Terminal in that folder, run
    `Get-FileHash .\Versailles-Setup-<version>.exe -Algorithm SHA256`, and
    compare the `Hash` with the code inside the `.sha256` file.
-3. Open `Versailles-Setup-<version>.exe`. If Windows shows the blue screen
-   **"Windows protected your PC"**, click **More info** › **Run anyway**.
+3. Open `Versailles-Setup-<version>.exe`. On the blue screen **"Windows
+   protected your PC"**, click **More info** and then **Run anyway**. If there is
+   no **Run anyway**, Smart App Control is on, and Versailles cannot be installed
+   on that PC yet. Do not turn the protection off.
 4. Click **Install**, then leave **Launch Versailles** checked and click
    **Finish**. It installs only for your account — no administrator password is
    needed. The icon sits near the clock (it may start behind the `^` arrow), and
@@ -57,10 +58,26 @@ Smart App Control): [docs/windows/install.md](docs/windows/install.md) (in
 Portuguese: [docs/windows/instalar.md](docs/windows/instalar.md)).
 
 Updates on Windows are signed with a key held only by the project's author. The
-app checks the signature and the SHA-256 before installing, applies the update
-when you quit or click **Restart and Update**, and rolls back to the previous
-version if the new one fails to start. You can turn automatic updates off in
-Settings › General.
+app checks the signature and the SHA-256, and installs the update when you quit
+or click **Restart and Update**. If the new version fails to start, the app goes
+back to the previous one. You can turn automatic updates off in Settings ›
+General.
+
+What is different from the Mac:
+
+- **Shortcut:** `Ctrl+Alt+Space` instead of `⌥Space`.
+- **Voice:** you download it in the setup or in Settings › Voice. It needs 6 GB
+  of memory. With Parakeet v3 loaded, the app takes 700 to 950 MB; when idle,
+  about 100 MB or less.
+- **Permissions:** only the microphone. Windows does not ask before an app reads
+  the screen, clicks or types.
+- **Out of reach:** programs opened as administrator, and the password and
+  permission windows of Windows.
+- **Open tabs:** the search through all of them works in Edge and Chrome only.
+
+This is the first Windows version. It was tested on Windows 11 in a virtual
+machine, with a real microphone, and on test machines in the cloud. See
+[Not there yet](#not-there-yet) for what has not been proven.
 
 ## What it does today
 
@@ -73,8 +90,7 @@ Settings › General.
   system output directly without a permission prompt. On both systems,
   Settings › Voice has a switch to lower the volume while you speak, and your
   choice there always wins. Names it keeps mishearing go in Settings › Voice ›
-  Words you use. *(Voice on Windows has not yet been tested with a physical
-  microphone.)*
+  Words you use.
 - **Acts on the screen.** Opens and closes apps, clicks, types, scrolls and
   works through requests with several steps. Say "click" and what a button or a
   link says.
@@ -201,11 +217,12 @@ Windows password or UAC prompts.
 - Linux. Parts of the code are portable, but there is no app.
 - A TV, another device or people talking nearby can still confuse it. It only
   removes sound that comes from the same computer.
-- Voice on Windows has not yet been tested with a physical microphone.
-- On Windows, Versailles cannot act on programs run as administrator, the
-  browser tab-search shortcut (`Ctrl+Shift+A`) is wired for Edge and Chrome
-  only, and Windows 11 Smart App Control on some newer PCs blocks unsigned
-  installers without offering **Run anyway**.
+- Not proven on Windows yet: calling it by name, "stop" in the middle of a
+  request, reminders and calendar, hearing you over music, and use for days on
+  end. The latest test did not use AI models. It has not been tested on an
+  ordinary Intel or AMD PC, or on Windows 10.
+- On Windows, holding the shortcut without speaking sometimes becomes a short
+  word, such as "Yeah", and is taken as a request.
 - The MCP server (`versailles-mcp`) is only a placeholder.
 
 ## Build from source

@@ -604,6 +604,42 @@ extension WindowsPillTests {
         #expect(modes == [1, 3, 0])
     }
 
+    @Test func pointerGuideDoesNotPauseWhenThePointerIsAlreadyAtTheTarget() async {
+        let updates = OSAllocatedUnfairLock<[(Double, Double, Int)]>(initialState: [])
+        let guide = WindowsPointerGuide(readCursor: { Point(x: 80, y: 120) }, isReducedMotion: { false }) { x, y, mode in
+            updates.withLock { $0.append((x, y, mode)) }
+        }
+        await guide.travel(to: Point(x: 80, y: 120))
+        #expect(updates.withLock { $0.count } == 1)
+    }
+
+    @Test func pointerGuideUsesAnEasedTravelCurve() async {
+        let updates = OSAllocatedUnfairLock<[Double]>(initialState: [])
+        let guide = WindowsPointerGuide(readCursor: { Point(x: 0, y: 0) }, isReducedMotion: { false }) { x, _, _ in
+            updates.withLock { $0.append(x) }
+        }
+        await guide.travel(to: Point(x: 600, y: 0))
+        let positions = updates.withLock { $0 }
+        let deltas = zip(positions, positions.dropFirst()).map { $1 - $0 }
+        #expect(deltas.count > 2)
+        #expect(deltas.dropLast().contains { abs($0 - deltas[0]) > 0.5 })
+    }
+
+    @Test func pointerGuideKeepsTheClickPulseUntilItIsFinished() async {
+        let modes = OSAllocatedUnfairLock<[Int]>(initialState: [])
+        let guide = WindowsPointerGuide(readCursor: { Point(x: 80, y: 120) }, isReducedMotion: { false }) { _, _, mode in
+            modes.withLock { $0.append(mode) }
+        }
+        await guide.travel(to: Point(x: 80, y: 120))
+        await guide.click()
+        let started = ContinuousClock.now
+        await guide.waitForClickPulse()
+        let elapsed = started.duration(to: ContinuousClock.now)
+        #expect(elapsed >= .milliseconds(180))
+        await guide.finish()
+        #expect(modes.withLock { $0.suffix(2) } == [2, 0])
+    }
+
     @Test func cancelledPointerTripDoesNotRaceToItsOldTarget() async {
         let (updates, continuation) = AsyncStream.makeStream(of: Double.self)
         let guide = WindowsPointerGuide(readCursor: { Point(x: 0, y: 0) }, isReducedMotion: { false }) { x, _, _ in

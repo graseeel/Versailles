@@ -146,6 +146,7 @@ public struct SessionAssembly: Sendable {
     public let speakers: any AudioOutput
     public let overlay: any Overlay
     public let journal = ActionJournal()
+    private let pointerTrail = PointerTrail()
     /// What the last request left to go on with, for every session and for whoever judges the words between them.
     public let recentRequest = RecentRequest()
     /// Session-safety facts handed to the coordinator before each gate evaluation.
@@ -230,7 +231,7 @@ public struct SessionAssembly: Sendable {
                                       accessibility: accessibility, eventBus: events,
                                       applicationResolver: installedApplications,
                                       textInserter: AXTextInserter(),
-                                      pointerGuide: AzougueCursorGuide(),
+                                      pointerGuide: AzougueCursorGuide(), pointerTrail: pointerTrail,
                                       menuCommand: AXMenuCommand(),
                                       logSink: StderrLogSink())
         // A recording says nothing of the microphone of this Mac.

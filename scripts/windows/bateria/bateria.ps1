@@ -84,6 +84,10 @@ function Find-Exe {
     throw "VersaillesWinApp.exe nao encontrado (passe -AppExe). Rode win.sh compilar antes."
 }
 
+function Get-AppProcesses {
+    Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($exe)) -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }
+}
+
 function Prepare-Path([string]$Exe) {
     $dirs = @((Split-Path $Exe -Parent))
     $rt = Join-Path $env:LOCALAPPDATA "Programs\Swift\Runtimes"
@@ -105,6 +109,17 @@ function Click-WindowCenter([IntPtr]$Hwnd) {
     $r = New-Object Bat.Win32+RECT
     if ([Bat.Win32]::GetWindowRect($Hwnd, [ref]$r)) {
         [void][Bat.Win32]::SetCursorPos([int](($r.Left + $r.Right) / 2), [int](($r.Top + $r.Bottom) / 2))
+        Start-Sleep -Milliseconds 150
+        [Bat.Win32]::mouse_event(0x0002, 0, 0, 0, [IntPtr]::Zero)
+        [Bat.Win32]::mouse_event(0x0004, 0, 0, 0, [IntPtr]::Zero)
+        Start-Sleep -Milliseconds 300
+    }
+}
+
+function Click-WindowTitle([IntPtr]$Hwnd) {
+    $r = New-Object Bat.Win32+RECT
+    if ([Bat.Win32]::GetWindowRect($Hwnd, [ref]$r)) {
+        [void][Bat.Win32]::SetCursorPos([int](($r.Left + $r.Right) / 2), [int]($r.Top + 15))
         Start-Sleep -Milliseconds 150
         [Bat.Win32]::mouse_event(0x0002, 0, 0, 0, [IntPtr]::Zero)
         [Bat.Win32]::mouse_event(0x0004, 0, 0, 0, [IntPtr]::Zero)
@@ -315,7 +330,7 @@ function Write-Results {
     Write-Host "WR1 md=$mdPathLocal linhas=$($linesLocal.Count) tipo=$($linesLocal.GetType().FullName)"
     [IO.File]::WriteAllLines($mdPathLocal, $linesLocal, (New-Object Text.UTF8Encoding $false))
     Write-Host "WR2 md gravado"
-    $jsonText = (@($results) | ConvertTo-Json -Depth 4)
+    $jsonText = ($results.ToArray() | ConvertTo-Json -Depth 4)
     Write-Host "WR3 json tipo=$(if ($null -eq $jsonText) { 'null' } else { $jsonText.GetType().FullName })" 
     if ($null -eq $jsonText) { $jsonText = "[]" }
     [IO.File]::WriteAllText($jsonPathLocal, [string]$jsonText, (New-Object Text.UTF8Encoding $false))
@@ -385,6 +400,7 @@ foreach ($entry in $data.pedidos) {
                     }
                     "file" {
                         $file = Join-Path $entryDir ([string]$step.nome)
+                        New-Item -ItemType Directory -Force -Path (Split-Path $file) | Out-Null
                         [IO.File]::WriteAllText($file, [string]$step.texto, (New-Object Text.UTF8Encoding $false))
                     }
                     "edge" {
@@ -393,8 +409,25 @@ foreach ($entry in $data.pedidos) {
                         $p = Start-Process "msedge.exe" -ArgumentList $urls -PassThru
                         $startedPids.Add([int]$p.Id)
                         $w = Wait-Window "msedge" "" 20
-                        if ($w) { Focus-Window $w.Hwnd }
                         Start-Sleep -Seconds 2
+                        # O Windows pode recusar trazer a janela para a frente (o icone so pisca): clica nela, como a pessoa.
+                        if ($w) { Focus-Window $w.Hwnd; if ((Foreground-Window).Process -ne "msedge") { Click-WindowCenter $w.Hwnd } }
+                    }
+                    "folder" {
+                        # Uma pasta so com os arquivos do pedido, aberta no Explorador. A barra de tarefas tambem e do explorer: a janela na
+                        # frente e conferida por ela mesma, e trazida com um clique no titulo quando o Windows nao deixa de outro jeito.
+                        Start-Process "explorer.exe" -ArgumentList "`"$(Join-Path $entryDir "$id-pasta")`""
+                        $w = Wait-Window "explorer" "$id-pasta" 15
+                        if ($w) { Focus-Window $w.Hwnd; if ((Foreground-Window).Hwnd -ne $w.Hwnd) { $detail += "a pasta nao estava na frente; clique no titulo"; Click-WindowTitle $w.Hwnd } }
+                        if ($w -and (Foreground-Window).Hwnd -ne $w.Hwnd) { $detail += "a pasta NAO ficou na frente" }
+                        Start-Sleep -Seconds 1
+                    }
+                    "recycle" {
+                        # Um arquivo de teste na Lixeira, para ela nao estar vazia.
+                        Add-Type -AssemblyName Microsoft.VisualBasic
+                        $file = Join-Path $entryDir ([string]$step.nome)
+                        [IO.File]::WriteAllText($file, "arquivo de teste da bateria", (New-Object Text.UTF8Encoding $false))
+                        [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($file, "OnlyErrorDialogs", "SendToRecycleBin")
                     }
                     "calc" {
                         $p = Start-Process "calc.exe" -PassThru
@@ -436,6 +469,7 @@ foreach ($entry in $data.pedidos) {
         # medidas antes (depois da cena, antes do pedido): o delta das janelas conta a partir daqui
         $setupWins = @(Get-WindowSnapshot)
         $fgBefore = Foreground-Window
+        $detail += "na frente antes do pedido: $($fgBefore.Process)"
         $edgeWinBefore = @(Get-WindowSnapshot | Where-Object { $_.Process -eq "msedge" }) | Select-Object -Last 1
         $tabsBefore = $null; $scrollBefore = $null; $titleScrollBefore = $null; $landmarksBefore = $null
         $allTabsBefore = Get-AllEdgeTabCount
@@ -475,15 +509,18 @@ foreach ($entry in $data.pedidos) {
         $tp = 0; [void][Bat.Win32]::GetWindowThreadProcessId($targetHwnd, [ref]$tp); $targetProc = Get-ProcessNameOf $tp
         $stealBack = @($targetProc -in @("notepad", "msedge", "CalculatorApp", "win32calc"))
         $fgDuringProcess = $null
+        $lostFront = @{}
         $deadline = (Get-Date).AddSeconds($timeoutSec + 60)
         $exited = $false
         while ((Get-Date) -lt $deadline) {
             $appProc.Refresh()
-            if ($appProc.HasExited) { $exited = $true; break }
+            # O app instalado e de janela: o conhost sai logo e ele continua sozinho ate gravar o relatorio.
+            if ($appProc.HasExited -and -not (Get-AppProcesses)) { $exited = $true; break }
             $fgNowPid = 0; $fgNow = [Bat.Win32]::GetForegroundWindow()
             [void][Bat.Win32]::GetWindowThreadProcessId($fgNow, [ref]$fgNowPid)
             $fgNowProc = Get-ProcessNameOf $fgNowPid
-            if ($fgNowProc -in @("WindowsTerminal", "conhost", "OpenConsole", "VersaillesWinApp", "powershell", "pwsh", "cmd")) {
+            if ($fgNowProc -in @("WindowsTerminal", "conhost", "OpenConsole", "VersaillesWinApp", "Versailles", "powershell", "pwsh", "cmd")) {
+                $lostFront[$fgNowProc] = 1 + $lostFront[$fgNowProc]
                 if ($stealBack -and $targetHwnd -ne [IntPtr]::Zero) { [void][Bat.Win32]::SetForegroundWindow($targetHwnd) }
             } elseif ($fgNowProc) { $fgDuringProcess = $fgNowProc }
             Start-Sleep -Milliseconds 700
@@ -491,9 +528,11 @@ foreach ($entry in $data.pedidos) {
         if (-not $exited) {
             Get-CimInstance Win32_Process -Filter "ParentProcessId=$($appProc.Id)" -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
             Stop-Process -Id $appProc.Id -Force -ErrorAction SilentlyContinue
+            Get-AppProcesses | Stop-Process -Force -ErrorAction SilentlyContinue
             $detail += "app nao terminou no tempo; encerrado pelo pid $($appProc.Id)"
         }
 
+        foreach ($name in $lostFront.Keys) { $detail += "a frente ficou com $name em $($lostFront[$name]) leituras" }
         $reportPath = Join-Path $reportDir "result.json"
         $report = $null
         if (Test-Path $reportPath) {
@@ -557,8 +596,10 @@ foreach ($entry in $data.pedidos) {
                     }
                     "windowCountDelta" {
                         $proc = [string]$ex.process
-                        $now = @($afterWins | Where-Object { $_.Process -eq $proc }).Count
-                        $base = @($setupWins | Where-Object { $_.Process -eq $proc }).Count
+                        # A calculadora classica (Windows Server) conta como a moderna.
+                        $procs = if ($proc -eq "CalculatorApp") { @("CalculatorApp", "win32calc") } else { @($proc) }
+                        $now = @($afterWins | Where-Object { $_.Process -in $procs }).Count
+                        $base = @($setupWins | Where-Object { $_.Process -in $procs }).Count
                         Add-Expect "janelas de $proc ($($now-$base))" (($now - $base) -eq [int]$ex.value) "delta $($now-$base), esperado $($ex.value)"
                     }
                     "windowTitleContains" {
@@ -697,7 +738,8 @@ foreach ($entry in $data.pedidos) {
                         $w = $afterWins | Where-Object { $_.Process -eq "notepad" } | Select-Object -Last 1
                         $clip = ""
                         if ($w) {
-                            Focus-Window $w.Hwnd; Click-WindowCenter $w.Hwnd
+                            # Sem clicar: um clique no texto desfaz a selecao que se quer conferir.
+                            Focus-Window $w.Hwnd
                             [System.Windows.Forms.SendKeys]::SendWait("^{c}"); Start-Sleep -Milliseconds 400
                             try { $clip = [string](Get-Clipboard -Raw) } catch { }
                         }

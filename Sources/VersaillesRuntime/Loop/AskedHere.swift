@@ -236,6 +236,14 @@ struct AskedHere {
         }
         return step.scene.targetName.map { isCalled(Self.words($0)) } == true
             || id.flatMap { ItemButtonFinder(before).item(holding: $0) }.map { isCalled($0.words) } == true
+            // Pressed by its place, only its own words say what it was: the line around it has other things to press.
+            || id == nil && !isMedia && at.flatMap { Self.thing(under: $0, on: before) }.map { isCalled(Self.words(of: $0)) } == true
+    }
+
+    /// The smallest thing to press there.
+    private static func thing(under point: Point, on screen: AccessibilitySnapshot) -> ScreenElement? {
+        func area(_ element: ScreenElement) -> Double { element.frame.map { $0.size.width * $0.size.height } ?? 0 }
+        return screen.elements.filter { pressed.contains($0.role) && $0.frame?.contains(point) == true }.min { area($0) < area($1) }
     }
 
     /// For the round after a step that would leave the screen.

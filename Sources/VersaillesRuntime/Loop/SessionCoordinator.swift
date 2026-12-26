@@ -619,6 +619,8 @@ public actor SessionCoordinator {
     private var earlyRound: (call: EarlyPlannerRound, turn: UInt64)?
     /// The last step of this turn that ran, and whether the screen changed with it (`RepeatedStepGuard`).
     private var lastStepChangedScreen = true
+    /// Where its text was read back, when it wrote one (`SeenDone`).
+    private var lastStepWrittenField: ScreenElement?
     /// The last journal entry when the current turn began; nil when the journal was empty. What the planner is
     /// shown as done is only what came after it (`currentTurnHistory`).
     private var turnJournalBaseline: UUID?
@@ -5108,6 +5110,8 @@ public actor SessionCoordinator {
         let soundIsAllItAsks = PlaybackRequest.asksOnlyToPlay(transcript.text)
         // For one thing of this screen, the press on it is the end, and no step leaves the screen.
         let here = onlyAnswer == nil ? askedHere(transcript, executedSteps) : nil
+        // What the words ask, part by part, when the grammar reads all of it: seen done, no round is asked only to hear so.
+        let parts = onlyAnswer == nil && soundBefore == nil ? (dependencies.router as? any RequestReading)?.seenDone(transcript) : nil
         var pressesForNothing = 0
         // What was asked for was pressed, and the screen changed with it.
         var isOpen = turnPressOpened
@@ -5529,10 +5533,11 @@ public actor SessionCoordinator {
                             await finishPlaying(round: iteration, generation: generation)
                             return .turnOver
                         }
-                        let isTheAct = here.map { here in
-                            step.origin == .planner && screenBeforeStep.map { here.request.isIt(
-                                .init(action: step.action, scene: scene(of: step.action, on: currentObservation), changedScreen: false, round: iteration), on: $0) } == true
-                        } == true
+                        let act = here == nil && parts == nil || step.origin != .planner ? nil : screenBeforeStep.map { screen in
+                            (screen, RepeatedStepGuard.Worked(action: step.action, scene: scene(of: step.action, on: currentObservation), changedScreen: false, round: iteration))
+                        }
+                        let isTheAct = act.map { here?.request.isIt($1, on: $0) == true } == true
+                        let mayBeTheLast = act.map { parts?.mayBeTheLast($1, on: $0) == true } == true
                         let mayStartTheMedia = isTheAct || mayStartTheMedia(step.action)
                         let copiesBeforeStep = step.origin == .planner && EndCheck.copies(step.action) ? dependencies.clipboardChanges?() : nil
                         // So much forward or back counts from where the media is, and this step may move it: the bar that comes up later would do
@@ -5551,8 +5556,8 @@ public actor SessionCoordinator {
                             next: answer.flatMap { answer in
                                 // After a click of a request to play, the answer is held until the wait for the sound is over,
                                 // and dropped with the request if it plays.
-                                // Nor after the press that is all that was asked for.
-                                mayAskAhead(after: step, continueCalls: continueCalls) && onlyAnswer == nil && !isTheAct ? NextRoundAhead(
+                                // Nor after the press that is all that was asked for, or the last part of what was.
+                                mayAskAhead(after: step, continueCalls: continueCalls) && onlyAnswer == nil && !isTheAct && !mayBeTheLast ? NextRoundAhead(
                                     transcript: transcript, step: step, round: iteration + 1,
                                     executedSteps: doneBefore + 1, turnDeadline: turnDeadline, generation: generation,
                                     answer: answer, taken: stepsTaken
@@ -5856,6 +5861,15 @@ public actor SessionCoordinator {
             if !sawTerminal, !shouldReplan, unreadableLines.isEmpty,
                RepeatedStepGuard.onlyRepeatsAKey(worked, round: iteration, request: transcript.text) {
                 diagnose("planner round=\(iteration) the same key alone again; turn finished")
+                sawTerminal = true
+            }
+
+            // The model wrote no `done`, and none is needed: it ends as if it had.
+            if !sawTerminal, !shouldReplan, unreadableLines.isEmpty, actedThisAnswer, untoldRefusal == nil, unrecoveredFailure == nil,
+               pendingPlannerNote == nil, parts?.isDone(.init(
+                   local: turnLocalSteps, worked: worked, written: lastStepWrittenField, opened: turnOpenedApplication,
+                   before: screenBeforeLastActed, now: currentObservation?.snapshot)) == true, doubt(.done, ends, worked: worked) == nil {
+                diagnose("planner round=\(iteration) every part of the request was seen done; turn finished")
                 sawTerminal = true
             }
 
@@ -7402,6 +7416,7 @@ public actor SessionCoordinator {
         let observationBefore = currentObservation
         turnScenes[step.id] = scene(of: step.action, element: resolvedElement, on: observationBefore)
         lastStepChangedScreen = true
+        lastStepWrittenField = executionResult.writtenField
         executedSteps += 1
         noteTurnLocalProgress(step: step, result: executionResult, frontApplication: gateContext.focusedApp)
         if executionResult.outcome == .success {

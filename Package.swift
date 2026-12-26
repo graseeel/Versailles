@@ -256,6 +256,13 @@ targets += [
 ]
 #endif
 
+// CI only. A kept build must look at the content of the files, not at their dates: a checkout gives every file a new date.
+if Context.environment["VERSAILLES_KEPT_BUILD"] == "1" {
+    for target in targets {
+        target.swiftSettings = (target.swiftSettings ?? []) + [.unsafeFlags(["-enable-incremental-file-hashing"])]
+    }
+}
+
 let package = Package(
     name: "Versailles",
     platforms: [.macOS(.v14)],
@@ -268,6 +275,14 @@ let package = Package(
     ],
     targets: targets
 )
+
+// CI only. The tests spend most of their time inside VersaillesCore, and without optimization it is several times slower.
+// The asserts stay on. The app and a local `swift test` never set this variable.
+if Context.environment["VERSAILLES_FAST_TESTS"] == "1" {
+    for target in package.targets where target.name == "VersaillesCore" {
+        target.swiftSettings = (target.swiftSettings ?? []) + [.unsafeFlags(["-O", "-assert-config", "Debug"])]
+    }
+}
 
 #if os(macOS)
 package.products += [

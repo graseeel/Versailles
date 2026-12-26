@@ -12,6 +12,8 @@ import VersaillesTestSupport
 private actor PauseTranscriber: ParakeetTranscribing {
     private(set) var calls: [Int] = []
     private(set) var cancelledCalls = 0
+    /// Set as soon as a held call is cancelled, before it is released.
+    let heldCallCancelled = Locked(false)
     private let held: Set<Int>
     private let failing: Set<Int>
     private let empty: Set<Int>
@@ -37,7 +39,11 @@ private actor PauseTranscriber: ParakeetTranscribing {
         mostAtOnce = max(mostAtOnce, running)
         defer { running -= 1 }
         if cost > .zero { try await clock.sleep(for: cost) }
-        if held.contains(index) { await withCheckedContinuation { gates[index] = $0 } }
+        if held.contains(index) {
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { gates[index] = $0 }
+            } onCancel: { [heldCallCancelled] in heldCallCancelled.value = true }
+        }
         if Task.isCancelled { cancelledCalls += 1; throw CancellationError() }
         if failing.contains(index) { throw VersaillesError.providerUnavailable("test") }
         return (empty.contains(index) ? "" : "texto de \(samples.count / 1_600)", 0.9)
@@ -52,16 +58,20 @@ private actor FixedTranscriber: ParakeetTranscribing {
     let text: String
     private(set) var calls = 0
     init(text: String) { self.text = text }
+    /// The confidence is how much audio it was given, so a partial says which reading it came from.
     func transcribe(_ samples: [Float]) async throws -> (text: String, confidence: Double?) {
         calls += 1
-        return (text, 0.9)
+        return (text, Double(samples.count))
     }
 }
 
-/// Whether each partial said the person paused.
-private actor Published {
-    private(set) var marks: [Bool] = []
-    func add(_ mark: Bool) { marks.append(mark) }
+/// Alive until the audio that carried it has no reading on the way: a `Task {}` takes the task-local values of whoever
+/// makes it and lets them go when it ends, so the session's reading holds this, and so does one it starts right after.
+private final class Unread: Sendable {
+    @TaskLocal static var audio: Unread?
+    private let over: Locked<Bool>
+    init(_ over: Locked<Bool>) { self.over = over }
+    deinit { over.value = true }
 }
 
 @Suite("Parakeet pause partials", .timeLimit(.minutes(5)))
@@ -115,6 +125,13 @@ struct ParakeetPauseTests {
         var all: [Transcript] = []
         for try await item in session.transcripts { all.append(item) }
         return all
+    }
+
+    /// Appends, and waits until whatever that audio had read is back in the session, published or not.
+    private func hear(_ chunk: AudioChunk, in session: ParakeetSpeechSession) async throws {
+        let over = Locked(false)
+        try await Unread.$audio.withValue(Unread(over)) { try await session.append(chunk) }
+        await pollWhile(every: .milliseconds(1)) { !over.value }
     }
 
     private func waitForCalls(_ count: Int, _ transcriber: PauseTranscriber) async {
@@ -236,7 +253,7 @@ struct ParakeetPauseTests {
         try await pause(2, &sound, to: session)
         await pollWhile(every: .milliseconds(2)) { await !transcriber.isHeld(0) }
         let ending = Task { try await session.finishInput() }
-        for _ in 0..<50 { await Task.yield() }
+        await pollWhile(every: .milliseconds(2)) { !transcriber.heldCallCancelled.value }
         await transcriber.release(0)
         try await ending.value
         await session.cancel()
@@ -296,18 +313,10 @@ struct ParakeetPauseTests {
     @Test func withLoudMusicTheAudioIsReadTwiceASecondAndNothingIsMarkedWhileTheWordsChange() async throws {
         let transcriber = PauseTranscriber(), session = session(transcriber)
         var sound = Sound(voice: 0.12, background: 0.06)
-        for tenth in 1...30 {
-            try await session.append(sound.chunk(tenth % 10 < 6 ? sound.voice : nil))
-            if tenth >= 10, tenth % 5 == 0 { await settle(tenth / 5 - 1, transcriber) }
-        }
+        for tenth in 1...30 { try await hear(sound.chunk(tenth % 10 < 6 ? sound.voice : nil), in: session) }
         let all = try await finish(session)
         #expect(await transcriber.calls == [16_000, 24_000, 32_000, 40_000, 48_000, 48_000])
         #expect(all.allSatisfy { !$0.endsSegment })
-    }
-
-    private func settle(_ calls: Int, _ transcriber: PauseTranscriber) async {
-        await waitForCalls(calls, transcriber)
-        for _ in 0..<50 { await Task.yield() }
     }
 
     /// The music goes on at the same level after the voice stops: only the words tell. First read at 1 s.
@@ -316,17 +325,14 @@ struct ParakeetPauseTests {
         let transcriber = FixedTranscriber(text: text)
         let session = ParakeetSpeechSession(locale: "pt-BR", format: Self.format, providerID: "parakeet-local", inference: transcriber,
                                             partials: .standard, clock: RecordingClock())
-        let published = Published()
-        let reader = Task { for try await item in session.transcripts where !item.isFinal { await published.add(item.endsSegment) } }
-        var sound = Sound(voice: 0.12, background: 0.06), marks: [Int] = []
-        for tenth in 1...50 {
-            try await session.append(sound.chunk(nil))
-            try await Task.sleep(for: .milliseconds(5))
-            if await published.marks.count(where: { $0 }) > marks.count { marks.append(tenth) }
-        }
+        var sound = Sound(voice: 0.12, background: 0.06)
+        for _ in 1...50 { try await hear(sound.chunk(nil), in: session) }
         await session.cancel()
-        try await reader.value
-        #expect(await published.marks == [false, true], "marked once, and music alone does not take it back")
+        var all: [Transcript] = []
+        for try await item in session.transcripts { all.append(item) }
+        #expect(all.map(\.endsSegment) == [false, true], "marked once, and music alone does not take it back")
+        // The tenths of audio in the reading that marked the pause.
+        let marks = all.filter(\.endsSegment).map { Int($0.confidence ?? 0) / 1_600 }
         #expect(marks.count == 1 && markedAt.contains(marks[0]), "\(marks)")
         #expect(await transcriber.calls <= 11, "words that stand still are read often for a moment, then once a second")
     }

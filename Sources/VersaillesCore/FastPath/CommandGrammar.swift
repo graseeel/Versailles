@@ -175,6 +175,10 @@ public struct CommandGrammar: Sendable {
 
     private func isComposite(_ words: [String]) -> Bool {
         guard words.count >= 5 else { return false }
+        // "abre as configurações de data e hora": one page of the Settings of Windows, not two requests.
+        if system == .windows, (1...2).contains(where: {
+            FastPathConfig.windowsSettingsPage(named: words[$0...].joined(separator: " ")) != nil
+        }) { return false }
         // "abre o Safari e digita ..." / "open Safari and type ..."
         for index in words.indices where words[index] == "e" || words[index] == "and" {
             let before = words[..<index]
@@ -630,6 +634,13 @@ public struct CommandGrammar: Sendable {
         // An address: "abre o site example.com", "abre example.com". Only the web opens; a scheme that is
         // not http or https is refused with a sentence.
         if isOpen, let address = addressMatch(rest: rest, original: originalObject) { return address }
+
+        // "abre as configurações do wi-fi": that page of the Settings of Windows, by the name it was asked for.
+        if system == .windows, FastPathConfig.windowsSettingsPage(named: object) != nil,
+           appResolver?.resolveApplication(named: "Settings") != nil {
+            let written = originalObject.flatMap { FastPathConfig.windowsSettingsPage(named: $0) == nil ? nil : $0 }
+            return .local([.openApplication(name: written ?? object)])
+        }
 
         // "abre o site da X", "a página do X", "the X website": a site by its name, never an app of that name.
         if let site = siteNamed(rest: rest, object: object) { return site }

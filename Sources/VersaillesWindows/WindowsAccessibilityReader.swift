@@ -301,6 +301,15 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         })
     }
 
+    /// The heading of the page that the Settings of Windows 11 show in `window`, as "Sistema > Som". Nil while there is none, and always
+    /// on Windows 10, whose Settings have no such trail.
+    static func settingsHeading(in window: HWND) -> String? {
+        guard let json = string(from: versailles_uia_snapshot_for_window(UInt(bitPattern: window), 200, 0, 32, 0, 0)),
+              let reading = try? JSONDecoder().decode(SnapshotJSON.self, from: Data(json.utf8)) else { return nil }
+        let trail = reading.elements.filter { $0.className.hasSuffix(".BreadcrumbBarItem") }.map(\.name)
+        return trail.isEmpty ? nil : trail.joined(separator: " > ")
+    }
+
     static func elements(ofReading json: String, app: AppRef) -> [ScreenElement] {
         elementsInSight(ofReading: json, app: app)?.map(\.element) ?? []
     }

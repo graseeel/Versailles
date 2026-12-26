@@ -752,7 +752,7 @@
     {
       "id": "configuracoes-wifi",
       "pedido": "abre as configurações do wi-fi",
-      "needsModel": true,
+      "needsModel": false,
       "timeoutSec": 45,
       "expect": [
         {

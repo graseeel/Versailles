@@ -83,6 +83,7 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
             if let shell = GetShellWindow() { _ = GetWindowThreadProcessId(shell, &pid) }
             return processAppRef(pid: Int32(bitPattern: pid), fallbackName: "explorer")
         }
+        if FastPathConfig.windowsSettingsPages.values.contains(application) { return try await open(settingsPage: application) }
         guard let resolved = resolveApplication(application) else {
             throw VersaillesError.invalidInput(ApplicationOpenFailure.notFoundReason(application))
         }
@@ -102,6 +103,57 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
                 ApplicationOpenFailure.launchFailedReason(resolved.displayName, detail: "\(operation) \(code)"))
         }
         return Self.reference(to: resolved, pid: await Self.awaitWindow(of: resolved, launched: pid, besides: before) ?? pid)
+    }
+
+    /// A page of the Settings. Windows says nothing when it has no such page (Wi-Fi, on a computer without it): the window stays as it was.
+    /// So a page has opened when the heading changes. When it does not, that page may be the one already there: seen from another, it changes.
+    func open(settingsPage page: String) async throws -> AppRef {
+        guard let settings = resolveApplication("Settings") else {
+            throw VersaillesError.invalidInput(ApplicationOpenFailure.notFoundReason("Settings"))
+        }
+        func failure(_ detail: String) -> VersaillesError {
+            .providerUnavailable(ApplicationOpenFailure.launchFailedReason(settings.displayName, detail: detail))
+        }
+        do {
+            // shortcut: the Settings of Windows 10 have no heading to read, so there the page is only asked for.
+            if ProcessInfo.processInfo.operatingSystemVersion.patchVersion < 22000 {
+                Self.letWhatOpensComeForward()
+                try shellExecute(page)
+            } else {
+                var hasOpened = false
+                if Self.heading(of: settings) != nil { hasOpened = try await changesHeading(of: settings, to: page) }
+                if !hasOpened {
+                    let network = "ms-settings:network-status"
+                    _ = try await changesHeading(of: settings, to: page == network ? "ms-settings:display" : network)
+                    hasOpened = try await changesHeading(of: settings, to: page)
+                }
+                guard hasOpened else { throw failure("Windows did not show \(page)") }
+            }
+        } catch let VersaillesError.system(operation, code) {
+            throw failure("\(operation) \(code)")
+        }
+        guard let pid = await Self.awaitWindow(of: settings, launched: 0, besides: []) else { throw failure("no window") }
+        return Self.reference(to: settings, pid: pid)
+    }
+
+    private static func heading(of settings: ResolvedApplication) -> String? {
+        openWindow(of: settings).flatMap { WindowsAccessibilityReader.settingsHeading(in: $0.handle) }
+    }
+
+    /// Whether another heading comes, and stays, after `page` is asked for.
+    private func changesHeading(of settings: ResolvedApplication, to page: String) async throws -> Bool {
+        let before = Self.heading(of: settings)
+        Self.letWhatOpensComeForward()
+        try shellExecute(page)
+        let started = ContinuousClock.now
+        var last: String?
+        while ContinuousClock.now - started < .seconds(3) {
+            try await Task.sleep(for: .milliseconds(100))
+            let now = Self.heading(of: settings)
+            if let now, now != before, now == last { return true }
+            last = now
+        }
+        return false
     }
 
     private static func foldersOpen() -> [WindowInfo] { applicationWindows().filter { windowClass($0.handle) == "CabinetWClass" } }

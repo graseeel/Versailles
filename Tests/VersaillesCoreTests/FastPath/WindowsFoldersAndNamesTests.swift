@@ -222,18 +222,64 @@ struct WindowsFoldersAndNamesTests {
         #expect(mac.clarification == nil)
     }
 
-    /// The Settings of Windows have a page for each thing, and "as configurações do wi-fi" names one of them, no application.
-    @Test("The settings of something go on to the model on Windows; on the Mac they are as before", arguments: [
-        "abre as configurações do wi-fi", "abre as configurações de bluetooth", "abre as configurações de som",
-        "abre as configurações da tela", "abre os ajustes de som", "abre a configuração do mouse",
-        "open the display settings", "open the wi-fi settings", "open bluetooth settings",
+    /// The Settings of Windows have a page for each thing: "as configurações do wi-fi" opens it, with no model asked.
+    @Test("The settings of something open its page on Windows; on the Mac they are as before", arguments: [
+        ("abre as configurações do wi-fi", "network-wifi"), ("open the wi-fi settings", "network-wifi"), ("abre a configuração do wifi", "network-wifi"),
+        ("abre as configurações de rede", "network-status"), ("abre as configurações de internet", "network-status"),
+        ("open the network settings", "network-status"),
+        ("abre as configurações de bluetooth", "bluetooth"), ("open bluetooth settings", "bluetooth"),
+        ("abre as configurações de som", "sound"), ("abre os ajustes de som", "sound"), ("open the sound settings", "sound"),
+        ("abre as configurações da tela", "display"), ("open the display settings", "display"),
+        ("abre as configurações de impressoras", "printers"), ("abre as configurações da impressora", "printers"), ("open printer settings", "printers"),
+        ("abre as configurações de atualização do windows", "windowsupdate"), ("open the windows update settings", "windowsupdate"),
+        ("abre as configurações de energia", "powersleep"), ("abre as configurações da bateria", "powersleep"),
+        ("open the power settings", "powersleep"), ("open the battery settings", "powersleep"),
+        ("abre as configurações de notificações", "notifications"), ("open notification settings", "notifications"),
+        ("abre as configurações de data e hora", "dateandtime"), ("open the date and time settings", "dateandtime"),
+        ("abre as configurações de aplicativos", "appsfeatures"), ("open the apps settings", "appsfeatures"),
+        ("abre as configurações de armazenamento", "storagesense"), ("open the storage settings", "storagesense"),
+        ("abre as configurações de personalização", "personalization"), ("open personalization settings", "personalization"),
+        ("abre as configurações do papel de parede", "personalization-background"), ("open the wallpaper settings", "personalization-background"),
+        ("abre a configuração do mouse", "mousetouchpad"), ("open the mouse settings", "mousetouchpad"),
+        ("abre as configurações do teclado", "easeofaccess-keyboard"), ("open the keyboard settings", "easeofaccess-keyboard"),
+        ("abre as configurações de idioma", "regionlanguage"), ("open the language settings", "regionlanguage"),
+        ("por favor, abre as configurações do Wi-Fi, por favor", "network-wifi"),
     ])
-    func settingsOfSomething(text: String) {
+    func settingsPages(text: String, page: String) {
+        let decision = evaluate(text, apps: windows)
+        guard decision.route == .local, decision.actions.count == 1, case let .openApplication(name) = decision.actions[0] else {
+            Issue.record("\(text): \(decision.route) \(decision.actions)")
+            return
+        }
+        #expect(!name.contains("ms-settings") && FastPathConfig.windowsSettingsPage(named: name) == "ms-settings:" + page, "\(text): \(name)")
+        let mac = evaluate(text, system: .mac, apps: MacCatalogApps())
+        #expect(!mac.actions.contains { if case .openApplication = $0 { true } else { false } }, "\(text) on the Mac: \(mac.actions)")
+    }
+
+    @Test("Any other settings go on to the model on Windows", arguments: [
+        "abre as configurações do Chrome", "abre as configurações do Spotify", "abre as configurações do som do Zoom",
+        "open the Chrome settings", "open the Zoom sound settings", "abre as configurações do meu wi-fi",
+    ])
+    func settingsOfSomethingElse(text: String) {
         let decision = evaluate(text, apps: windows)
         #expect(decision.route == .decision && decision.reason == .unresolvedTarget && decision.actions.isEmpty && decision.clarification == nil,
                 "\(text): \(decision.route) \(decision.actions) \(String(describing: decision.clarification))")
-        let mac = evaluate(text, system: .mac, apps: MacCatalogApps())
-        guard case .applicationNotFound = mac.clarification else { Issue.record("\(text) on the Mac: \(mac.route) \(mac.actions)"); return }
+    }
+
+    @Test("What only mentions a page, or its address, opens none", arguments: [
+        "desliga o bluetooth", "liga o wi-fi", "abre o bluetooth", "fecha as configurações do wi-fi", "abre ms-settings:bluetooth",
+        "não abre as configurações do wi-fi", "o que são as configurações do wi-fi?",
+    ])
+    func noSettingsPage(text: String) {
+        let actions = evaluate(text, apps: windows).actions
+        #expect(!actions.contains { if case let .openApplication(name) = $0 { FastPathConfig.windowsSettingsPage(named: name) != nil } else { false } },
+                "\(text): \(actions)")
+    }
+
+    @Test("With no Settings in the catalog no page opens")
+    func settingsPageWithoutTheSettings() {
+        let none = WindowsCatalogApps(entries: WindowsCatalogApps.standard.filter { $0.display != "Settings" })
+        #expect(evaluate("abre as configurações do wi-fi", apps: none).actions.isEmpty)
     }
 
     @Test("The settings by themselves open, and a program that is not there is still named", arguments: [HostSystem.windows, .mac])

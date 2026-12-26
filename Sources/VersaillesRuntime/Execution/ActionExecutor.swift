@@ -860,9 +860,10 @@ public struct ActionExecutor: Sendable {
     /// The identity to open for `name`: the installed application the catalog knows by it, else the running
     /// application whose bundle identifier it is (a system app the catalog does not list is still there to be
     /// brought forward). Anything else is refused: a name is never handed to the system to guess. The folders that Windows knows by a name of
-    /// its own ("shell:Downloads") are in no catalog, and only the ones of the table are opened.
+    /// its own ("shell:Downloads") are in no catalog, and only the ones of the table are opened; so are the pages of its Settings.
     private func applicationIdentifier(for name: String) async throws -> String {
         if system == .windows, FastPathConfig.windowsSystemFolders.values.contains(name) { return name }
+        if system == .windows, let page = FastPathConfig.windowsSettingsPage(named: name) { return page }
         guard let applicationResolver else { return name }
         if let resolved = applicationResolver.resolveExactApplication(named: name) { return resolved.bundleID }
         let running = try await applications.runningApplications()

@@ -103,7 +103,7 @@ public struct HTTPFailureReportSender: FailureReportSending {
         self.timeout = timeout
     }
 
-    /// Creates a sender whose URLSession cannot reuse cookies, cache or credential storage.
+    /// Creates a sender whose connection cannot reuse cookies, cache or credential storage.
     public init(
         endpoint: URL,
         maximumPackageBytes: Int = defaultMaximumPackageBytes,
@@ -214,6 +214,9 @@ public struct HTTPFailureReportSender: FailureReportSending {
     }
 
     private static func sendWithoutAmbientCredentials(_ request: HTTPRequest) async throws -> HTTPResponse {
+        #if os(Windows)
+        return try await WindowsHTTPSession().send(request, redirects: .refuse)
+        #else
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.httpCookieStorage = nil
@@ -242,5 +245,6 @@ public struct HTTPFailureReportSender: FailureReportSending {
             headers[String(describing: key)] = String(describing: value)
         }
         return HTTPResponse(statusCode: httpResponse.statusCode, headers: headers, body: data)
+        #endif
     }
 }

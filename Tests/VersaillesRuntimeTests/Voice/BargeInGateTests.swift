@@ -146,13 +146,13 @@ struct BargeInGateTests {
 }
 
 @Suite("VoiceEndpointingConfiguration · measurement overrides (#28)")
-struct VoiceEndpointingConfigurationOverrideTests {
-    private func defaults() -> UserDefaults {
-        let name = "barge-in-tests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: name)!
-        defaults.removePersistentDomain(forName: name)
-        return defaults
-    }
+final class VoiceEndpointingConfigurationOverrideTests {
+    private let name = "barge-in-tests-\(UUID().uuidString)"
+
+    /// On Windows the settings are a file in the profile of who runs the tests.
+    deinit { UserDefaults.standard.removePersistentDomain(forName: name) }
+
+    private func defaults() -> UserDefaults { UserDefaults(suiteName: name)! }
 
     @Test func nothingSavedIsTheDefault() {
         #expect(VoiceEndpointingConfiguration.load(from: defaults()) == .default)

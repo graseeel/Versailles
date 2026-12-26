@@ -1,16 +1,25 @@
-import Darwin
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+#if canImport(Network)
 import Network
-import Security
+#endif
 import Testing
 import VersaillesCore
 import VersaillesPlatform
 import VersaillesProviders
 import VersaillesRuntime
 import VersaillesTestSupport
+#if canImport(VersaillesMac)
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 
-@Suite("Sign in with ChatGPT on the Mac", .timeLimit(.minutes(5)))
+/// The sign-in of the app, on either system. What talks to the system for the tests is in `SignInTestSupport.swift` and in
+/// `WindowsSignInTestSupport.swift`.
+@Suite("Sign in with ChatGPT in the app", .timeLimit(.minutes(5)))
 @MainActor
 struct ChatGPTSignInFlowTests {
     private let secrets = InMemorySecretStore()
@@ -43,41 +52,30 @@ struct ChatGPTSignInFlowTests {
     }
 
     @Test func rsaKeysBelow2048BitsAreRejectedEvenWithAValidSignature() throws {
-        // Generate a real 1024-bit RSA keypair and prove Security.framework itself accepts the
-        // signature, so only the RFC 7518 §3.3 2048-bit floor makes RS256.isValid reject it.
-        var failure: Unmanaged<CFError>?
-        let weakAttrs = [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeySizeInBits: 1024] as CFDictionary
-        let weakPrivate = try #require(SecKeyCreateRandomKey(weakAttrs, &failure))
-        let weakPublic = try #require(SecKeyCopyPublicKey(weakPrivate))
-        let weakDER = try #require(SecKeyCopyExternalRepresentation(weakPublic, &failure)) as Data
-        let (weakModulus, weakExponent) = try parsePKCS1PublicKey(weakDER)
-        #expect(weakModulus.drop { $0 == 0 }.count == 128)
+        // A real 1024-bit keypair whose signature the system itself accepts, so only the RFC 7518 §3.3
+        // 2048-bit floor makes RS256.isValid reject it.
+        let weak = try TestRSAKey(bits: 1024)
+        #expect(weak.modulus.drop { $0 == 0 }.count == 128)
         let message = Data("header.payload".utf8)
-        let weakSig = try #require(SecKeyCreateSignature(
-            weakPrivate, .rsaSignatureMessagePKCS1v15SHA256, message as CFData, &failure
-        )) as Data
-        #expect(SecKeyVerifySignature(weakPublic, .rsaSignatureMessagePKCS1v15SHA256, message as CFData, weakSig as CFData, nil))
-        #expect(!RS256.isValid(message, weakSig, ChatGPTSigningKey(modulus: weakModulus, exponent: weakExponent)))
+        let weakSignature = try weak.sign(message)
+        #expect(SignInSystem.isRS256Signature(
+            weakSignature, of: message, modulus: Data(weak.modulus.drop { $0 == 0 }), exponent: weak.exponent))
+        #expect(!RS256.isValid(message, weakSignature, ChatGPTSigningKey(modulus: weak.modulus, exponent: weak.exponent)))
 
         // A real 2048-bit key (including a leading zero byte) is accepted.
-        let strongAttrs = [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeySizeInBits: 2048] as CFDictionary
-        let strongPrivate = try #require(SecKeyCreateRandomKey(strongAttrs, &failure))
-        let strongPublic = try #require(SecKeyCopyPublicKey(strongPrivate))
-        let strongDER = try #require(SecKeyCopyExternalRepresentation(strongPublic, &failure)) as Data
-        let (strongModulus, strongExponent) = try parsePKCS1PublicKey(strongDER)
-        #expect(strongModulus.drop { $0 == 0 }.count == 256)
-        let strongSig = try #require(SecKeyCreateSignature(
-            strongPrivate, .rsaSignatureMessagePKCS1v15SHA256, message as CFData, &failure
-        )) as Data
-        let paddedModulus = Data([0x00]) + strongModulus
-        #expect(RS256.isValid(message, strongSig, ChatGPTSigningKey(modulus: paddedModulus, exponent: strongExponent)))
+        let strong = try TestRSAKey(bits: 2048)
+        #expect(strong.modulus.drop { $0 == 0 }.count == 256)
+        let padded = Data([0x00]) + strong.modulus
+        #expect(RS256.isValid(message, try strong.sign(message), ChatGPTSigningKey(modulus: padded, exponent: strong.exponent)))
     }
 
     @Test func listenerOnlyAcceptsLoopbackConnections() async throws {
         let listener = try LoopbackCallbackListener(path: "/auth/callback")
         defer { Task { await listener.close() } }
         let redirect = try #require(URL(string: try await listener.start()))
+        #if canImport(Network)
         #expect(listener.requiredLocalEndpoint == .hostPort(host: .ipv4(.loopback), port: .any))
+        #endif
         #expect(isListening(redirect))
 
         let port = try #require(listener.port)
@@ -223,7 +221,7 @@ struct ChatGPTSignInFlowTests {
     @Test func anIdleConnectionDoesNotBlockTheCallback() async throws {
         let openAI = try await FakeOpenAI()
         let browser = FakeBrowser()
-        var idle: Int32 = -1
+        var idle = -1
         let flow = makeFlow(openAI) { url in
             openAI.remember(url)
             // Browsers open spare connections that never send a request.
@@ -231,8 +229,86 @@ struct ChatGPTSignInFlowTests {
             return browser.visit(url) { $0 + "&code=c1&client_id=oaiapp_new" }
         }
         _ = try await flow.signIn()
-        #expect(idle >= 0)
-        close(idle)
+        try #require(idle >= 0)
+        closeSocket(idle)
+    }
+
+    @Test func theSecondReturnIsNotTaken() async throws {
+        let openAI = try await FakeOpenAI()
+        let browser = FakeBrowser()
+        let flow = makeFlow(openAI) { url in
+            openAI.remember(url)
+            return browser.visit(url, steps: [
+                { "/auth/callback?" + $0 + "&code=first&client_id=oaiapp_new" },
+                { "/auth/callback?" + $0 + "&code=second&client_id=oaiapp_new" },
+            ])
+        }
+        _ = try await flow.signIn()
+        let statuses = await browser.results()
+        #expect(statuses.first == 200)
+        #expect(statuses.count == 2 && statuses.last != 200)
+        let exchanges = openAI.transport.recordedRequests().filter { $0.url.path == "/api/accounts/oauth/token" }
+        #expect(exchanges.count == 1)
+        #expect(openAI.tokenFields["code"] == "first")
+    }
+
+    @Test(arguments: FakeOpenAI.Flaw.allCases)
+    func anIDTokenThatDoesNotCheckOutSignsNobodyIn(_ flaw: FakeOpenAI.Flaw) async throws {
+        let openAI = try await FakeOpenAI(flaw: flaw)
+        let browser = FakeBrowser()
+        let flow = makeFlow(openAI) { url in
+            openAI.remember(url)
+            return browser.visit(url) { $0 + "&code=c1&client_id=oaiapp_new" }
+        }
+        await #expect(throws: ChatGPTSignInError.invalidResponse) { try await flow.signIn() }
+        let session = ChatGPTSession(secretStore: secrets, transport: openAI.transport, gate: gate)
+        #expect(try await session.tokens() == nil)
+        #expect(try await session.account() == .signedOut(lastEmail: nil))
+        // The tokens that came are not left alive.
+        #expect(openAI.transport.recordedRequests().contains { $0.url.path == "/api/accounts/oauth/revoke" })
+    }
+
+    @Test func theReturnIsAGetOfTheCallbackPath() {
+        func read(_ line: String) -> CallbackHTTP.Reading {
+            CallbackHTTP.read(Data("\(line)\r\nHost: 127.0.0.1\r\n\r\n".utf8), path: "/auth/callback")
+        }
+        #expect(read("GET /auth/callback?state=a+b&code=c%2Bd HTTP/1.1")
+            == .callback([URLQueryItem(name: "state", value: "a b"), URLQueryItem(name: "code", value: "c+d")]))
+        for other in ["POST /auth/callback?state=a HTTP/1.1", "GET /auth/callback/x?state=a HTTP/1.1",
+                      "GET /other?state=a HTTP/1.1", "GET /auth/callback?state=a", "GET  HTTP/1.1"] {
+            #expect(read(other) == .notFound, "\(other)")
+        }
+        #expect(CallbackHTTP.read(Data("GET /auth/callback HTTP/1.1\r\n".utf8), path: "/auth/callback") == .incomplete)
+        // The address carries the one-time code: the answer keeps it out of caches and referrers.
+        let answer = String(decoding: CallbackHTTP.response(200, "ok"), as: UTF8.self)
+        #expect(answer.contains("\r\nCache-Control: no-store\r\n") && answer.contains("\r\nReferrer-Policy: no-referrer\r\n"))
+    }
+
+    @Test func aRequestLargerThanAnyReturnIsDropped() async throws {
+        let listener = try LoopbackCallbackListener(path: "/auth/callback")
+        let redirect = try #require(URL(string: try await listener.start()))
+        let connection = connectSocket(to: redirect)
+        try #require(connection >= 0)
+        // Headers that never end.
+        let endless = Data("GET /auth/callback HTTP/1.1\r\nX: ".utf8) + Data(repeating: 0x61, count: 20_000)
+        #expect(serverEnds(connection, after: endless))
+        closeSocket(connection)
+        await listener.close()
+    }
+
+    @Test func theReturnPageUsesTheFontOfTheSystem() {
+        #if canImport(Network)
+        let font = "-apple-system,sans-serif"
+        #else
+        let font = "'Segoe UI',sans-serif"
+        #endif
+        #expect(String(decoding: CallbackHTTP.response(200, ""), as: UTF8.self).contains("font:17px \(font);"))
+    }
+
+    @Test func theSignOutMessageNamesTheComputer() {
+        #expect(ChatGPTSignInModel.unconfirmedSignOut(on: .mac).contains("Mac"))
+        let windows = ChatGPTSignInModel.unconfirmedSignOut(on: .windows)
+        #expect(windows.contains("PC") && !windows.contains("Mac"))
     }
 
     // MARK: - Screen model
@@ -263,6 +339,24 @@ struct ChatGPTSignInFlowTests {
         #expect(model.message == nil)
     }
 
+    /// The person shuts the browser: nothing ever comes back, and only the deadline ends the wait.
+    @Test func aBrowserThatNeverComesBackEndsInAMessageAndTheButton() async throws {
+        let browser = FakeBrowser()
+        let clock = ManualClock()
+        let model = ChatGPTSignInModel(
+            secretStore: secrets, transport: try await FakeOpenAI().transport, gate: gate,
+            openBrowser: { url in browser.visit(url, steps: []) }, clock: clock
+        )
+        await model.load()
+        model.signIn()
+        await pollWhile { await clock.pendingCount == 0 }
+        await clock.advance(by: .seconds(300))
+        await model.settle()
+        #expect(model.phase == .signedOut(lastEmail: nil))
+        #expect(model.message == ChatGPTSignInError.timedOut.messagePtBR)
+        #expect(!isListening(try #require(browser.redirectURI)))
+    }
+
     @Test func modelReturnsToTheButtonAfterCancelling() async throws {
         let model = ChatGPTSignInModel(
             secretStore: secrets, transport: try await FakeOpenAI().transport, gate: gate, openBrowser: { _ in true }
@@ -273,6 +367,71 @@ struct ChatGPTSignInFlowTests {
         await model.settle()
         #expect(model.phase == .signedOut(lastEmail: nil))
         #expect(model.message == appText("Login cancelado.", "Sign-in canceled."))
+    }
+
+    @Test func wrongAccountKeepsAnotherAccountOfferedEvenWithoutASavedEmail() async throws {
+        let openAI = try await FakeOpenAI()
+        let browser = FakeBrowser()
+        let session = ChatGPTSession(secretStore: secrets, transport: openAI.transport, gate: gate)
+        try await session.save(ChatGPTRegistration(hostID: "urn:uuid:saved", clientID: "oaiapp_new", subject: "someone-else"))
+        let model = ChatGPTSignInModel(
+            secretStore: secrets, transport: openAI.transport, gate: gate,
+            openBrowser: { url in
+                openAI.remember(url)
+                return browser.visit(url) { $0 + "&code=c1&client_id=oaiapp_new" }
+            }
+        )
+        await model.load()
+        #expect(model.phase == .signedOut(lastEmail: nil))
+        #expect(!model.showsAnotherAccount)
+
+        model.signIn(newAccount: false)
+        await model.settle()
+        #expect(model.phase == .signedOut(lastEmail: nil))
+        #expect(model.showsAnotherAccount)
+        let shown = model.message ?? ""
+        #expect(shown.contains("Usar outra conta") || shown.contains("Use Another Account"))
+        #expect(!shown.lowercased().contains("saia") && !shown.lowercased().contains("sign out"))
+
+        let clock = ManualClock()
+        let cancelling = ChatGPTSignInModel(
+            secretStore: InMemorySecretStore(), transport: openAI.transport, gate: ChatGPTSessionGate(),
+            openBrowser: { _ in true }, clock: clock
+        )
+        await cancelling.load()
+        cancelling.signIn()
+        await pollWhile { await clock.pendingCount == 0 }
+        cancelling.cancel()
+        await cancelling.settle()
+        #expect(!cancelling.showsAnotherAccount)
+
+        model.signIn(newAccount: true)
+        await model.settle()
+        #expect(model.phase == .connected(email: "ana@example.com"))
+        #expect(!model.showsAnotherAccount)
+    }
+
+    @Test func wrongAccountWithASavedEmailAlsoNamesTheVisibleButton() async throws {
+        let openAI = try await FakeOpenAI()
+        let browser = FakeBrowser()
+        let session = ChatGPTSession(secretStore: secrets, transport: openAI.transport, gate: gate)
+        try await session.save(ChatGPTRegistration(hostID: "urn:uuid:saved", clientID: "oaiapp_new", subject: "someone-else", email: "old@example.com"))
+        let model = ChatGPTSignInModel(
+            secretStore: secrets, transport: openAI.transport, gate: gate,
+            openBrowser: { url in
+                openAI.remember(url)
+                return browser.visit(url) { $0 + "&code=c1&client_id=oaiapp_new" }
+            }
+        )
+        await model.load()
+        #expect(model.showsAnotherAccount)
+        model.signIn(newAccount: false)
+        await model.settle()
+        #expect(model.phase == .signedOut(lastEmail: "old@example.com"))
+        #expect(model.showsAnotherAccount)
+        let shown = model.message ?? ""
+        #expect(shown.contains("Usar outra conta") || shown.contains("Use Another Account"))
+        #expect(!shown.lowercased().contains("saia") && !shown.lowercased().contains("sign out"))
     }
 
     private func makeFlow(
@@ -289,7 +448,7 @@ struct ChatGPTSignInFlowTests {
 
 /// Follows the redirect like a browser would, over a real loopback socket.
 @MainActor
-private final class FakeBrowser {
+final class FakeBrowser {
     private(set) var query: [String: String] = [:]
     private(set) var redirectURI: URL?
     private var visits: Task<[Int], Never>?
@@ -315,7 +474,10 @@ private final class FakeBrowser {
             var statuses: [Int] = []
             for step in steps {
                 guard let target = URL(string: step(state), relativeTo: redirect) else { continue }
-                let response = try? await URLSession(configuration: .ephemeral).data(from: target).1
+                // A closed port is refused at once on the Mac; on Windows the client waits until this runs out.
+                let configuration = URLSessionConfiguration.ephemeral
+                configuration.timeoutIntervalForRequest = 15
+                let response = try? await URLSession(configuration: configuration).data(from: target).1
                 statuses.append((response as? HTTPURLResponse)?.statusCode ?? -1)
             }
             return statuses
@@ -327,7 +489,12 @@ private final class FakeBrowser {
 }
 
 /// Plays `auth.openai.com`, signing ID tokens with a real RSA key made for the test.
-private final class FakeOpenAI: Sendable {
+final class FakeOpenAI: Sendable {
+    /// What is wrong with the ID token. Each one alone must be enough to refuse it.
+    enum Flaw: CaseIterable, Sendable {
+        case alteredSignature, alteredClaims, signedByAnotherKey, otherAlgorithm, expired, otherIssuer, otherAudience, otherNonce
+    }
+
     let transport: ScriptedSSEHTTPTransport
     private let nonce: Box
 
@@ -343,30 +510,12 @@ private final class FakeOpenAI: Sendable {
     /// The test RSA key, made once per process and off the main thread. A 2048-bit generation takes from under
     /// a second to many seconds; made inside `init` on the main actor, it froze every other main-actor test
     /// that was waiting on a real-time deadline.
-    private struct GeneratedKey: Sendable {
-        let modulus: Data
-        let exponent: Data
-        let privateKey: Data
-    }
+    private static let generatedKey = Task.detached(priority: .userInitiated) { try TestRSAKey(bits: 2048) }
+    private static let strangerKey = Task.detached(priority: .userInitiated) { try TestRSAKey(bits: 2048) }
 
-    private static let generatedKey = Task.detached(priority: .userInitiated) { () throws -> GeneratedKey in
-        var failure: Unmanaged<CFError>?
-        let attributes = [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeySizeInBits: 2048] as CFDictionary
-        let key = try #require(SecKeyCreateRandomKey(attributes, &failure))
-        let publicKey = try #require(SecKeyCopyPublicKey(key))
-        let der = try #require(SecKeyCopyExternalRepresentation(publicKey, &failure)) as Data
-        // PKCS#1 for a 2048-bit key: 30 82 LL LL | 02 82 01 01 00 <256 bytes> | 02 03 01 00 01.
-        return GeneratedKey(
-            modulus: Data(der[9..<265]),
-            exponent: Data(der.suffix(3)),
-            privateKey: try #require(SecKeyCopyExternalRepresentation(key, &failure)) as Data)
-    }
-
-    init(tokenStatus: Int = 200) async throws {
-        let generated = try await Self.generatedKey.value
-        let modulus = generated.modulus
-        let exponent = generated.exponent
-        let privateKey = generated.privateKey
+    init(tokenStatus: Int = 200, flaw: Flaw? = nil, access: String = "access-1", revokeStatus: Int = 200) async throws {
+        let published = try await Self.generatedKey.value
+        let signer = flaw == .signedByAnotherKey ? try await Self.strangerKey.value : published
         let nonce = Box()
         self.nonce = nonce
         transport = ScriptedSSEHTTPTransport(sendHandler: { request in
@@ -377,29 +526,37 @@ private final class FakeOpenAI: Sendable {
             case "/.well-known/jwks.json":
                 return try json(["keys": [[
                     "kty": "RSA", "use": "sig", "alg": "RS256", "kid": "test",
-                    "n": modulus.base64URLText, "e": exponent.base64URLText,
+                    "n": published.modulus.base64URLText, "e": published.exponent.base64URLText,
                 ]]])
             case "/api/accounts/oauth/token":
                 guard tokenStatus == 200 else { return HTTPResponse(statusCode: tokenStatus) }
                 let time = Int(Date().timeIntervalSince1970)
-                let header = try JSONSerialization.data(withJSONObject: ["alg": "RS256", "kid": "test"])
-                let claims = try JSONSerialization.data(withJSONObject: [
-                    "iss": "https://auth.openai.com", "aud": ["oaiapp_new"], "sub": "user-1",
-                    "email": "ana@example.com", "iat": time, "exp": time + 3600, "nonce": nonce.value,
-                ] as [String: Any])
-                let message = "\(header.base64URLText).\(claims.base64URLText)"
-                let options = [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeyClass: kSecAttrKeyClassPrivate] as CFDictionary
-                guard let signer = SecKeyCreateWithData(privateKey as CFData, options, nil),
-                      let signature = SecKeyCreateSignature(
-                          signer, .rsaSignatureMessagePKCS1v15SHA256, Data(message.utf8) as CFData, nil
-                      ) else { return HTTPResponse(statusCode: 500) }
+                let header = try JSONSerialization.data(withJSONObject: [
+                    "alg": flaw == .otherAlgorithm ? "HS256" : "RS256", "kid": "test",
+                ])
+                var values: [String: Any] = [
+                    "iss": flaw == .otherIssuer ? "https://auth.example.com" : "https://auth.openai.com",
+                    "aud": [flaw == .otherAudience ? "oaiapp_other" : "oaiapp_new"],
+                    "sub": "user-1", "email": "ana@example.com", "iat": time,
+                    "exp": flaw == .expired ? time - 3600 : time + 3600,
+                    "nonce": flaw == .otherNonce ? "another" : nonce.value,
+                ]
+                var claims = try JSONSerialization.data(withJSONObject: values)
+                var signature = try signer.sign(Data("\(header.base64URLText).\(claims.base64URLText)".utf8))
+                if flaw == .alteredSignature { signature[10] ^= 1 }
+                if flaw == .alteredClaims {
+                    values["email"] = "eve@example.com"
+                    claims = try JSONSerialization.data(withJSONObject: values)
+                }
                 return try json([
-                    "access_token": "access-1", "refresh_token": "refresh-1", "expires_in": 3600,
-                    "id_token": "\(message).\((signature as Data).base64URLText)",
+                    "access_token": access, "refresh_token": "refresh-1", "expires_in": 3600,
+                    "id_token": "\(header.base64URLText).\(claims.base64URLText).\(signature.base64URLText)",
                     "scope": "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct",
                 ])
+            case "/api/accounts/oauth/revoke":
+                return HTTPResponse(statusCode: revokeStatus)
             default:
-                return HTTPResponse(statusCode: 200)
+                return HTTPResponse(statusCode: 404)
             }
         })
     }
@@ -417,86 +574,14 @@ private final class FakeOpenAI: Sendable {
     }
 }
 
-private func connectSocket(to url: URL) -> Int32 {
+private func connectSocket(to url: URL) -> Int {
     connectSocket(ipv4: "127.0.0.1", port: UInt16(url.port ?? 0))
-}
-
-private func connectSocket(ipv4: String, port: UInt16) -> Int32 {
-    let descriptor = socket(AF_INET, SOCK_STREAM, 0)
-    guard descriptor >= 0 else { return -1 }
-    var address = sockaddr_in()
-    address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-    address.sin_family = sa_family_t(AF_INET)
-    address.sin_port = port.bigEndian
-    guard ipv4.withCString({ inet_pton(AF_INET, $0, &address.sin_addr) }) == 1 else {
-        close(descriptor)
-        return -1
-    }
-    let result = withUnsafePointer(to: &address) {
-        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-            connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-        }
-    }
-    if result == 0 { return descriptor }
-    close(descriptor)
-    return -1
 }
 
 private func canConnect(ipv4: String, port: UInt16) -> Bool {
     let descriptor = connectSocket(ipv4: ipv4, port: port)
-    if descriptor >= 0 { close(descriptor) }
+    if descriptor >= 0 { closeSocket(descriptor) }
     return descriptor >= 0
-}
-
-private func nonLoopbackIPv4Addresses() -> [String] {
-    var head: UnsafeMutablePointer<ifaddrs>?
-    guard getifaddrs(&head) == 0, let first = head else { return [] }
-    defer { freeifaddrs(head) }
-    var result: [String] = []
-    var cursor: UnsafeMutablePointer<ifaddrs>? = first
-    while let entry = cursor {
-        defer { cursor = entry.pointee.ifa_next }
-        guard let addr = entry.pointee.ifa_addr, addr.pointee.sa_family == sa_family_t(AF_INET) else { continue }
-        let flags = Int32(entry.pointee.ifa_flags)
-        guard (flags & IFF_UP) != 0, (flags & IFF_LOOPBACK) == 0 else { continue }
-        var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-        let sin = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
-        var sinCopy = sin
-        if inet_ntop(AF_INET, &sinCopy, &buffer, socklen_t(buffer.count)) != nil {
-            let text = String(decoding: buffer.prefix { $0 != 0 }.map(UInt8.init), as: UTF8.self)
-            if text != "127.0.0.1" && !result.contains(text) { result.append(text) }
-        }
-    }
-    return result
-}
-
-private func parsePKCS1PublicKey(_ der: Data) throws -> (modulus: Data, exponent: Data) {
-    var index = der.startIndex
-    func readLength() throws -> Int {
-        guard index < der.endIndex else { throw ChatGPTSignInError.invalidResponse }
-        let first = der[index]
-        index = der.index(after: index)
-        if first & 0x80 == 0 { return Int(first) }
-        let count = Int(first & 0x7f)
-        var length = 0
-        for _ in 0..<count {
-            length = (length << 8) | Int(der[index])
-            index = der.index(after: index)
-        }
-        return length
-    }
-    func readInteger() throws -> Data {
-        guard index < der.endIndex, der[index] == 0x02 else { throw ChatGPTSignInError.invalidResponse }
-        index = der.index(after: index)
-        let length = try readLength()
-        let slice = Data(der[index..<(index + length)])
-        index += length
-        return slice
-    }
-    guard der[index] == 0x30 else { throw ChatGPTSignInError.invalidResponse }
-    index = der.index(after: index)
-    _ = try readLength()
-    return (try readInteger(), try readInteger())
 }
 
 /// Deterministic clock for testing `Clock.sleep(for:)` deadlines without real waiting.
@@ -585,7 +670,7 @@ private final class ManualClock: Clock, @unchecked Sendable {
 
 private func isListening(_ url: URL) -> Bool {
     let descriptor = connectSocket(to: url)
-    if descriptor >= 0 { close(descriptor) }
+    if descriptor >= 0 { closeSocket(descriptor) }
     return descriptor >= 0
 }
 

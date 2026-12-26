@@ -292,9 +292,10 @@ struct SumRoutingTests {
         #expect(calls == 0)
     }
 
-    @Test func withTheCalculatorInFrontOnlyAQuestionIsAnsweredHere() async throws {
+    @Test(arguments: ["com.apple.calculator", #"C:\Windows\System32\win32calc.exe"#])
+    func withTheCalculatorInFrontOnlyAQuestionIsAnsweredHere(_ program: String) async throws {
         var calculator = RoutingFixtures.snapshot(named: "mail-compose-pt")!
-        calculator.app = AppRef(bundleID: "com.apple.calculator", name: "Calculadora", pid: 1)
+        calculator.app = AppRef(bundleID: program, name: "Calculadora", pid: 1)
         #expect(try await route("50 vezes 62", on: calculator).1 == 1)
         #expect(try await route("quanto é 50 vezes 62", on: calculator).1 == 0)
     }

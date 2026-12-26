@@ -163,6 +163,13 @@ public struct OnboardingState: Hashable, Codable, Sendable {
         self.providerConnectionRecords = providerConnectionRecords
     }
 
+    /// The explicit local-only choice and the flag derived from it, together: one is never changed without the other.
+    public mutating func setLocalOnly(_ enabled: Bool) {
+        fastPathOnlyUserChoice = enabled
+        fastPathOnlyMode = enabled
+        if !enabled { skippedSteps.remove(.providers) }
+    }
+
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case version
         case locale
@@ -582,6 +589,22 @@ public struct OnboardingStateStore: Sendable {
     }
 }
 
+/// The local-only choice, kept beside the providers in `onboarding.json`: where the welcome and where Settings
+/// read and write it, so the two never disagree about what the person chose.
+public enum LocalOnlyChoice {
+    /// True only when the person explicitly chose local-only. An unreadable file throws: it is never read as a choice.
+    public static func isOn(in store: OnboardingStateStore) throws -> Bool {
+        try store.loadIfPresent()?.fastPathOnlyUserChoice ?? false
+    }
+
+    /// Records the choice without touching steps, permissions or records already saved.
+    public static func set(_ enabled: Bool, in store: OnboardingStateStore) throws {
+        var state = try store.loadIfPresent() ?? OnboardingState()
+        state.setLocalOnly(enabled)
+        try store.save(state)
+    }
+}
+
 /// Injectable connection check executed when the user presses "Test connection".
 public typealias OnboardingConnectionTester =
     @Sendable (ProviderBuildResult, ProvidersConfiguration) async -> ConnectionTestResult
@@ -750,9 +773,9 @@ public actor OnboardingFlow {
     public func evaluateSpeechRecommendation() async -> SpeechRecommendation {
         let info = await hardware.current()
         let modelDirectory = parakeetModelDirectory
-        let installedBytes = await Task.detached(priority: .utility) {
+        let installedBytes = await isParakeetModelReady() ? await Task.detached(priority: .utility) {
             SpeechRecommendation.measureDirectoryBytes(at: modelDirectory)
-        }.value
+        }.value : nil
         return SpeechRecommendation.recommend(
             for: info,
             locale: state.locale,
@@ -792,11 +815,7 @@ public actor OnboardingFlow {
     /// updating both `fastPathOnlyUserChoice` and the derived `fastPathOnlyMode` flag.
     public func setFastPathOnlyMode(_ enabled: Bool) throws {
         try requireAtLeastStep(.providers)
-        state.fastPathOnlyUserChoice = enabled
-        state.fastPathOnlyMode = enabled
-        if !enabled {
-            state.skippedSteps.remove(.providers)
-        }
+        state.setLocalOnly(enabled)
         syncCompletedSteps()
     }
 

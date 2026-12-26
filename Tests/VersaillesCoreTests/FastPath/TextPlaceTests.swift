@@ -5,7 +5,7 @@ import Testing
 /// "Escreve um poema nas notas": a new item in the application the words name.
 @Suite("A text for a place said by name")
 struct TextPlaceTests {
-    private let engine = FastPathEngine(appResolver: MacWithItemApps())
+    private let engine = FastPathEngine(appResolver: MacWithItemApps(), system: .mac)
 
     private func place(_ text: String) -> TextPlace? { engine.textPlace(in: text) }
 
@@ -131,13 +131,46 @@ struct TextPlaceTests {
         #expect(engine.placeForWhatIsShown(in: text) == nil, "\(text): \(String(describing: engine.placeForWhatIsShown(in: text)))")
     }
 
+    @Test("Sticky Notes is a notes keeper only on Windows")
+    func stickyNotesOnlyOnWindows() {
+        for name in ["notas autoadesivas", "sticky notes"] {
+            #expect(ItemApplications.kind(keptIn: name, on: .mac) == nil, "\(name)")
+            #expect(ItemApplications.kind(keptIn: name, on: .windows) == .note, "\(name)")
+        }
+        let macApps = MacWithItemApps(apps: MacWithItemApps.all + [
+            FastPathApplication(displayName: "Notas Autoadesivas", bundleID: "com.apple.Stickies"),
+        ])
+        let macEngine = FastPathEngine(appResolver: macApps, system: .mac)
+        for text in [
+            "escreve um poema nas notas autoadesivas",
+            "anota comprar pão nas notas autoadesivas",
+            "escreve nas notas autoadesivas: comprar pão",
+            "write this down in sticky notes: buy bread",
+        ] {
+            #expect(macEngine.textPlace(in: text) == nil, "\(text)")
+        }
+        let windowsApps = MacWithItemApps(apps: [
+            FastPathApplication(displayName: "Sticky Notes", bundleID: "microsoft.notes.exe"),
+        ])
+        let windowsEngine = FastPathEngine(appResolver: windowsApps, system: .windows)
+        for text in [
+            "escreve um poema nas notas autoadesivas",
+            "anota nas notas autoadesivas: comprar pão",
+            "anota comprar pão nas notas autoadesivas",
+            "write this down in sticky notes: buy bread",
+        ] {
+            let found = windowsEngine.textPlace(in: text)
+            #expect(found?.kind == .note && found?.application?.bundleID == "microsoft.notes.exe", "\(text): \(String(describing: found))")
+        }
+    }
+
     @Test("With none installed, the kind is known and no application is named")
     func nothingInstalled() {
-        let place = FastPathEngine(appResolver: MacWithItemApps(apps: [])).textPlace(in: "escreve um poema nas notas")
+        let place = FastPathEngine(appResolver: MacWithItemApps(apps: []), system: .mac).textPlace(in: "escreve um poema nas notas")
         #expect(place?.kind == .note && place?.application == nil)
         // Without one that makes notes, another one that does serves "nas notas".
         let bear = MacWithItemApps.all.filter { $0.bundleID == "net.shinyfrog.bear" }
-        #expect(FastPathEngine(appResolver: MacWithItemApps(apps: bear)).textPlace(in: "escreve um poema nas notas")?.application?.displayName == "Bear")
+        #expect(FastPathEngine(appResolver: MacWithItemApps(apps: bear), system: .mac).textPlace(in: "escreve um poema nas notas")?.application?.displayName == "Bear")
     }
 }
 
@@ -160,7 +193,7 @@ struct PointsAtTheScreenTests {
 /// The title and the place of a new item, wherever they are said.
 @Suite("Title and place of a new item")
 struct NewItemTitleAndPlaceTests {
-    private let engine = FastPathEngine(appResolver: MacWithItemApps())
+    private let engine = FastPathEngine(appResolver: MacWithItemApps(), system: .mac)
     private let cmdN = try! KeyCombo(key: "n", modifiers: [.command])
 
     private func evaluate(_ text: String) -> FastPathDecision {
@@ -250,7 +283,7 @@ struct NoteTalkTests {
 
     @Test("None of it asks for a text somewhere, nor for a new item", arguments: NoteTalkTests.talk)
     func asksForNothing(_ text: String) {
-        #expect(FastPathEngine(appResolver: MacWithItemApps()).textPlace(in: text) == nil, "\(text)")
+        #expect(FastPathEngine(appResolver: MacWithItemApps(), system: .mac).textPlace(in: text) == nil, "\(text)")
         #expect(NewItemKind.requested(in: text) == nil, "\(text)")
     }
 }

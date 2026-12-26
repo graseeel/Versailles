@@ -9,7 +9,8 @@ import VersaillesProviders
 /// {
 ///   "version": 1,
 ///   "decisions": [{"route": {"choice": "agent_task"}, "addressed": {"noul": 1}}],
-///   "plans": [["open \"Calculator\"", "press cmd+q", "done"]]
+///   "plans": [["open \"Calculator\"", "press cmd+q", "done"]],
+///   "hears": ["open the calculator and quit it"]
 /// }
 /// ```
 ///
@@ -17,21 +18,26 @@ import VersaillesProviders
 /// next entry of `plans`. Once a list runs out, decisions answer `agent_task` / addressed and
 /// plans answer `done`. Plan lines are canonical action lines (`contratos.md` §3.1) or the
 /// planner controls `done` and `ask "…"`; they are validated when the file is loaded.
+///
+/// `hears` is for a recording on a computer with no voice model: what each sentence of it says, in order. When it ends, the
+/// next ones say nothing. Only the Windows app reads it; the Mac hears with the voice of its settings.
 public struct AgentTestScript: Hashable, Codable, Sendable {
     public static let currentVersion = 1
 
     public var version: Int
     public var decisions: [[String: ScriptedAnswer]]
     public var plans: [[String]]
+    public var hears: [String]
 
-    public init(decisions: [[String: ScriptedAnswer]] = [], plans: [[String]] = []) {
+    public init(decisions: [[String: ScriptedAnswer]] = [], plans: [[String]] = [], hears: [String] = []) {
         version = Self.currentVersion
         self.decisions = decisions
         self.plans = plans
+        self.hears = hears
     }
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case version, decisions, plans
+        case version, decisions, plans, hears
     }
 
     public init(from decoder: any Decoder) throws {
@@ -40,6 +46,7 @@ public struct AgentTestScript: Hashable, Codable, Sendable {
         version = try container.decode(Int.self, forKey: .version)
         decisions = try container.decodeIfPresent([[String: ScriptedAnswer]].self, forKey: .decisions) ?? []
         plans = try container.decodeIfPresent([[String]].self, forKey: .plans) ?? []
+        hears = try container.decodeIfPresent([String].self, forKey: .hears) ?? []
     }
 
     /// Decodes and validates a script file.

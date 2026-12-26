@@ -225,6 +225,42 @@ struct AppMentionTests {
         #expect(actingDetails.contains("open \"Ardia\""))
         #expect(!actingDetails.contains { $0.contains("com.ardia.app") })
     }
+
+    /// "Abre as configurações do wi-fi": the model opens Settings, and the gate hears that the person named it.
+    @Test func openingTheSettingsOfSomethingCountsAsNamedByThePerson() async throws {
+        let path = #"C:\Windows\ImmersiveControlPanel\SystemSettings.exe"#
+        let settings = InstalledApp(displayName: "Configurações", bundleID: path, path: path, alternateNames: ["Settings"])
+        let catalog = InstalledAppsCatalog(initialApps: [settings])
+        for (request, name, isNamed) in [
+            ("abre as configurações do wi-fi", "Settings", true), ("open the display settings", "Settings", true), ("conecta no wi-fi", "Settings", false),
+            ("abre as configurações do wi-fi", "configurações do wi-fi", true), ("conecta no wi-fi", "configurações do wi-fi", false),
+        ] {
+            let step = ActionStep(id: UUID(), action: .openApplication(name: name), origin: .planner)
+            let gateSpy = MentionGateSpy()
+            let session = SessionCoordinator(
+                dependencies: .init(
+                    router: MentionStepRouter(step: step),
+                    gate: gateSpy,
+                    executor: ActionExecutor(
+                        input: FakeInputDriver(), applications: FakeApplicationController(), accessibility: FakeAccessibilityReader(),
+                        applicationResolver: catalog),
+                    observer: MentionObserverFake(), voice: MentionVoiceFake(), overlay: FakeOverlay(), journal: ActionJournal(),
+                    eventBus: EventBus()),
+                applicationResolver: catalog, system: .windows)
+            await session.start()
+            let now = Date()
+            await session.runTurn(transcript: Transcript(
+                id: UUID(), text: request, isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now, providerID: "keyboard"))
+            await session.stop()
+            #expect(await gateSpy.bundleIDs.first == path, "\(request)")
+            #expect(await gateSpy.namedByUser.first == isNamed, "\(request)")
+        }
+    }
+}
+
+private struct MentionStepRouter: TurnRouter {
+    let step: ActionStep
+    func route(transcript: Transcript, context: RoutingContext) async throws -> TurnRoute { .decision(steps: [step]) }
 }
 
 private actor MentionGateSpy: StepGate {

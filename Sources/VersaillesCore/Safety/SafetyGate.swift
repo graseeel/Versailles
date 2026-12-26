@@ -31,6 +31,9 @@ public struct SafetyGate: Sendable {
         applicationNameFromUserRequest: Bool = false, asksBefore: Set<ConfirmationCategory>? = nil, requestText: String? = nil,
         speaker: RequestSpeaker = .person, asksWithoutShortcut: Bool = true
     ) -> SafetyEvaluation {
+        // The rules know a key by what it does on the Mac, and here is where it gets that name.
+        var context = context
+        let step = context.target.naming(step)
         func judge(_ step: ActionStep, on target: TargetContext, asAQuestion: Bool = false) -> SafetyEvaluation {
             var context = context
             context.target = target
@@ -133,7 +136,7 @@ public struct SafetyGate: Sendable {
         var step = step
         var isDictated = false
         if step.origin == .fastPath, case let .press(combo) = step.action,
-           !combo.modifiers.isEmpty || combo.key.hasSuffix("delete"), RequestIntent(requestText).dictates(combo) {
+           !combo.modifiers.isEmpty || combo.key.hasSuffix("delete"), context.target.isDictated(combo, by: RequestIntent(requestText)) {
             step.origin = .planner
             isDictated = true
         }
@@ -152,6 +155,8 @@ public struct SafetyGate: Sendable {
            CommonActionPolicy.allowsLowRiskStepDespiteScreenText(step, context: context) {
             baseVerdict = .allow
         }
+        // Not even the person's own words, read without a model, end the session with no question.
+        if baseVerdict == .allow, ComputerPower.ended(by: step.action, context.target) != nil { baseVerdict = .confirm }
         var verdict = Self.applicationAdjustedVerdict(
             baseVerdict,
             step: step,
@@ -185,6 +190,14 @@ public struct SafetyGate: Sendable {
             if verdict == .confirm, !preferenceChanged, step.origin != .untrusted, !strongContamination,
                Set(reasons).subtracting([.contaminatedSession, .untrustedOrigin]) == [.grantOrApprove],
                RequestIntent(requestText).asksToGrantOrApprove {
+                verdict = .allow
+                preferenceChanged = true
+            }
+            // "Bloqueia a tela" asks no more than the key that locks a Mac does. With nobody asking for it, it is asked about.
+            if verdict == .confirm, !preferenceChanged, step.origin != .untrusted, !strongContamination, speaker != .loudspeaker,
+               ComputerPower.isLocked(by: step.action, context.target),
+               Set(reasons).isSubset(of: [.possibleDataLoss]),
+               RequestIntent(requestText).asksToLockTheComputer {
                 verdict = .allow
                 preferenceChanged = true
             }

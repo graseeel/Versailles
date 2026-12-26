@@ -21,7 +21,7 @@ final class ItemRoom: @unchecked Sendable {
         (self.mac, model) = (mac, WritingByVoiceTests.Model(plans: plans, texts: texts))
         let catalog = ItemMacCatalog(installed, mail: mail), kept = kept
         self.catalog = catalog
-        var engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: catalog), generator: generator ?? model)
+        var engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: catalog, system: .mac), generator: generator ?? model)
         // The answer is made up: the limits on a real one must not end it on a busy machine.
         engine.textModelWait = TextModelWaitLimits(firstText: .seconds(60), betweenText: .seconds(60), firstTextBeforeNewTry: .seconds(60))
         coordinator = SessionCoordinator(
@@ -34,7 +34,7 @@ final class ItemRoom: @unchecked Sendable {
                 eventBus: EventBus(), diagnostics: { kept.append($0) }, frontWaiter: mac, newItemMenuProbe: probes ? mac : nil,
                 openApplications: lists ? mac : nil),
             configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(1), speakReplies: false),
-            applicationResolver: catalog, timeSource: mac.clock)
+            applicationResolver: catalog, system: .mac, timeSource: mac.clock)
     }
 
     static func heard(_ text: String, locale: String = "pt-BR", at moment: Date = Date(), provider: String = "apple-speech",
@@ -49,7 +49,7 @@ final class ItemRoom: @unchecked Sendable {
     /// panel runs it, and the last piece comes with the release of the key.
     func hold(_ pieces: [String], locale: String = "pt-BR") async {
         let began = Date(), ear = ManualTimeSource(), names = catalog.installed.map(\.displayName)
-        var live = LiveSpeechCoordinator(fastPath: FastPathEngine(appResolver: catalog), applicationNames: { names }, now: { ear.source.now() })
+        var live = LiveSpeechCoordinator(fastPath: FastPathEngine(appResolver: catalog, system: .mac), applicationNames: { names }, now: { ear.source.now() })
         var created: AppRef?
         for index in pieces.indices {
             var transcript = Self.heard(pieces[...index].joined(separator: " "), locale: locale, at: began)

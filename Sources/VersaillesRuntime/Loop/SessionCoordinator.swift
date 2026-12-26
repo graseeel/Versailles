@@ -156,6 +156,12 @@ public actor SessionCoordinator {
         public var openApplications: (any OpenApplicationsListing)?
         /// How many times something was put in the clipboard, never what is in it. Nil: nobody can tell whether a copy worked.
         public var clipboardChanges: (@Sendable () -> Int)?
+        /// Optional platform-specific plain-language failure description for microphone/voice errors. Nil keeps the default detail.
+        public var voiceFailureMessage: (@Sendable (any Error) -> String?)?
+        /// Optional live check that the person is present at an unlocked session before listening or executing screen actions.
+        public var confirmPresent: (@Sendable () async -> Bool)?
+        /// Optional check for whether a voice stop keeps the request microphone open (an open conversation whose own microphone stays live).
+        public var keepsMicrophoneOnVoiceStop: (@Sendable () -> Bool)?
 
         public init(
             router: any TurnRouter,
@@ -177,7 +183,10 @@ public actor SessionCoordinator {
             measureVoice: (@Sendable (_ words: String, _ times: [UInt64]) async -> MeasuredVoice?)? = nil,
             mayTakeWordsInDoubt: (@Sendable () async -> Bool)? = nil,
             openApplications: (any OpenApplicationsListing)? = nil,
-            clipboardChanges: (@Sendable () -> Int)? = nil
+            clipboardChanges: (@Sendable () -> Int)? = nil,
+            voiceFailureMessage: (@Sendable (any Error) -> String?)? = nil,
+            confirmPresent: (@Sendable () async -> Bool)? = nil,
+            keepsMicrophoneOnVoiceStop: (@Sendable () -> Bool)? = nil
         ) {
             self.router = router
             self.openApplications = openApplications
@@ -185,6 +194,9 @@ public actor SessionCoordinator {
             self.measureVoice = measureVoice
             self.mayTakeWordsInDoubt = mayTakeWordsInDoubt
             self.clipboardChanges = clipboardChanges
+            self.voiceFailureMessage = voiceFailureMessage
+            self.confirmPresent = confirmPresent
+            self.keepsMicrophoneOnVoiceStop = keepsMicrophoneOnVoiceStop
             self.mediaPlayback = mediaPlayback
             self.gate = gate
             self.executor = executor
@@ -307,6 +319,8 @@ public actor SessionCoordinator {
 
     private let dependencies: Dependencies
     private var configuration: SessionCoordinatorConfiguration
+    /// The system the notes told to the model after a step are written for: its keys and apps.
+    private let system: HostSystem
     private let timingBus = LoopTimingBus()
     private var interruptDetector: ExecutionInterruptDetector
     private let applicationResolver: (any FastPathApplicationResolving)?
@@ -503,6 +517,16 @@ public actor SessionCoordinator {
     /// cancel them: abandoning the race only fires after their budget expires, so without this
     /// handle the delayed `voice.speak` would still run ~600 ms later (L-R5-3).
     private var pendingTerminalCleanups: [Task<Void, Never>] = []
+    /// The closing notice being said, to be cut by whatever cuts the turn. Apart from the cleanups: stopping quietly
+    /// waits for those, and never for words.
+    private var noticeSpeech: Task<Void, Never>?
+    /// How long a closing notice may take to be said. It only ends a voice that never answers: letting go of the screen
+    /// has its own, far shorter budget (`terminalCleanupTimeout`).
+    static let noticeLimit: Duration = .seconds(15)
+    /// The turn whose work has returned: its alarm, already on its way, finds nothing left to cut.
+    private var returnedTurnGeneration: UInt64?
+    /// The turn that had already told how it ended when its time ran out: nothing of the limit is told to anybody.
+    private var overAtTheLimitGeneration: UInt64?
 
     private var interruptedResetTask: Task<Void, Never>?
     /// The words the pill shows now, so the first-Esc hint can put them back when its window closes.
@@ -537,6 +561,8 @@ public actor SessionCoordinator {
     private var requestStop: (generation: UInt64, transcript: Transcript, activity: StopListeningActivity, task: Task<Void, Never>)?
     /// What the assistant is saying aloud now, so a stop word of its own is not taken for the person's.
     private var speakingNow: String?
+    /// A reply is being read aloud, and nothing is asked: whoever calls now wants to speak, as after it ended.
+    public var isReadingAloud: Bool { speakingNow != nil && pendingConfirmation == nil }
     /// Applications explicitly tagged with `@` in the current turn (only the tagged ones, never the catalog).
     private var currentMentionedApplications: [MentionedApplication] = []
     /// The highest score of instructions aimed at the agent found in the screen text read during this
@@ -584,7 +610,7 @@ public actor SessionCoordinator {
     /// What the planner is told when the app has no item of the requested kind (see `itemPlace`).
     private var turnMissingItemNotice: String?
     /// Cached Command-N menu item titles keyed by application PID.
-    private var commandNMenuTitleCache: [pid_t: String] = [:]
+    private var commandNMenuTitleCache: [Int32: String] = [:]
     /// What this turn typed into fields the planner sees only by their length; the planner is told.
     private var typedIntoHiddenFields = HiddenFieldTyping()
     /// Where each step of this turn was taken, by step, for the planner's next rounds. In memory, this turn only.
@@ -690,12 +716,14 @@ public actor SessionCoordinator {
     public init(
         dependencies: Dependencies,
         configuration: SessionCoordinatorConfiguration = SessionCoordinatorConfiguration(),
-        applicationResolver: (any FastPathApplicationResolving)? = nil
+        applicationResolver: (any FastPathApplicationResolving)? = nil,
+        system: HostSystem = .current
     ) {
         self.init(
             dependencies: dependencies,
             configuration: configuration,
             applicationResolver: applicationResolver,
+            system: system,
             timeSource: .continuous
         )
     }
@@ -705,11 +733,13 @@ public actor SessionCoordinator {
         dependencies: Dependencies,
         configuration: SessionCoordinatorConfiguration = SessionCoordinatorConfiguration(),
         applicationResolver: (any FastPathApplicationResolving)? = nil,
+        system: HostSystem = .current,
         timeSource: TextModelWaitClock
     ) {
         self.timeSource = timeSource
         self.dependencies = dependencies
         self.configuration = configuration
+        self.system = system
         self.applicationResolver = applicationResolver
         self.interruptDetector = ExecutionInterruptDetector(
             doubleEscapeWindow: configuration.doubleEscapeWindow,
@@ -751,8 +781,10 @@ public actor SessionCoordinator {
         guard !isStarted else { return }
         isStarted = true
 
-        let voiceEvents = dependencies.voice.events
+        // Not monitoring: whoever reads the voice already is its only reader. Taking `events` here would
+        // start a second reading on a voice that begins one on access, and the two would split what is said.
         if monitorVoice {
+            let voiceEvents = dependencies.voice.events
             voiceMonitorTask = Task { [weak self] in
                 for await event in voiceEvents {
                     if Task.isCancelled { break }
@@ -834,6 +866,11 @@ public actor SessionCoordinator {
 
     /// Triggers listening mode and runs parallel warm-up (observer + router) without blocking listening.
     public func beginListening(locale: String? = nil) async {
+        if let confirm = dependencies.confirmPresent, !(await confirm()) {
+            diagnose("listening skipped: session is not present")
+            return
+        }
+        guard !hasStopped else { return }
         // New turn opens: fence off any detached terminal cleanup still in flight from a
         // previous turn so its late steps never reach the shared ports (L-R5-3).
         invalidateTerminalCleanups()
@@ -888,16 +925,43 @@ public actor SessionCoordinator {
 
         let targetLocale = locale ?? configuration.defaultLocale
         do {
-            try await dependencies.voice.startListening(
-                locale: targetLocale,
-                format: configuration.defaultAudioFormat
-            )
+            try await openMicrophone(locale: targetLocale)
         } catch is CancellationError {
             await transition(to: .idle, detail: nil, expectedGeneration: generation)
         } catch {
             guard canContinueGeneration(generation) else { return }
-            await publishFailure(error, detail: appText("Não consegui iniciar a escuta.", "I couldn't start listening."), expectedGeneration: generation)
+            let specific = dependencies.voiceFailureMessage?(error)
+            await publishFailure(
+                error,
+                detail: appText("Não consegui iniciar a escuta.", "I couldn't start listening."),
+                message: specific,
+                expectedGeneration: generation
+            )
         }
+    }
+
+    /// ``stop()`` closes only a microphone that is open: one on its way would open after it, with nobody left to close it.
+    private func openMicrophone(locale: String) async throws {
+        guard !hasStopped else { throw CancellationError() }
+        try await dependencies.voice.startListening(locale: locale, format: configuration.defaultAudioFormat)
+        if hasStopped { await dependencies.voice.stopListening() }
+    }
+
+    /// Goes on listening after a request ended, unless another one started meanwhile. False when it did not.
+    public func listenAgain() async -> Bool {
+        guard state == .idle, !hasStopped else { return false }
+        await beginListening()
+        return state == .listening
+    }
+
+    /// Nobody said anything else: the microphone closes, and nothing is told to be interrupted.
+    public func endListening() async {
+        guard state == .listening else { return }
+        let generation = activeTurnGeneration
+        await dependencies.voice.stopListening()
+        guard activeTurnGeneration == generation, state == .listening else { return }
+        launchDetachedTeardownIfActive(generation: generation)
+        await transition(to: .idle, detail: nil, expectedGeneration: generation)
     }
 
     /// The panel opened for speech with its own microphone, so `beginListening` never runs: reads the screen and
@@ -1142,7 +1206,8 @@ public actor SessionCoordinator {
                 await showEscapeAgainHint()
                 return
             }
-            guard isInterruptibleState else { return }
+            // The closing notice is said with the request over, whatever the state shows.
+            guard isInterruptibleState || noticeSpeech != nil else { return }
             await interrupt(source: source)
             return
         }
@@ -1158,7 +1223,13 @@ public actor SessionCoordinator {
     public func handleVoiceFailure(_ error: VersaillesError) async {
         let generation = activeTurnGeneration
         guard !expiredTurnGenerations.contains(generation) else { return }
-        await publishFailure(error, detail: appText("A escuta foi interrompida.", "Listening was interrupted."), expectedGeneration: generation)
+        let specific = dependencies.voiceFailureMessage?(error)
+        await publishFailure(
+            error,
+            detail: appText("A escuta foi interrompida.", "Listening was interrupted."),
+            message: specific,
+            expectedGeneration: generation
+        )
     }
 
     /// Handles a `VoiceEvent` produced by `VoiceIO`.
@@ -1191,6 +1262,9 @@ public actor SessionCoordinator {
     public var isCurrentlyExecutingStep: Bool {
         isExecutingStep
     }
+
+    /// What ran last was stopped, and nothing began since: true from the first moment of the stop.
+    public var wasStopped: Bool { lastInterruptedGeneration == activeTurnGeneration }
 
     /// Returns whether a confirmation request is currently pending.
     public var hasPendingConfirmation: Bool {
@@ -1433,6 +1507,10 @@ public actor SessionCoordinator {
         _ transcript: Transcript, awaitCompletion: Bool, createdItemApplication: AppRef? = nil,
         saidSince: ContinuousClock.Instant? = nil
     ) async {
+        if let confirm = dependencies.confirmPresent, !(await confirm()) {
+            diagnose("turn dropped: session is not present")
+            return
+        }
         if !transcript.isFinal {
             // The draft starts from the words the final will be read as.
             let isAnswer = pendingConfirmation != nil || openQuestion != nil
@@ -1527,7 +1605,7 @@ public actor SessionCoordinator {
             openQuestion = nil
             await dependencies.eventBus.publish(.transcript(transcript))
             if isInterruptibleState || activeTurnTask != nil {
-                await interrupt(source: .voice, keepsMicrophone: transcript.providerID == LiveSpeechCoordinator.clauseProviderID)
+                await interrupt(source: .voice, keepsMicrophone: transcript.providerID == LiveSpeechCoordinator.clauseProviderID || dependencies.keepsMicrophoneOnVoiceStop?() == true)
             } else if state == .idle {
                 await endRequestWithNothingToDo()
             }
@@ -1635,7 +1713,7 @@ public actor SessionCoordinator {
             openQuestion = nil
             await dependencies.eventBus.publish(.transcript(transcript))
             if isInterruptibleState || activeTurnTask != nil {
-                await interrupt(source: .voice, keepsMicrophone: transcript.providerID == LiveSpeechCoordinator.clauseProviderID)
+                await interrupt(source: .voice, keepsMicrophone: transcript.providerID == LiveSpeechCoordinator.clauseProviderID || dependencies.keepsMicrophoneOnVoiceStop?() == true)
             } else if state == .idle {
                 await endRequestWithNothingToDo()
             }
@@ -2183,7 +2261,10 @@ public actor SessionCoordinator {
         } catch {
             guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
             verification = nil
-            await presentFailure(appText("Não consegui observar a tela depois dessa ação.", "I couldn't read the screen after that action."), generation: generation)
+            let reason = error as? ScreenOutOfReach
+            // All that was asked went out, and whoever locked the screen knows it.
+            if reason == .locked { return nil }
+            await presentFailure(reason?.message() ?? appText("Não consegui observar a tela depois dessa ação.", "I couldn't read the screen after that action."), generation: generation)
             return nil
         }
     }
@@ -2595,52 +2676,11 @@ public actor SessionCoordinator {
             if tornDownGeneration != generation { launchDetachedTeardownIfActive(generation: generation) }
         }
 
+        // Said before the stop microphone closes, so that "pare" reaches the notice as it reaches any reply.
+        let hitTheLimit = expiredTurnGenerations.contains(generation) && activeTurnGeneration == generation
+        if hitTheLimit { await endAtTheTimeLimit(transcript, turnID: turnID, generation: generation) }
         await endListeningForStop(of: generation, leavingItFor: .nextRequest)
-
-        if expiredTurnGenerations.contains(generation), activeTurnGeneration == generation {
-            activeTurnTask?.cancel()
-            // Publish the final state and timing marker FIRST, without waiting for cleanup
-            // (L-R4-2): a non-cooperative observer/voice must not hold the deadline hostage.
-            // The terminal notice and observer teardown then run concurrently in a detached
-            // task bounded by `terminalCleanupTimeout` (<= 100 ms); past the budget the task is
-            // abandoned. The cleanup token fences any late completion from a newer turn.
-            // Nobody waits for words in doubt that the model never took, and nobody is told.
-            let isUnaddressed = transcript.goesOn == .perhaps && state == .idle
-            if !isUnaddressed {
-                await dependencies.eventBus.publish(.assistantSpeech(appText("Atingi o limite de tempo deste turno.", "I reached the time limit for this request.")))
-            }
-            if !finishedTurnIDs.contains(turnID) {
-                await emitTiming(stage: .turnFinished, turnID: turnID, detail: "limit")
-            }
-            if state != .interrupted, !isUnaddressed {
-                await transition(to: .idle, detail: nil, expectedGeneration: generation)
-            }
-            // Detached cleanup (L-R5-3): observer teardown and the terminal notice run
-            // CONCURRENTLY under the 100 ms budget, each abandoned after it. The token fences
-            // late steps: a new turn / interrupt bumps it and cancels the cleanup task, so a
-            // notice left pending behind a slow teardown never speaks into the next turn.
-            let text = appText("Atingi o limite de tempo deste turno.", "I reached the time limit for this request.")
-            let speak = configuration.speakReplies && !configuration.silentMode && !isUnaddressed
-            let locale = configuration.defaultLocale
-            if speak {
-                let token = nextTerminalCleanupToken()
-                let observer = dependencies.observer
-                let voice = dependencies.voice
-                let budget = configuration.terminalCleanupTimeout
-                trackTerminalCleanup(Task.detached(priority: .userInitiated) { [weak self] in
-                    guard let self else { return }
-                    await self.runBoundedTerminalCleanup(
-                        token: token,
-                        budget: budget,
-                        teardown: { await observer.endActiveObservation() },
-                        speaksNotice: (text, voice: voice, locale: locale)
-                    )
-                })
-            } else {
-                launchDetachedObserverTeardown(token: nextTerminalCleanupToken())
-            }
-            return
-        }
+        if hitTheLimit { return }
 
         if !finishedTurnIDs.contains(turnID), activeTurnGeneration == generation {
             let detail = Task.isCancelled ? "cancelled" : "completed"
@@ -2648,12 +2688,89 @@ public actor SessionCoordinator {
         }
     }
 
+    /// The one ending of a turn at its time limit, whether its alarm saw the time pass or the turn itself did. The pill
+    /// says so, then the voice, and the turn stays open until the words are over: what follows a turn silences it.
+    private func endAtTheTimeLimit(_ transcript: Transcript, turnID: UUID, generation: UInt64) async {
+        activeTurnTask?.cancel()
+        // Letting go of the screen is not waited for, so a slow observer holds nothing back.
+        if tornDownGeneration != generation { launchDetachedObserverTeardown(token: nextTerminalCleanupToken()) }
+        // Nobody is told of words in doubt that the model never took, nor of a limit after the turn told how it ended.
+        let isNobodys = nobodyWaits(for: transcript)
+        let tells = !isNobodys && overAtTheLimitGeneration != generation
+        if tells { await dependencies.eventBus.publish(.assistantSpeech(Self.timeLimitNotice)) }
+        if !finishedTurnIDs.contains(turnID) {
+            await emitTiming(stage: .turnFinished, turnID: turnID, detail: "limit")
+        }
+        if tells {
+            await drawing?.value
+            guard activeTurnGeneration == generation else { return }
+            await dependencies.overlay.show(state: .error, detail: Self.timeLimitNotice)
+            if configuration.speakReplies, !configuration.silentMode, activeTurnGeneration == generation {
+                await sayNotice(Self.timeLimitNotice)
+            }
+        }
+        if state != .interrupted, !isNobodys {
+            await transition(to: .idle, detail: nil, expectedGeneration: generation)
+        }
+    }
+
+    /// Says a closing notice for a turn that was cancelled at its limit, so in a task of its own. Returns when the words
+    /// are over, when a newer request or an interruption cuts them, or after `noticeLimit`.
+    private func sayNotice(_ text: String) async {
+        let (over, end) = AsyncStream.makeStream(of: Void.self)
+        let voice = dependencies.voice
+        let locale = configuration.defaultLocale
+        let speech = Task {
+            // Told apart from the voice: one that never answers a cut must not keep the turn.
+            await withTaskCancellationHandler {
+                if !Task.isCancelled { try? await voice.speak(text, voice: nil, locale: locale) }
+                end.finish()
+            } onCancel: {
+                end.finish()
+            }
+        }
+        let clock = timeSource
+        let deadline = clock.now().advanced(by: Self.noticeLimit)
+        let tooLong = Task {
+            if (try? await clock.sleep(deadline)) != nil { speech.cancel() }
+        }
+        noticeSpeech = speech
+        speakingNow = text
+        // The turn is already cancelled, and could not wait here by itself.
+        await Task { for await _ in over {} }.value
+        tooLong.cancel()
+        if noticeSpeech == speech { noticeSpeech = nil }
+        if speakingNow == text { speakingNow = nil }
+    }
+
     private func expireTurnForTimeLimit(turnID: UUID, generation: UInt64) {
         guard activeTurnID == turnID,
               activeTurnGeneration == generation,
+              returnedTurnGeneration != generation,
               activeTurnTask != nil else { return }
+        // Read as the time runs out, and only then: the work cancelled here marks the turn over too, and may do so
+        // before its ending runs.
+        if !expiredTurnGenerations.contains(generation), finishedTurnIDs.contains(turnID) {
+            overAtTheLimitGeneration = generation
+        }
         expiredTurnGenerations.insert(generation)
         activeTurnTask?.cancel()
+    }
+
+    private static var timeLimitNotice: String {
+        appText("Atingi o limite de tempo deste turno.", "I reached the time limit for this request.")
+    }
+
+    /// Words in doubt that the model never took: nobody waits for them, and nobody is told how they ended.
+    private func nobodyWaits(for transcript: Transcript) -> Bool {
+        transcript.goesOn == .perhaps && state == .idle
+    }
+
+    /// The turn saw that its time is up before the alarm set for it ran, as on a busy computer or one just woken. It
+    /// rings that alarm itself, so the limit has one ending (`endAtTheTimeLimit`).
+    private func reachTimeLimit(generation: UInt64) {
+        guard let activeTurnID else { return }
+        expireTurnForTimeLimit(turnID: activeTurnID, generation: generation)
     }
 
     private func cancellationFinishDetail(generation: UInt64) -> String {
@@ -2670,6 +2787,7 @@ public actor SessionCoordinator {
         whichOne: ItemAnswered? = nil,
         pausesPlayer: Bool = false
     ) async {
+        defer { returnedTurnGeneration = generation }
         let turnDeadline = timeSource.now().advanced(by: configuration.turnTimeLimit)
         endPhrase()
         var executedSteps = 0
@@ -2763,7 +2881,8 @@ public actor SessionCoordinator {
         // listening only after a turn that was seen to think or to act.
         let isUnaddressed = transcript.goesOn == .perhaps
         if !pausesPlayer {
-            if !isUnaddressed { await transition(to: .thinking, detail: nil, expectedGeneration: generation) }
+            // Also when it already thinks: the last request does while its failure is read aloud, and the pill still has those words.
+            if !isUnaddressed { await showThinking(detail: nil, expectedGeneration: generation) }
             // Logged from here, not from the main thread that logs "session state=thinking": the two apart show a busy
             // main thread (field test 1.6, 21/12/2026: 3.0 s from the Enter to "thinking").
             diagnoseMark("thinking")
@@ -2975,7 +3094,7 @@ public actor SessionCoordinator {
                 if let ofTheirText, !readings.contains(where: { $0.asked.kind == .compose }),
                    await askToChange(ofTheirText, transcript: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) { return }
             } else if isANewRequest, place == nil, dependencies.recentRequest.conversation.isForSomebodyThere(
-                transcript, on: currentObservation?.snapshot, now: timeSource.now(), with: FastPathEngine(appResolver: applicationResolver)) {
+                transcript, on: currentObservation?.snapshot, now: timeSource.now(), with: FastPathEngine(appResolver: applicationResolver, system: system)) {
                 // Said too late for the text it would change, and of nothing else that is there: no model is asked whom it was for.
                 diagnose("set aside reason=tooLateForTheText")
                 await dependencies.router.cancelSpeculation()
@@ -2985,7 +3104,7 @@ public actor SessionCoordinator {
             turnRequestedNewItem = turnRequestedNewItem ?? turnItem?.kind
             // "Resume essa página nas notas" too is for a new note, and not for the one the application opens on.
             if isANewRequest, turnRequestedNewItem == nil, transcript.origin.isDeliberate || !transcript.mayBeTheLoudspeaker,
-               let asked = FastPathEngine(appResolver: applicationResolver).placeForWhatIsShown(in: transcript.text),
+               let asked = FastPathEngine(appResolver: applicationResolver, system: system).placeForWhatIsShown(in: transcript.text),
                WritingPlan.editor(on: currentObservation, named: .named(asked.name)) == nil { turnRequestedNewItem = asked.kind }
 
             // A request about a position or a control of a player whose controls are hidden: the pointer brings
@@ -3200,6 +3319,10 @@ public actor SessionCoordinator {
         } catch {
             guard !Task.isCancelled, activeTurnGeneration == generation else { return }
             if isUnaddressed, state == .idle { return await endUnaddressed(refused: false, generation: generation) }
+            if let reason = error as? ScreenOutOfReach {
+                turnUntoldFailure = reason.message()
+                return await endWithUntoldFailure(generation: generation)
+            }
             launchDetachedTeardownIfActive(generation: generation)
             await publishFailure(error, detail: appText("Não consegui concluir o pedido.", "I couldn't complete the request."), expectedGeneration: generation)
             await emitTiming(stage: .turnFinished, turnID: turnID, detail: "error")
@@ -4414,7 +4537,7 @@ public actor SessionCoordinator {
         _ request: String, opening: ActionStep, turnDeadline: ContinuousClock.Instant,
         executedSteps: inout Int, mayRedecide: Bool, generation: UInt64
     ) async -> String? {
-        guard var screen = currentObservation?.snapshot, var item = ItemDeletion(request, on: screen, calling: turnChosenName), !item.needsItsName else {
+        guard var screen = currentObservation?.snapshot, var item = ItemDeletion(request, on: screen, calling: turnChosenName, of: system), !item.needsItsName else {
             turnUntoldFailure = SpokenMessages.targetChanged()
             await endWithUntoldFailure(generation: generation)
             return nil
@@ -4516,7 +4639,7 @@ public actor SessionCoordinator {
     private func ownDeletion(insteadOf step: ActionStep) -> ActionStep? {
         guard case let .press(combo) = step.action, combo.modifiers.isSubset(of: [.command]), turnSelectedField == nil,
               let screen = currentObservation?.snapshot else { return nil }
-        let asked = ItemDeletion(currentRequestText, on: screen), action: Action?
+        let asked = ItemDeletion(currentRequestText, on: screen, of: system), action: Action?
         if let turnSubject {
             let isAsked = DeletingKeyGuard.asksForAnItem(currentRequestText, on: screen) && ItemDeletion.mayBeOf(currentRequestText, theLineWith: turnSubject, on: screen)
             action = isAsked ? ItemDeletion.ownAction(ofTheLineWith: turnSubject, on: screen) : nil
@@ -4858,13 +4981,10 @@ public actor SessionCoordinator {
         let mayBeAnswered = transcript.text.contains("?") || StandaloneQuestion.searchWords(transcript.text).isQuestion || LongerSentence.hasAQuestion(transcript.text)
             || LongerSentence.asksForWords(transcript.text) || turnEarlier.last.map { $0.isAboutAnAnswer || $0.asks } == true
         // What the model ends with is held against what was seen: one new round for the whole request.
-        var ends = EndCheck.Watch(request: transcript.text, copiesBefore: dependencies.clipboardChanges?(), after: turnEarlier.last)
+        var ends = EndCheck.Watch(request: transcript.text, copiesBefore: dependencies.clipboardChanges?(), after: turnEarlier.last, system: system)
 
         while let stream = currentStream, !Task.isCancelled, activeTurnGeneration == generation {
-            if timeSource.now() >= turnDeadline {
-                await handleTurnLimitReached(message: appText("Atingi o limite de tempo deste turno.", "I reached the time limit for this request."), generation: generation)
-                return
-            }
+            if timeSource.now() >= turnDeadline { return reachTimeLimit(generation: generation) }
             if executedSteps >= configuration.maxStepsPerTurn {
                 await handleTurnLimitReached(message: appText("Atingi o limite de passos deste turno.", "I reached the step limit for this request."), generation: generation)
                 return
@@ -4950,7 +5070,7 @@ public actor SessionCoordinator {
                     case let .action(step) where step.origin == .planner:
                         replyFromModel = true
                         replyVerbs.append(LoopDiagnostics.verb(of: step.action))
-                        replyCharacters += ((try? step.action.line)?.count ?? 0) + 1
+                        replyCharacters += ((try? step.action.line(on: system))?.count ?? 0) + 1
                     case .control(.done):
                         replyFromModel = true
                         replyVerbs.append("done")
@@ -5171,7 +5291,7 @@ public actor SessionCoordinator {
                             newItemRepairUsed = true
                             diagnose("step refused action=\(verb) reason=newItemNotCreated kind=\(kind.rawValue); one new round")
                             pendingPlannerNote = PlannerRoundPolicy.joinedNotes(
-                                pendingPlannerNote, PlannerRoundPolicy.newItemFirstNote(kind: kind, refusedVerb: verb)
+                                pendingPlannerNote, PlannerRoundPolicy.newItemFirstNote(kind: kind, refusedVerb: verb, on: system)
                             )
                             shouldReplan = true
                             break
@@ -5371,7 +5491,7 @@ public actor SessionCoordinator {
                             }
                             // Also after a wait: the page asked for may have been still loading.
                             if isTheEnd || OnePressRequest.isDone(transcript.text, by: worked.last, on: screenBeforeLastActed,
-                                                                  leaving: currentObservation?.snapshot) {
+                                                                  leaving: currentObservation?.snapshot, system: system) {
                                 diagnose("planner round=\(iteration) the one press asked for is done; turn finished")
                                 launchDetachedTeardownIfActive(generation: generation)
                                 await emitTiming(stage: .turnFinished, detail: "done")
@@ -5498,7 +5618,7 @@ public actor SessionCoordinator {
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return }
                 // With no model to tell, they are for nobody here, as they were.
                 if isUnaddressed { return await endUnaddressed(refused: false, generation: generation) }
-                var message = SpokenMessages.textModelFailure(error)
+                var message = SpokenMessages.textModelFailure(error, on: system)
                 if TextModelRetry.isLate(error) {
                     if lateRetryRound == replyRound {
                         diagnose("planner round=\(replyRound) first text late attempt=2; no new try")
@@ -5638,15 +5758,12 @@ public actor SessionCoordinator {
                 await emitTiming(stage: .turnFinished, detail: "ask")
                 // L-R7-2: recheck after the timing await before reopening listening.
                 guard canContinueGeneration(generation) else { return }
-                if configuration.reopenListeningOnAsk {
+                if reopensListening {
                     // The question stays in the listening pill until the person answers or closes it.
                     await transition(to: .listening, detail: askedQuestion, expectedGeneration: generation)
                     guard canContinueGeneration(generation) else { return }
                     do {
-                        try await dependencies.voice.startListening(
-                            locale: configuration.defaultLocale,
-                            format: configuration.defaultAudioFormat
-                        )
+                        try await openMicrophone(locale: configuration.defaultLocale)
                     } catch {
                         guard canContinueGeneration(generation) else { return }
                         await publishFailure(error, detail: appText("Não consegui retomar a escuta.", "I couldn't start listening again."), expectedGeneration: generation)
@@ -5820,10 +5937,7 @@ public actor SessionCoordinator {
                 await handleTurnLimitReached(message: appText("Atingi o limite de passos deste turno.", "I reached the step limit for this request."), generation: generation)
                 return
             }
-            if timeSource.now() >= turnDeadline {
-                await handleTurnLimitReached(message: appText("Atingi o limite de tempo deste turno.", "I reached the time limit for this request."), generation: generation)
-                return
-            }
+            if timeSource.now() >= turnDeadline { return reachTimeLimit(generation: generation) }
 
             // Waiting and waiting is no plan (`WaitingAnswers`): the turn ends and says so.
             var waitedEnough = false
@@ -5976,7 +6090,7 @@ public actor SessionCoordinator {
                 guard canContinueGeneration(generation) else { return }
                 await publishFailure(
                     error, detail: appText("Não consegui continuar o pedido.", "I couldn't continue the request."),
-                    message: SpokenMessages.textModelFailure(error), expectedGeneration: generation
+                    message: SpokenMessages.textModelFailure(error, on: system), expectedGeneration: generation
                 )
                 await emitTiming(stage: .turnFinished, detail: "error")
                 return
@@ -6004,7 +6118,27 @@ public actor SessionCoordinator {
     }
 
     private func doubt(_ end: EndCheck.End, _ ends: EndCheck.Watch, worked: [RepeatedStepGuard.Worked]) -> EndCheck.Doubt? {
-        ends.doubt(end, now: currentObservation?.snapshot, worked: worked, copies: dependencies.clipboardChanges?())
+        if let found = ends.doubt(end, now: currentObservation?.snapshot, worked: worked, copies: dependencies.clipboardChanges?()) {
+            return found
+        }
+        // "Done" over a tab that was asked for by name, with another one still in front: nothing changed for the person.
+        guard case .done = end, let now = currentObservation?.snapshot,
+              let name = Self.tabNameAsked(ends.request, on: now),
+              let selected = TabStrip.strips(in: now).flatMap(\.tabs).first(where: TabStrip.isSelected),
+              TabStrip.score(selected, name: TabStrip.words(name)) == 0 else { return nil }
+        return .nothingChanged
+    }
+
+    /// The tab a request asks for by name, as the grammar reads it on the screen in hand.
+    private static func tabNameAsked(_ request: String, on snapshot: AccessibilitySnapshot) -> String? {
+        let now = Date()
+        let transcript = Transcript(
+            id: UUID(), text: request, isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now,
+            providerID: FastPathEngine.typedProviderID)
+        guard case let .tab(.named(name, _))? = FastPathEngine().evaluate(
+            transcript: transcript, sessionOpen: true, snapshot: snapshot, lastActionLine: nil).intent
+        else { return nil }
+        return name
     }
 
     /// The model had its one more round, and it is still not done: the person hears that, and never "Pronto".
@@ -6332,8 +6466,8 @@ public actor SessionCoordinator {
         }
 
         if timeSource.now() >= turnDeadline {
-            await presentFailure(appText("Atingi o limite de tempo deste turno.", "I reached the time limit for this request."), generation: generation)
-            return .stopTurnLimitReached
+            reachTimeLimit(generation: generation)
+            return .stopTurnInterrupted
         }
 
         if executedSteps >= configuration.maxStepsPerTurn {
@@ -6356,7 +6490,7 @@ public actor SessionCoordinator {
 
         // 1. Validate action and @eN references against the current snapshot.
         do {
-            try step.action.validate()
+            try step.action.validate(on: system)
         } catch {
             let reason = "Invalid action: \(String(describing: error))"
             let outcome: ActionOutcome = .failed(reason: reason)
@@ -6516,7 +6650,7 @@ public actor SessionCoordinator {
         // person named themselves ("aperta delete") with nothing chosen before it is for the focus they left, which
         // the executor checks like any other key.
         var deletingKeyLanding: DeletingKeyGuard.Landing?
-        if case let .press(combo) = step.action, DeletingKeyGuard.deletes(combo),
+        if case let .press(combo) = step.action, DeletingKeyGuard.deletes(combo, on: currentObservation?.snapshot),
            turnSubject != nil || DeletingKeyGuard.needsSubject(step.origin) {
             func whereItLands(_ subject: ScreenElement) -> DeletingKeyGuard.Landing? {
                 currentObservation.flatMap {
@@ -6571,8 +6705,10 @@ public actor SessionCoordinator {
             pointHits: pointHits
         )
         let isAnItem = step.rationale == ItemDeletion.rationale
-        if isAnItem, let turnChosenName, gateContext.again == nil {
-            gateContext.again = StepReread(selectedItems: .init(count: 1, firstName: turnChosenName, isNameHidden: true))
+        if isAnItem, let turnChosenName, gateContext.again?.selectedItems == nil {
+            var again = gateContext.again ?? StepReread()
+            again.selectedItems = .init(count: 1, firstName: turnChosenName, isNameHidden: true)
+            gateContext.again = again
         }
         // What the list calls the one chosen in it is no "essa foto", which the reading did not tell the model.
         if deletingKeyLanding != nil, let told = gateContext.again?.selectedItems, told.count == 1, let name = told.firstName,
@@ -6883,6 +7019,11 @@ public actor SessionCoordinator {
             isExecutingStep = false
             return .stopTurnInterrupted
         }
+        if let confirm = dependencies.confirmPresent, !(await confirm()) {
+            isExecutingStep = false
+            diagnose("step stopped: session is not present")
+            return .stopTurnInterrupted
+        }
         if reobserveAfter, !SettleListening.mayOpenSomething(step.action, target: resolvedElement) {
             await dependencies.observer.listenBeforeAction()
         }
@@ -7084,6 +7225,7 @@ public actor SessionCoordinator {
                 currentObservation = nil
             }
             await emitTiming(stage: .snapshotUpdated, detail: "reobserve-error")
+            if let reason = error as? ScreenOutOfReach { return await stopOutOfReach(reason, generation: generation) }
             return .failure(
                 reason: "Reobservation failed: \(String(describing: error))",
                 userMessage: appText("Não consegui observar a tela depois dessa ação.", "I couldn't read the screen after that action.")
@@ -7148,6 +7290,10 @@ public actor SessionCoordinator {
         diagnose("target under another window; page scrolled")
         guard (try? await timeSource.sleep(timeSource.now().advanced(by: Self.pageScrollPause))) != nil,
               activeTurnGeneration == generation else { return nil }
+        if let confirm = dependencies.confirmPresent, !(await confirm()) {
+            diagnose("re-click stopped: session is not present")
+            return nil
+        }
         // Where it has to be now: the executor reads the element again and refuses it anywhere else.
         var moved = target
         moved.frame = Rect(x: frame.minX, y: frame.minY + way.rounded(), width: frame.size.width, height: frame.size.height)
@@ -7165,7 +7311,7 @@ public actor SessionCoordinator {
     /// What the words of a later turn may go on from: a scroll ("mais"), a change of tab ("próxima"), or this turn's
     /// request when it is one to repeat ("de novo"). Once something else is done, nothing is.
     private func noteFollowUp(of step: ActionStep) {
-        let line = try? step.action.line
+        let line = try? step.action.line(on: system)
         let done: String?
         switch step.action {
         case .scroll: done = line
@@ -7603,6 +7749,10 @@ public actor SessionCoordinator {
             in: observation.snapshot, surroundings: surroundings, lastClick: lastClickPoint, keeping: nil) else { return }
         let context = await makeGateContext(for: step, resolvedElement: scroll.area, screenTextInPrompt: false)
         guard Self.isAllow(await dependencies.gate.evaluate(step: step, context: context)), activeTurnID == turnID, pendingConfirmation != nil else { return }
+        if let confirm = dependencies.confirmPresent, !(await confirm()) {
+            diagnose("question scroll stopped: session is not present")
+            return
+        }
         let result = await dependencies.executor.executeStep(
             step, approvedTarget: scroll.area, approvedDropTarget: nil, approvedApplication: context.focusedApp, openURLWith: nil, scrollPoint: scroll.point)
         diagnose("scrolled under the question")
@@ -7629,6 +7779,16 @@ public actor SessionCoordinator {
         await transition(to: .interrupted, detail: reason, expectedGeneration: generation)
         await speakReply(reason, generation: generation)
         // The sentence says why the step was refused: it stays up as long as an error does.
+        scheduleInterruptedReset(hold: max(configuration.interruptedDisplayDuration, configuration.explanationDisplayDuration))
+        return .stopTurnInterrupted
+    }
+
+    /// The screen was locked, or the system opened a permission window, in the middle of a request: no step reaches anything
+    /// any more, and no model is asked about a screen that is not there. Whoever locked it knows, and is told nothing aloud.
+    private func stopOutOfReach(_ reason: ScreenOutOfReach, generation: UInt64) async -> StepFlowResult {
+        diagnose("interrupted source=screen reason=\(reason.rawValue)")
+        await transition(to: .interrupted, detail: reason.message(), expectedGeneration: generation)
+        if reason != .locked { await speakReply(reason.message(), generation: generation) }
         scheduleInterruptedReset(hold: max(configuration.interruptedDisplayDuration, configuration.explanationDisplayDuration))
         return .stopTurnInterrupted
     }
@@ -7730,7 +7890,9 @@ public actor SessionCoordinator {
         var resolvedDisplayName: String?
         var nameFromRequest = false
         if case let .openApplication(name) = step.action {
-            if let application = applicationResolver?.resolveExactApplication(named: name) {
+            // A page of the Settings of Windows is judged as the Settings.
+            let isPage = system == .windows && FastPathConfig.windowsSettingsPage(named: name) != nil
+            if let application = applicationResolver?.resolveExactApplication(named: isPage ? "Settings" : name) {
                 resolvedBundleID = application.bundleID
                 resolvedDisplayName = application.displayName
                 nameFromRequest = Self.applicationNamed(in: currentRequestText, names: [application.displayName, name])
@@ -8396,7 +8558,8 @@ public actor SessionCoordinator {
     /// item with the requested name (a note titled "Planilha", M2). `maker`: the installed application that makes it, where the
     /// request is to be done; with none, the planner tells the person, or points to the right kind of app. The words are
     /// Versailles's own; only the names of the applications come from outside, redacted and kept to one line.
-    static func missingItemNote(application: String, kind: NewItemKind, maker: String? = nil) -> String {
+    static func missingItemNote(application: String, kind: NewItemKind, maker: String? = nil, on system: HostSystem = .current) -> String {
+        let newItem = system == .windows ? "ctrl+n" : "cmd+n"
         let fact = """
         App fact (from Versailles, not from the screen): the app in front, "\(NewItemPlace.shown(application))", has no "\(kind.rawValue)" item: its new-item menu offers a different kind. \
         Do not make another kind of item and give it the requested name (no note or document titled "\(kind.rawValue)").
@@ -8408,7 +8571,7 @@ public actor SessionCoordinator {
             """
         }
         return fact + " " + """
-        "\(NewItemPlace.shown(maker))" is installed and makes it: open it, make a new one there with cmd+n and do the request in that one, never in \
+        "\(NewItemPlace.shown(maker))" is installed and makes it: open it, make a new one there with \(newItem) and do the request in that one, never in \
         one already open. If the request names another app or site, use that one. Never end with cannot because the app in front lacks it.
         """
     }
@@ -8456,14 +8619,14 @@ public actor SessionCoordinator {
             let title = await commandNMenuTitle(of: front, from: probe)
             guard canContinueGeneration(generation) else { return .here }
             if title == nil { diagnose("newItem menu probe unavailable app=\(front.bundleID ?? "?") kind=\(kind.rawValue)") }
-            let isKnown = ItemApplications.kinds(madeBy: front.bundleID).contains(kind) || title.map { ItemApplications.menuItem($0, names: kind) } == true
+            let isKnown = ItemApplications.kinds(madeBy: front.bundleID, on: system).contains(kind) || title.map { ItemApplications.menuItem($0, names: kind) } == true
             if isKnown { return .here }
             if !isCertain {
                 if turnOpenedApplication != nil || saidHere || !ItemApplications.needsSaying(kind, isMail: isMail) {
-                    if ItemApplications.isMade(kind, by: front.bundleID, menuItem: title, isMail: isMail) { return .here }
-                } else if ItemApplications.says(kind, by: front.bundleID, menuItem: title, isMail: isMail)
+                    if ItemApplications.isMade(kind, by: front.bundleID, menuItem: title, isMail: isMail, on: system) { return .here }
+                } else if ItemApplications.says(kind, by: front.bundleID, menuItem: title, isMail: isMail, on: system)
                             // Their mail application, unless it is one that makes none: a browser set for mail.
-                            || isMail && ItemApplications.isMade(kind, by: front.bundleID, menuItem: title, isMail: true)
+                            || isMail && ItemApplications.isMade(kind, by: front.bundleID, menuItem: title, isMail: true, on: system)
                                 && Self.sameApplication(applicationResolver?.defaultMailApplication().map(Self.reference(to:)), front) {
                     return .here
                 }
@@ -8471,26 +8634,26 @@ public actor SessionCoordinator {
         }
         diagnose("newItem menu mismatch app=\(front.bundleID ?? "?") kind=\(kind.rawValue)")
         if kind == .message, !isMail { return .model(note: NewItemPlace.messageNote(application: front.name), isPossible: true) }
-        guard mayGo else { return .model(note: Self.missingItemNote(application: front.name, kind: kind), isPossible: false) }
+        guard mayGo else { return .model(note: Self.missingItemNote(application: front.name, kind: kind, on: system), isPossible: false) }
         if turnOpenedApplication == nil, !isOurs, let made = await pageMaker(of: kind, isMail: isMail, in: front, generation: generation) {
             return .model(note: NewItemPlace.pageNote(kind: kind, button: made.name, what: made.what), isPossible: true)
         }
         // "Aqui", and the one in front makes none: no other application is opened over it, unless the word points at nothing there.
         if saidHere, !(ItemApplications.needsSaying(kind) && ItemApplications.hereIsNowhere(front.bundleID)) {
-            return .model(note: isMail ? NewItemPlace.messageNote(application: front.name) : Self.missingItemNote(application: front.name, kind: kind), isPossible: isMail)
+            return .model(note: isMail ? NewItemPlace.messageNote(application: front.name) : Self.missingItemNote(application: front.name, kind: kind, on: system), isPossible: isMail)
         }
         let mayBeThePage = saidHere ? await pageSpeaksOfItems() : false
-        let (maker, titles) = await NewItemPlace(resolver: applicationResolver, listing: dependencies.openApplications, probe: probe, timeSource: timeSource)
+        let (maker, titles) = await NewItemPlace(resolver: applicationResolver, listing: dependencies.openApplications, probe: probe, timeSource: timeSource, system: system)
             .choose(kind, isMail: isMail, besides: front, knowing: commandNMenuTitleCache)
         guard canContinueGeneration(generation) else { return .here }
         commandNMenuTitleCache.merge(titles) { $1 }
-        if mayBeThePage { return .model(note: NewItemPlace.pageMayNote(kind: kind, maker: maker?.displayName), isPossible: maker != nil) }
+        if mayBeThePage { return .model(note: NewItemPlace.pageMayNote(kind: kind, maker: maker?.displayName, on: system), isPossible: maker != nil) }
         guard let maker else {
-            return .model(note: isMail ? NewItemPlace.messageNote(application: front.name) : Self.missingItemNote(application: front.name, kind: kind), isPossible: isMail)
+            return .model(note: isMail ? NewItemPlace.messageNote(application: front.name) : Self.missingItemNote(application: front.name, kind: kind, on: system), isPossible: isMail)
         }
         // The request said another application, or asks for more than this Mac does alone. A file with its name is one to be saved.
         guard onlyMakes, turnOpenedApplication == nil, kind != .file || !ItemApplications.isAFileName(transcript.text) else {
-            return .model(note: Self.missingItemNote(application: front.name, kind: kind, maker: maker.displayName), isPossible: true)
+            return .model(note: Self.missingItemNote(application: front.name, kind: kind, maker: maker.displayName, on: system), isPossible: true)
         }
         diagnose("newItem place app=\(maker.bundleID) kind=\(kind.rawValue)")
         return .elsewhere(maker)
@@ -8499,6 +8662,9 @@ public actor SessionCoordinator {
     /// How the menu of `application` calls the item its Command-N makes; nil when it does not say in time. The answer is kept by PID: an
     /// app's first read is cold and gets 150 ms (at 50 ms, every read in the logs of 21/12/2026 gave up).
     private func commandNMenuTitle(of application: AppRef, from probe: any NewItemMenuProbing) async -> String? {
+        // Never its own: the probe reads off the main thread, and macOS answers a process about itself on the
+        // thread that asks, running its interface there.
+        guard !AgentProcessIdentity().matches(application) else { return nil }
         if application.pid > 0, let known = commandNMenuTitleCache[application.pid] { return known }
         let title = await probe.commandNMenuItemTitle(in: application, timeout: Self.commandNMenuProbeTimeout)
         if application.pid > 0, let title { commandNMenuTitleCache[application.pid] = title }
@@ -8853,13 +9019,13 @@ public actor SessionCoordinator {
                     // the plain sentence; late once with no new try possible: the model's own reason.
                     await publishFailure(
                         error, detail: appText("Não consegui escrever o texto.", "I couldn't write the text."),
-                        message: lateRetryUsed ? TextModelRetry.lateAgainMessage() : SpokenMessages.textModelFailure(error),
+                        message: lateRetryUsed ? TextModelRetry.lateAgainMessage() : SpokenMessages.textModelFailure(error, on: system),
                         expectedGeneration: generation
                     )
                 } else if typedCharacters == 0 {
                     await publishFailure(
                         error, detail: appText("Não consegui escrever o texto.", "I couldn't write the text."),
-                        message: SpokenMessages.textModelFailure(error), expectedGeneration: generation
+                        message: SpokenMessages.textModelFailure(error, on: system), expectedGeneration: generation
                     )
                 } else {
                     await presentFailure(SpokenMessages.directWriteStopped(), generation: generation)
@@ -9058,7 +9224,7 @@ public actor SessionCoordinator {
         guard newItem.newItemKind == .message, let probe = dependencies.newItemMenuProbe else { return .ready }
         // The application for e-mail is the one the person chose, and nobody knows what its shortcut makes.
         let title = await commandNMenuTitle(of: opened, from: probe)
-        guard !ItemApplications.isMade(.message, by: opened.bundleID, menuItem: title, isMail: true) else { return .ready }
+        guard !ItemApplications.isMade(.message, by: opened.bundleID, menuItem: title, isMail: true, on: system) else { return .ready }
         turnMissingItemNotice = NewItemPlace.messageNote(application: opened.name)
         return .model
     }
@@ -9131,7 +9297,7 @@ public actor SessionCoordinator {
 
     /// Nil when only the shortcut is known, sent while the person spoke to an application that nobody knows.
     private func kindOfItem(in application: AppRef) -> NewItemKind? {
-        turnItem?.kind ?? (ItemApplications.kinds(madeBy: application.bundleID).contains(.note) ? .note : nil)
+        turnItem?.kind ?? (ItemApplications.kinds(madeBy: application.bundleID, on: system).contains(.note) ? .note : nil)
     }
 
     /// Why the field with the focus is not the one of the new item; nil when it is. Until an item opens, the focus is in the one that was
@@ -9283,7 +9449,7 @@ public actor SessionCoordinator {
     /// names what is never written.
     private func namedPlace(in transcript: Transcript) -> TextPlace? {
         guard transcript.origin.isDeliberate || !transcript.mayBeTheLoudspeaker, turnWithheldKinds.isEmpty else { return nil }
-        return FastPathEngine(appResolver: applicationResolver).textPlace(in: transcript.text)
+        return FastPathEngine(appResolver: applicationResolver, system: system).textPlace(in: transcript.text)
     }
 
     /// "Escreve um poema nas notas", "anota nas notas: comprar pão": in a new note, with no model to plan it. With the cursor in one already
@@ -9400,7 +9566,7 @@ public actor SessionCoordinator {
 
     /// The page of text that `application` makes with its new-item shortcut, by the table of the known ones, else by its menu.
     private func pageOfText(madeBy application: AppRef) async -> NewItemKind? {
-        let pages: [NewItemKind] = [.note, .document, .file], known = ItemApplications.kinds(madeBy: application.bundleID)
+        let pages: [NewItemKind] = [.note, .document, .file], known = ItemApplications.kinds(madeBy: application.bundleID, on: system)
         guard known.isEmpty else { return pages.first(where: known.contains) }
         guard !ItemApplications.makesNone(application.bundleID), let probe = dependencies.newItemMenuProbe,
               let title = await commandNMenuTitle(of: application, from: probe) else { return nil }
@@ -9695,6 +9861,12 @@ public actor SessionCoordinator {
         await transition(to: .idle, detail: nil, expectedGeneration: generation)
     }
 
+    /// Whether the microphone opens for the answer to a question that ended the turn. One made to a typed request is read on the pill:
+    /// nobody was talking, and a session that lives longer than one request cannot tell it in its configuration.
+    private var reopensListening: Bool {
+        configuration.reopenListeningOnAsk && turnRequest?.transcript.origin != .typed
+    }
+
     /// Ends the turn with a question of the assistant's own: as after one of the model's, the next request is its answer.
     /// With an `offer`, its titles are for the person alone: what is kept for the model is that it was asked which one.
     private func endAsking(_ question: String, asked request: String, hint: String?, offer: ShownByName.Offer? = nil, generation: UInt64) async {
@@ -9706,7 +9878,7 @@ public actor SessionCoordinator {
         guard canContinueGeneration(generation) else { return }
         await emitTiming(stage: .turnFinished, detail: "ask")
         guard canContinueGeneration(generation) else { return }
-        guard configuration.reopenListeningOnAsk else {
+        guard reopensListening else {
             launchDetachedTeardownIfActive(generation: generation)
             await presentNotice(question, generation: generation, speak: false)
             guard canContinueGeneration(generation) else { return }
@@ -9715,7 +9887,7 @@ public actor SessionCoordinator {
         await transition(to: .listening, detail: question, expectedGeneration: generation)
         guard canContinueGeneration(generation) else { return }
         do {
-            try await dependencies.voice.startListening(locale: configuration.defaultLocale, format: configuration.defaultAudioFormat)
+            try await openMicrophone(locale: configuration.defaultLocale)
         } catch {
             guard canContinueGeneration(generation) else { return }
             await publishFailure(error, detail: appText("Não consegui retomar a escuta.", "I couldn't start listening again."), expectedGeneration: generation)
@@ -10087,7 +10259,7 @@ public actor SessionCoordinator {
     /// turn is already acting this replaces the words of the step that started it.
     /// Thinking, with `detail` in the pill (the new try after a late answer). Same reason as `showActing`: while the
     /// turn already thinks, `transition` would not reach the pill.
-    private func showThinking(detail: String, expectedGeneration: UInt64) async {
+    private func showThinking(detail: String?, expectedGeneration: UInt64) async {
         await drawing?.value
         guard activeTurnGeneration == expectedGeneration else { return }
         guard state == .thinking else {
@@ -10233,6 +10405,7 @@ public actor SessionCoordinator {
         let pending = pendingTerminalCleanups
         pendingTerminalCleanups.removeAll()
         for task in pending { task.cancel() }
+        noticeSpeech?.cancel()
     }
 
     /// Whether `generation` may still produce effects (speech, transitions, teardown)
@@ -10266,8 +10439,7 @@ public actor SessionCoordinator {
             await self.runBoundedTerminalCleanup(
                 token: token,
                 budget: budget,
-                teardown: { await observer.endActiveObservation() },
-                speaksNotice: nil
+                teardown: { await observer.endActiveObservation() }
             )
         })
     }
@@ -10275,34 +10447,17 @@ public actor SessionCoordinator {
     private func runBoundedTerminalCleanup(
         token: UInt64,
         budget: Duration,
-        teardown: @escaping @Sendable () async -> Void,
-        speaksNotice: (text: String, voice: any VoiceIO, locale: String)?
+        teardown: @escaping @Sendable () async -> Void
     ) async {
         // Actor-isolated fence: a cleanup superseded by a newer token before it even starts
         // is dropped, and a completion that wakes after a newer cleanup was minted is ignored.
-        // The operation itself only touches the injected observer/voice ports, never state.
+        // The operation itself only touches the injected observer port, never state.
         guard terminalCleanupToken == token, !Task.isCancelled else { return }
         let (stream, continuation) = AsyncStream.makeStream(of: Bool.self)
         let cleanupClock = timeSource
         let cleanupDeadline = cleanupClock.now().advanced(by: budget)
         let work = Task.detached(priority: .userInitiated) {
-            // Teardown and terminal notice run CONCURRENTLY in a task group, never
-            // sequentially: a slow, non-cooperative teardown must not delay (or, once the
-            // token is fenced off, resurrect) the spoken notice (L-R5-3).
-            await withTaskGroup(of: Void.self) { group in
-                group.addTask { await teardown() }
-                if let speaksNotice {
-                    group.addTask {
-                        // Cancellation fence before touching the shared voice port:
-                        // a cleanup invalidated while this group was starting must
-                        // never speak into a newer turn (L-R6-2).
-                        guard !Task.isCancelled else { return }
-                        try? await speaksNotice.voice.speak(
-                            speaksNotice.text, voice: nil, locale: speaksNotice.locale
-                        )
-                    }
-                }
-            }
+            await teardown()
             continuation.yield(true)
         }
         let timer = Task.detached(priority: .userInitiated) {

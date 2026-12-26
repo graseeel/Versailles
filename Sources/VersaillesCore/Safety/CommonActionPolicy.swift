@@ -60,6 +60,9 @@ public enum CommonActionPolicy {
         switch step.action {
         case .wait, .activate, .openApplication: return !target.isSystemSecurityDialog
         case let .openURL(url): return !target.isSystemSecurityDialog && !urlCarriesPersonalData(url)
+        // On Windows the system's own keys do not reach that window either.
+        case let .press(combo) where target.system == .windows && combo.isSystemKey
+            && combo.windowsCommand.map([.printScreen, .showDesktop, .startMenu].contains) != false: return !target.isSystemSecurityDialog
         default: break
         }
         // In a chat (the only flow is `.messaging`), typing the message is not the risky part; the
@@ -104,14 +107,15 @@ public enum CommonActionPolicy {
     /// find, address bar, undo and redo, select all, text style, zoom, tab and window switching, hide and
     /// minimize. Close, quit, delete, copy, paste, save and print are not here.
     ///
-    /// In the Finder, Cmd+O, Cmd+Down and Cmd+Up open the selected item (an installer, a script),
+    /// In the Finder and in the Explorer, Cmd+O, Cmd+Down and Cmd+Up open the selected item (an installer, a script),
     /// so they are not common there; in a browser, Cmd+Shift+N opens a private window.
     public static func isCommonShortcut(_ combo: KeyCombo, in app: AppRef? = nil, webPage: Bool = false) -> Bool {
         let key = combo.key
         let modifiers = combo.modifiers
-        let bundle = app?.bundleID?.lowercased()
+        // Cmd+H and Cmd+M, by what they do on Windows.
+        if let command = combo.windowsCommand { return [.hideApp, .minimizeWindow].contains(command) }
         if modifiers == [.command] {
-            if bundle == "com.apple.finder", ["o", "up", "down"].contains(key) { return false }
+            if KnownApplications.isFileManager(app?.bundleID), ["o", "up", "down"].contains(key) { return false }
             return commandShortcuts.contains(key)
         }
         if modifiers == [.command, .shift] {

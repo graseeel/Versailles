@@ -33,7 +33,7 @@ struct PageHistoryTests {
     @Test(arguments: [("Volta a página.", back), ("volta à página", back), ("Volta uma página", back), ("volte a página", back), ("go back a page", back),
                       ("Go back one page.", back), ("avança a página", ahead), ("Avança uma página.", ahead), ("go forward", ahead), ("go forward a page", ahead)])
     func isAKeyInABrowserAndInTheFinder(text: String, line: String) {
-        for front in ["com.google.Chrome", "com.apple.Safari", "com.apple.finder"] {
+        for front in ["com.google.Chrome", "com.apple.Safari", "com.apple.finder", #"c:\windows\explorer.exe"#] {
             for origin in [RequestOrigin.shortcut, .wakePhrase, .openMicrophone] { #expect(lines(text, origin, front: front) == [line], "\(text) \(front) \(origin)") }
             #expect(lines(text, front: nil, on: screen(front, title: "Notícias")) == [line])
         }

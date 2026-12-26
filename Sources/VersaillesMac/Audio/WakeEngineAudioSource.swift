@@ -36,8 +36,8 @@ public final class WakeEngineAudioSource: WakeAudioSource, @unchecked Sendable {
         )
     }
 
-    /// 16 kHz mono PCM16: what the on-device recognizer takes.
-    static let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16)
+    /// 16 kHz mono PCM16: what the on-device recognizer takes, and the filter.
+    static let format = MicrophoneLane.format
     /// About 85 ms at 48 kHz.
     static let tapFrames: AVAudioFrameCount = 4096
 

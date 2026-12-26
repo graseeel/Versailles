@@ -23,6 +23,8 @@ private final class SearchBrowser: TabSearchSurface, MenuCommandPressing, @unche
         var filtered: [String] = []
         var listed: [String] = []
         var narrowsAt = Duration.zero
+        /// The list narrows 90 ms after the name is typed, as measured.
+        var narrowsAfter = Duration.milliseconds(90)
         var selected = 0
         var now = Duration.zero
         var inFront = true
@@ -40,6 +42,10 @@ private final class SearchBrowser: TabSearchSurface, MenuCommandPressing, @unche
         /// The app lists nothing it can be read from.
         var listsNothing = false
         var onSleep: (@Sendable (inout State) -> Void)?
+        /// Whether the search was open at each time what it changed was put back.
+        var putBack: [Bool] = []
+        /// And at each time the search was waited for to leave.
+        var left: [Bool] = []
     }
 
     private let lock = NSLock()
@@ -123,8 +129,7 @@ private final class SearchBrowser: TabSearchSurface, MenuCommandPressing, @unche
                     return wanted.allSatisfy { word in words.contains { $0.contains(word) } }
                 }
                 state.selected = 0
-                // The list narrows 90 ms later, as measured.
-                state.narrowsAt = state.now + .milliseconds(90)
+                state.narrowsAt = state.now + state.narrowsAfter
             case let .press(combo):
                 state.sent.append((try? Action.press(combo).line) ?? combo.key)
                 guard state.isOpen else { return }
@@ -144,6 +149,11 @@ private final class SearchBrowser: TabSearchSurface, MenuCommandPressing, @unche
     }
 }
 
+extension SearchBrowser {
+    func putBack(in app: AppRef) async { with { $0.putBack.append($0.isOpen) } }
+    func leaves(_ app: AppRef) async { with { $0.left.append($0.isOpen) } }
+}
+
 private final class Reports: @unchecked Sendable {
     private let lock = NSLock()
     private var all: [TabSearchReport] = []
@@ -151,9 +161,10 @@ private final class Reports: @unchecked Sendable {
     var last: TabSearchReport? { lock.withLock { all.last } }
 }
 
-private func search(_ app: SearchBrowser, reports: Reports = Reports()) -> TabSearch {
+private func search(_ app: SearchBrowser, reports: Reports = Reports(), system: HostSystem = .mac) -> TabSearch {
     var search = TabSearch(menu: app, surface: app, onReport: { reports.add($0) })
     search.clock = app.clock
+    search.system = system
     return search
 }
 
@@ -542,6 +553,41 @@ struct TabSearchTests {
         await #expect(throws: CancellationError.self) { try await task.value }
         #expect(app.sent == ["type brasil", "press escape"])
         #expect(!app.isOpen)
+        #expect(app.with { $0.putBack } == [true], "put back before it closes")
+        #expect(app.with { $0.left } == [false], "a request that is stopped waits for it too")
+    }
+
+    /// A browser that just opened takes longer to narrow its list: the rows that do not answer to the name say that it has not yet.
+    @Test func onWindowsAListThatIsStillWholeIsWaitedFor() async throws {
+        let app = SearchBrowser(wikipedia) { $0.narrowsAfter = .milliseconds(900) }
+        let report = try await search(app, system: .windows).run(name: ["brasil"], query: "brasil", closing: false, in: browser)
+        #expect(report.end == .switched && report.rows == 2)
+        #expect(!app.sent.contains("press down"), "the row is chosen in the list that was narrowed")
+
+        let never = SearchBrowser(wikipedia) { $0.narrowsAfter = .seconds(60) }
+        _ = try await search(never, system: .windows).run(name: ["brasil"], query: "brasil", closing: false, in: browser)
+        #expect(never.with { $0.now } < .milliseconds(1_700), "and not for ever")
+    }
+
+    @Test func whatTheSearchChangedIsPutBackHoweverItEnds() async throws {
+        for (name, change, isOpen) in [("banco central", { _ in }, false), ("nada disso", { _ in }, true),
+                                       ("brasil", { $0.listsNothing = true }, true)] as [(String, (inout SearchBrowser.State) -> Void, Bool)] {
+            let app = SearchBrowser(wikipedia, change: change)
+            _ = try await search(app).run(name: TabStrip.words(name), query: name, closing: false, in: browser)
+            #expect(app.with { $0.putBack } == [isOpen], "\(name)")
+            #expect(app.with { $0.left } == [false], "\(name): nothing comes next before it left")
+        }
+    }
+
+    @Test func onWindowsAChangeNeverChoosesBetweenDifferentTabs() async throws {
+        let several = SearchBrowser(wikipedia) { $0.current = 5 }
+        #expect(try await search(several, system: .windows).run(name: ["wikipedia"], query: "wikipedia", closing: false, in: browser).end == .ambiguous)
+        #expect(several.sent == ["type wikipedia", "press escape"] && several.title == "Banco Central do Brasil")
+
+        let one = SearchBrowser(["Caixa de entrada", "O fim do YouTube? | Jornal da Tarde", "YouTube"])
+        #expect(try await search(one, system: .windows).run(name: ["youtube"], query: "youtube", closing: false, in: browser).end == .switched)
+        #expect(one.title == "YouTube", "one is the name itself, the other mentions it")
+        #expect(SpokenMessages.tabAmbiguous(name: "youtube", said: "", closing: false, preferredLanguages: ["pt-BR"]).hasSuffix("diga o título dela."))
     }
 
     @Test func theLogLineSaysCountsAndTimeAndNoTitle() async throws {

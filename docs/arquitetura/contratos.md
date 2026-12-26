@@ -14,7 +14,7 @@ Cada módulo implementa um protocolo daqui, no seu próprio diretório. Os contr
   - Assíncronas: `async throws`.
   - Contínuas: `AsyncStream` ou `AsyncThrowingStream`.
   - Nada de callback, de `@MainActor` ou de singleton nos alvos portáteis.
-- **Alvos portáteis** (`VersaillesCore`, `VersaillesProviders`, `VersaillesPlatform`, `VersaillesRuntime`, `VersaillesTestSupport` e `versailles-mcp`):
+- **Alvos portáteis** (`VersaillesCore`, `VersaillesProviders`, `VersaillesPlatform`, `PortableAccelerate`, `VersaillesRuntime`, `VersaillesTestSupport` e `versailles-mcp`):
   - Importam só `Foundation`, mais `FoundationNetworking` com `#if canImport`.
   - Proibido: AppKit, CoreGraphics, ScreenCaptureKit, AVFoundation, Speech, Security, ApplicationServices, Cocoa, os e Combine.
   - O `scripts/check-portable.sh` falha o CI se aparecer um desses imports.
@@ -49,7 +49,9 @@ Cada módulo implementa um protocolo daqui, no seu próprio diretório. Os contr
 | `Sources/VersaillesProviders/Generators/` | geradores de texto |
 | `Sources/VersaillesProviders/Speech/` | STT e TTS em nuvem |
 | `Sources/VersaillesPlatform/` | protocolos e `EnvironmentSecretStore` |
-| `Sources/VersaillesTestSupport/` | fakes dos protocolos, em `Fakes/<Area>/` |
+| `Sources/PortableAccelerate/` | as funções do Accelerate que a escuta usa, para os sistemas sem ele |
+| `Sources/VersaillesTestSupport/` | fakes dos protocolos, em `Fakes/<Area>/`; o que o Windows ainda não liga, em `Ports/` |
+| `Sources/VersaillesTestServer/` | o servidor HTTP local dos testes do transporte e das atualizações |
 | `Sources/VersaillesMac/Screen/` e `Sources/VersaillesMac/Accessibility/` | tela e acessibilidade |
 | `Sources/VersaillesMac/Input/` e `Sources/VersaillesMac/Apps/` | entrada e apps |
 | `Sources/VersaillesMac/Audio/` e `Sources/VersaillesMac/Speech/` | áudio e fala |
@@ -237,7 +239,9 @@ Voz:
   - `func supportedLocales() async -> [String]`;
   - `func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession`.
 - `BackedSpeechToText` (`VersaillesRuntime`) é um `SpeechToTextProvider` feito de dois: o escolhido pela pessoa e um segundo, que ouve o mesmo som. As parciais são só do primeiro. O final do primeiro sai na hora quando `Rules.standsAlone` aceita; senão, espera o do segundo por até 300 ms, e `Rules.rescues` diz se ele toma o lugar. `cancel()` fecha os dois.
-- `NameSoundScoring` (`VersaillesRuntime`) diz quanto o começo de uma frase soa como o nome, de 0 a 1: `load()`, `unload()` e `score(_:)`, com 24.000 amostras a 16 kHz e a fala começando na amostra 2.400. No Mac é o `SoundOfTheName`. As regras estão em `NameInTheSound`: a nota só diz que o nome foi dito, e quem decide que é chamada é o pedido. Uma chamada assim vem com `WakeActivation.isByTheSound`, sem `phrase`, e vale como fala de qualquer pessoa perto do microfone (`RequestSpeaker.anyone`).
+- `NameSoundScoring` (`VersaillesRuntime`) diz quanto o começo de uma frase soa como o nome, de 0 a 1: `load()`, `unload()` e `score(_:)`, com 24.000 amostras a 16 kHz e a fala começando na amostra 2.400. É o `SoundOfTheName`, no Mac e no Windows. As regras estão em `NameInTheSound`: a nota só diz que o nome foi dito, e quem decide que é chamada é o pedido. Uma chamada assim vem com `WakeActivation.isByTheSound`, sem `phrase`, e vale como fala de qualquer pessoa perto do microfone (`RequestSpeaker.anyone`).
+- O filtro da música e a medida de quem falou (`EchoCanceller`, `CleanSpeech`, `MicrophoneLane`, `MusicFilter`, `VoiceEvidence`, `PlayedSilence`, `PlayedSpeech`, `VoiceInTheRoom`) são os mesmos arquivos no Mac e no Windows. Sem memória para a transformada, o `EchoCanceller` deixa o microfone passar como veio, em vez de parar o app.
+- No Windows, o que o computador toca vem do laço WASAPI da saída padrão, na mesma hora do microfone. Fone, mudo e saída a zero não contam como som tocando. Enquanto o filtro puder ouvir essa saída, o volume não precisa baixar sozinho.
 - `SessionCoordinator.isAsking` (`VersaillesRuntime`) diz se o que for dito agora responde a algo: uma confirmação na tela ou a pergunta do modelo que encerrou o turno anterior, enquanto ela vale. `InvocationTurnCoordinating.isAsking` (`VersaillesMac`) repassa isso; o padrão é `false`.
 - O protocolo `TextToSpeechProvider: Provider` tem `func synthesize(_ text: String, voice: String?, locale: String) -> AsyncThrowingStream<AudioChunk, Error>`.
 
@@ -258,7 +262,7 @@ Configuração e registro:
 - `HTTPTransport`, para testar sem rede:
   - O protocolo `protocol HTTPTransport: Sendable { func send(_ request: HTTPRequest) async throws -> HTTPResponse }` e os tipos `HTTPRequest` e `HTTPResponse` portáteis.
   - `HTTPRequest` é `Codable` para fixtures e diagnóstico estruturado, mas a codificação é intencionalmente com perda de sigilo: cabeçalhos sensíveis (`Authorization`, `x-api-key`, `x-goog-api-key`, `Cookie`, `Proxy-Authorization` e nomes que contenham os mesmos fragmentos de credencial já usados pela redação) são escritos como `<redacted>`; valores de outros cabeçalhos ainda passam pelo `Redactor`. O corpo é preservado para permitir fixtures, então a forma codificada não é automaticamente segura para log quando o corpo contém dados da pessoa. O transporte real usa o valor em memória, não uma cópia decodificada; portanto uma requisição decodificada com `<redacted>` não deve ser reenviada.
-  - `URLSessionTransport`, com uma única `URLSession` reaproveitada e HTTP/2.
+  - `URLSessionTransport` reaproveita a sessão e oferece HTTP/2. Usa [WinHTTP no Windows](notas/cancelamento-http-windows.md) e `URLSession` nos demais sistemas.
   - Um método de streaming, `func stream(_:) -> AsyncThrowingStream<Data, Error>`, para SSE.
 
 ## 6. VersaillesPlatform, protocolos
@@ -292,6 +296,7 @@ Configuração e registro:
   - `AccessibilityQuery`: `app: AppRef?` (nil = frente), `maxElements`, `maxDepth`, `interactiveOnly: Bool`, `includeOffscreen: Bool`, `roles: Set<ElementRole>?`. O elemento com o foco do teclado vem sempre no snapshot, mesmo fora dos filtros e limites, menos com `maxElements` 0 (20/12/2026).
   - **Agir só sobre o elemento aprovado.** Um `ElementID` é só a ordem de leitura de um snapshot e pode nomear outro controle na leitura seguinte. Por isso:
     - `pin` relê só aquele elemento e o compara com o aprovado (`ElementIdentity`: papel, subpapel, título, rótulo, aplicativo, posição e tamanho aproximados; `placeholder` e `help` quando não há título nem rótulo; e o valor, em textos sem nome). `ElementIdentity.mismatch(approved:live:approvedValueIsRedacted:)` aceita um valor aprovado que o observador ocultou. Se o elemento sumiu ou mudou, lança `ApprovedElementError.vanished` ou `.changed`, e nada é enviado à tela;
+    - Um visor que tem o foco e diz no nome o que mostra ("A exibição é 8", na Calculadora do Windows) muda de nome a cada tecla. Entre uma tecla e outra do mesmo texto, `ElementIdentity.isDisplay` aceita só essa mudança: mesmo id, papel, aplicativo e lugar, e as mesmas palavras em volta do número. Para a primeira tecla, um clique, um atalho ou uma exclusão, o nome continua contando inteiro.
     - o elemento devolvido traz os atributos atuais e um id que vale para aquele handle em `perform`, `setValue` e `focus`, mesmo que um snapshot posterior reaproveite o id aprovado;
     - a implementação padrão do protocolo recusa com `VersaillesError.unsupported`;
     - no `VersaillesRuntime`, `StepExecutor.executeStep(_ step: ActionStep, approvedTarget: ScreenElement?) async -> ActionExecutionResult` recebe o mesmo elemento que o gate avaliou: o referenciado ou, para entrada de teclado, o focado. Um passo que referencia um elemento sem trazê-lo é recusado. Com `targetChanged == true` no resultado, o coordenador observa e decide de novo, no máximo uma vez;
@@ -406,6 +411,8 @@ Um alvo portátil, só usado pelos testes, com um fake de cada protocolo:
 - `FakeDecisionProvider` e `FakeGeneratorProvider`, roteirizados por regras, com latência simulada configurável.
 - `FakeSpeechToText`, que emite parciais e finais roteirizados.
 - `MockHTTPTransport`, que responde por URL e corpo e registra as requisições.
+
+`PortSurvey` lê o código dos dois sistemas e diz quais portas do código comum o Mac liga e o Windows não: respostas padrão de protocolo, parâmetros e campos opcionais, pedidos que o sistema ignora, funções que ninguém chama, arquivos comuns sem uso. Porta assim não dá erro ao compilar; a função some em silêncio. Só conta o que o app do Windows alcança a partir do `main.swift`: peça pronta que ninguém cria nem chama ainda falta. `WindowsPortsTests` (Core, então roda em qualquer sistema) exige que cada uma esteja ligada ou em `Tests/Fixtures/windows-ports.txt`, com o número do levantamento e a parte que a deve, ou com por que não se aplica. A lista só encolhe: porta ligada que continua nela também falha. `WindowsSessionPortsTests` confere o mesmo numa sessão montada no Windows.
 
 As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realista: uma janela do Mail com cerca de 40 elementos.
 
@@ -536,7 +543,11 @@ As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realist
 - `TargetContext.wasCopiedFromByThisRequest` (Core) e `StepGateContext.frontApplicationWasCopiedFromByThisRequest` (Runtime): o último ⌘C deste mesmo pedido foi no app da frente. Quem marca é o ciclo, nunca o modelo, e não é codificado. No Finder, solta o ⌘V que completa a cópia pedida.
 - `SensitiveFlow.plainReturn` junto de `.messaging` (Core): o corpo de um e-mail, num app do sistema que se declara de trabalho. O que se escreve vai para pessoas, mas Return só quebra a linha.
 - `Transcript.isJudgedRequest` numa conversa em silêncio: `true` nas falas depois da primeira, que a janela aberta julgou. A primeira é da pessoa que apertou o atalho.
-- `ItemApplication` e `ItemApplications` (Core): a tabela dos apps que fazem nota, documento, arquivo, planilha e apresentação. Ver [`fastpath.md`](fastpath.md) §3.9.
+- `ItemApplication` e `ItemApplications` (Core): a tabela dos apps que fazem nota, documento, arquivo, planilha e apresentação. No Windows ela é por nome de executável (`windowsStandard`, `makers(of:on:)`, `kinds(madeBy:on:)`, `isMade(_:by:menuItem:isMail:on:)`, `says(_:by:menuItem:isMail:on:)`), na ordem: nota no app de notas aberto ou Bloco de Notas, documento no Word ou LibreOffice e senão Bloco de Notas, planilha no Excel ou LibreOffice, apresentação no PowerPoint ou LibreOffice. Ver [`fastpath.md`](fastpath.md) §3.9.
+- `FastPathConfig.windowsAppAliases` e `windowsSystemFolders` (Core): os nomes de costume e as pastas do Windows ("finder" é o Explorador, lembretes são o Microsoft To Do, "abre a lixeira" é `shell:RecycleBinFolder`), lidos só com `system == .windows`. O controlador do Windows delega a tabela de pastas a este dado e soma os nomes aos seus aliases.
+- `KnownApplications.isPlayer(_:on:)` (Core): o tocador da pessoa — Spotify, VLC, Media Player/Microsoft.Media.Player, wmplayer, Apple Music, iTunes, Deezer, TIDAL no Windows (`playerExecutableNames`), os bundleIDs no Mac. "Toca X" com um deles na frente fica nele; sem nenhum, abre a busca no navegador, como no Mac.
+- `KnownApplications.isSystemApp(_:)` (Core) e `ApplicationDeclaration.isSystemProgram` (AppShell, Runtime): programa do próprio sistema — `com.apple.*` no Mac; no Windows, na pasta do Windows **e** com assinatura da Microsoft (`versailles_win_is_microsoft_signed`, CWinNative), nunca pelo nome: uma cópia de `calc.exe` em Downloads não é, e um programa sem assinatura na pasta também não. A trava não conta conversa nele; sem a declaração, continua perguntando.
+- `SafetyContext.locale` (Core), `StepGateContext.locale` (Runtime): o idioma do pedido (`Transcript.locale`). A pergunta de confirmação é feita nele, não no idioma da máquina.
 - `NewItemButton.makes(_:label:isMail:)` (Core): se o rótulo de um botão é de criar aquele tipo de item. Lê a frase inteira, e nunca o site.
 - `TextPlace` e `FastPathEngine.textPlace(in:)` (Core): um texto que tem o lugar dito ("nas notas", "no Word", "num documento"), com o título, se houver.
 - `WritingRequest.pointsAtTheScreen(_:)` (Core): se o texto pedido depende do que está na tela ou guardado em outro lugar.
@@ -568,3 +579,13 @@ As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realist
 - `StepExecutor.selection(in:)` (Runtime): o que a própria lista diz que está escolhido nela. Quem não implementa responde `nil`.
 - `RoutingContext.chosenName` (Runtime): como a lista chama o arquivo escolhido, quando a leitura da tela esconde esse nome. Serve à gramática e à pergunta na tela. Não vai a modelo, voz, diário nem log.
 - `MenuCommandPressing.offersMenuItem(beginningWithAnyOf:in:timeout:)` e `StepExecutor.offersToUndoADeletion(in:)` (Runtime): se o menu do app oferece desfazer o que acabou de apagar. Não apertam nada. Quem não implementa responde `false`.
+- `SearchSite.isTold` (Core): se o modelo fica sabendo da página de busca do site. Com `false`, só os comandos locais a usam, e o texto fixo do pedido não cresce.
+- `SystemNames` (Core, só dentro do pacote): como a pessoa chama, em cada sistema, o computador, o navegador, os Ajustes, a lixeira e a tecla de confirmar. `SystemNames.on(_:)` dá a tabela de um `HostSystem`. Toda função de texto que muda de um sistema para o outro recebe `on system: HostSystem = .current`, e a frase inteira só é escrita duas vezes quando o sentido muda, não só um nome.
+- `KeyCombo.written(on:english:)` e `KeyCombo.typedOnWindows` (Core, só dentro do pacote): o atalho como a pessoa o vê no teclado. A tabela do que o Windows digita é uma só, usada pela pergunta e pelo `WindowsInputDriver`.
+- `HostSystem` (Core): de qual sistema uma regra fala, `.mac` ou `.windows`; `.current` é o desta compilação (o Linux, onde só os testes rodam, segue o Mac). O que muda de um para o outro é dado: a regra recebe `on system: HostSystem = .current` e consulta a tabela, e o teste confere os dois em qualquer máquina. `#if os(Windows)` só onde o código não compila no outro.
+- `PlatformProviderFactories.decisions` (Runtime): as fábricas dos modelos que decidem (Jev e Gemini), uma cópia para todos os sistemas. Cada app acrescenta as do seu. Ver [`configuracao.md`](configuracao.md) §5.
+- `KeyCombo.fromWindows` e `meaning(at:)` (Core): o nome do Mac para um atalho escrito ou dito como no Windows, e o que a tecla faz no lugar em que cai. O passo guarda a tecla pelo nome do Mac (`⌘` é o Ctrl), quem digita usa `typedOnWindows`, e a trava julga pelo `meaning`: `Ctrl+D` no Explorador é apagar, `Alt+←` sai da página. Traduz-se uma vez só por passo: o nome do que uma tecla faz pode ser outra tecla.
+- `KeyCombo.mayDelete(on:)` (Core): a tecla que pode apagar, antes de saber onde ela cai: as duas de apagar e, no Windows, o `Ctrl+D`. É ela que faz o Runtime ler a tela por inteiro, conferir de novo o item na hora da tecla e não repetir o passo.
+- `FastPathEngine(system:)` e `CommandGrammar(system:)` (Core): de que sistema são as teclas ditas (“aperta delete”, “aperta alt f4”).
+- `TargetContext.system` (Core): de que sistema são as teclas, os apps e as janelas do passo; `SafetyStepGate(system:)` diz qual. `ActionStep.read(at:)` dá o passo como as regras o leem ali, para quem olha a tela antes da trava; nunca se passa esse passo ao `SafetyGate`, que lê sozinho.
+- `SurfaceClassifier.runs(_:in:of:window:on:)` (Runtime): se o passo roda o que está escrito, como num terminal: a barra de endereço do Explorador e a janela Executar.

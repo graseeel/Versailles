@@ -45,6 +45,8 @@ public enum ConfirmationCategoryPolicy {
         bundleIdentifier: String?
     ) -> ConfirmationCategory? {
         let action = step.action
+        // No words asked for it well enough, and no preference turns the question off.
+        if ComputerPower.ended(by: action, context.target) != nil { return nil }
         var own = Set(reasons).subtracting(contextReasons)
         if closesFrontApplication(action), context.target.app != nil, !context.target.isShellSurface {
             // Cmd+W and Cmd+Q go to the application in front, wherever its focus is.
@@ -84,7 +86,7 @@ public enum ConfirmationCategoryPolicy {
             if flows == [.messaging] { return .sendOrPublish }
             return nil
         }
-        if own == [.install], isClickLike(action) || RiskClassifier.isInstaller(context.target.app) { return .passwordManagersAndInstallers }
+        if own == [.install], isClickLike(action) || RiskClassifier.isInstaller(context.target.app, window: context.target.windowTitle) { return .passwordManagersAndInstallers }
         if own == [.systemSettings], isClickLike(action), context.target.isSystemSettingsSurface { return .terminalAndSystemSettings }
         if own == [.possibleDataLoss] {
             if case let .press(combo) = action, combo.modifiers.isEmpty,
@@ -372,10 +374,10 @@ public enum ConfirmationCategoryPolicy {
         return !clipboard.hasLineBreak || !RiskClassifier.returnMayCommit(in: context)
     }
 
-    /// In the Finder, "faz uma cópia desse arquivo" is Cmd+C and then Cmd+V: the second puts there what this same request has just copied, as
+    /// In the Finder and in the Explorer, "faz uma cópia desse arquivo" is Cmd+C and then Cmd+V: the second puts there what this same request has just copied, as
     /// Cmd+D would. In a field it would write a name, a dialog may take the key, and with Option it moves the file.
     private static func finishesACopyOfAFile(_ combo: KeyCombo, _ target: TargetContext) -> Bool {
-        combo.modifiers == [.command] && target.wasCopiedFromByThisRequest && target.app?.bundleID?.lowercased() == "com.apple.finder"
+        combo.modifiers == [.command] && target.wasCopiedFromByThisRequest && KnownApplications.isFileManager(target.app?.bundleID)
             && target.dialogText == nil && !target.isInsideNotice && target.element.map { !writing.contains($0.role) } == true
     }
 
@@ -422,9 +424,9 @@ public enum ConfirmationCategoryPolicy {
         }
         // "Aperta command w": whoever says the keys knows what these do.
         if case let .press(combo) = step.action, [.closeOrQuit, .copyAndPaste, .passwordManagersAndInstallers].contains(category),
-           intent.dictates(combo) { return true }
+           context.target.isDictated(combo, by: intent) { return true }
         // With the question for installers turned off, "clica em continuar" is enough there.
-        if isClickLike(step.action), category == .passwordManagersAndInstallers, RiskClassifier.isInstaller(context.target.app),
+        if isClickLike(step.action), category == .passwordManagersAndInstallers, RiskClassifier.isInstaller(context.target.app, window: context.target.windowTitle),
            intent.asksToPress(committingNames(of: step, category: category, context: context)) { return true }
         if isClickLike(step.action), [.sendOrPublish, .payOrBuy, .deleteRecoverably, .closeOrQuit, .copyAndPaste].contains(category),
            intent.asksToPress(committingNames(of: step, category: category, context: context)) { return true }

@@ -232,6 +232,14 @@ struct ChatGPTSignInTests {
         #expect(try await signIn.session.registration() == saved)
     }
 
+    @Test func wrongAccountPointsToTheButtonOnScreenAndNeverToSigningOut() {
+        let pt = ChatGPTSignInError.wrongAccount.message(preferredLanguages: ["pt-BR"])
+        let en = ChatGPTSignInError.wrongAccount.message(preferredLanguages: ["en-US"])
+        #expect(pt.contains("“Usar outra conta”") && !pt.lowercased().contains("saia"))
+        #expect(en.contains("“Use Another Account”") && !en.lowercased().contains("sign out"))
+        #expect(ChatGPTSignInError.wrongAccount.messagePtBR == pt || ChatGPTSignInError.wrongAccount.messagePtBR == en)
+    }
+
     @Test func decliningAsksForConsentNextTime() async throws {
         let (signIn, transport) = try makeSignIn(scope: "openid profile email")
         let attempt = try await signIn.prepare(redirectURI: Self.redirect, secrets: Self.secrets)

@@ -370,8 +370,9 @@ private func streamFinishes(_ stream: AsyncStream<AccessibilityChange>, within t
     }
 }
 
-/// Walks this process' AX tree from a background thread, the way the pre-fix reader did.
-private func walkOwnWindowsOffMainThread(maxDepth: Int) async -> Int {
+/// Walks one of this process' windows from a background thread, the way the pre-fix reader did. Only that one:
+/// other suites leave windows open in this process, and SwiftUI traps when its views run off the main thread.
+private func walkOwnWindowOffMainThread(titled title: String, maxDepth: Int) async -> Int {
     await Task.detached {
         var visited = 0
         func walk(_ element: AXUIElement, depth: Int) {
@@ -389,7 +390,11 @@ private func walkOwnWindowsOffMainThread(maxDepth: Int) async -> Int {
         var windows: CFTypeRef?
         let error = AXUIElementCopyAttributeValue(application, "AXWindows" as CFString, &windows)
         guard error == .success, let list = windows as? [AXUIElement] else { return visited }
-        for window in list { walk(window, depth: 0) }
+        for window in list {
+            var found: CFTypeRef?
+            _ = AXUIElementCopyAttributeValue(window, "AXTitle" as CFString, &found)
+            if found as? String == title { walk(window, depth: 0) }
+        }
         return visited
     }.value
 }
@@ -427,13 +432,18 @@ struct OwnProcessAccessibilityAquaTests {
     @Test func inProcessAccessibilityRequestRunsAppKitOnTheCallingThread() async throws {
         try await withVersaillesActivationPolicy {
             let probe = ProbeWindow(swiftUI: false)
-            defer { probe.close() }
+            let bystander = ProbeWindow(swiftUI: false)
+            defer {
+                probe.close()
+                bystander.close()
+            }
             try await Task.sleep(for: .milliseconds(200))
 
-            let visited = await walkOwnWindowsOffMainThread(maxDepth: 4)
+            let visited = await walkOwnWindowOffMainThread(titled: probe.window.title, maxDepth: 4)
 
             #expect(visited > 0)
             #expect(probe.probe.offMainCalls > 0, "AppKit answered the own-process AX request off the main thread")
+            #expect(bystander.probe.offMainCalls == 0, "the walk stays in its own window")
         }
     }
 

@@ -59,11 +59,14 @@ public protocol ScreenSource: Sendable {
     func prepareCapture(_ config: CaptureConfiguration) async
     /// False while the person has not allowed pictures of the screen: none is asked for, and nothing waits for one.
     var isCaptureAllowed: Bool { get }
+    /// Why the screen cannot be seen now, on a system that tells. Asked before each reading, so it has to be quick.
+    var outOfReach: ScreenOutOfReach? { get }
 }
 
 extension ScreenSource {
     public func prepareCapture(_ config: CaptureConfiguration) async {}
     public var isCaptureAllowed: Bool { true }
+    public var outOfReach: ScreenOutOfReach? { nil }
 }
 
 /// Constraints for an accessibility snapshot query.
@@ -305,6 +308,9 @@ public protocol AccessibilityReader: Sendable {
     /// What is selected in `approved`, a text or a list of the last reading, asked of it now. Nil for a secure or masked field, when
     /// it does not say or is no longer the one approved, and from readers that cannot (the default).
     func selection(in approved: ScreenElement) async -> ElementSelection?
+    /// Whether what is chosen in the window of `app` has no bin to go to when it is deleted, as a file of a USB stick on Windows. False when
+    /// nobody knows, and from readers that cannot (the default).
+    func deletesForGood(in app: AppRef) async -> Bool
     /// Every text field of the page that holds `approved`, or of its window when no page does, in sight or not, with what each one
     /// holds. Nil when a part of it did not answer in time, and from readers that cannot (the default).
     func textFields(around approved: ScreenElement) async -> [ScreenElement]?
@@ -328,6 +334,7 @@ extension AccessibilityReader {
     public func signs(of elements: [ElementID]) async -> (@Sendable () async -> [ElementSigns?])? { nil }
     public func address(of approved: ScreenElement) async -> URL? { nil }
     public func selection(in approved: ScreenElement) async -> ElementSelection? { nil }
+    public func deletesForGood(in app: AppRef) async -> Bool { false }
     public func textFields(around approved: ScreenElement) async -> [ScreenElement]? { nil }
     public func windowInFront(of app: AppRef, at point: Point?) async -> Rect? { nil }
     public func windowCover(over element: ScreenElement) async -> WindowCover? { nil }

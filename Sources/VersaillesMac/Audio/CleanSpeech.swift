@@ -1,4 +1,8 @@
+#if canImport(Accelerate)
 import Accelerate
+#else
+import PortableAccelerate
+#endif
 
 /// What the filter needs from an echo canceller.
 protocol EchoCancelling: AnyObject {

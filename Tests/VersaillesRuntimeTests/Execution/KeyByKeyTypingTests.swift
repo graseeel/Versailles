@@ -87,6 +87,64 @@ private struct Harness {
     }
 }
 
+/// A calculator whose display has the focus and says in its name what it shows.
+private final class NamedDisplay: InputDriver, @unchecked Sendable {
+    /// What else is another once the first key got there.
+    enum Change: CaseIterable, Sendable { case owner, element, words, kind, place, focus }
+
+    static let id = ElementID(rawValue: "42,7,4,4")
+    let reader = FakeAccessibilityReader(snapshots: [], frontmost: app)
+    private let lock = NSLock(), words: String, change: Change?
+    private var received: [InputPrimitive] = [], number = "0"
+
+    init(_ words: String, changing change: Change? = nil) {
+        (self.words, self.change) = (words, change)
+        show("0")
+    }
+
+    var userActivity: AsyncStream<UserInputEvent> { AsyncStream { _ in } }
+    var primitives: [InputPrimitive] { lock.withLock { received } }
+    var typed: String { primitives.map { if case let .typeText(text) = $0 { text } else { "?" } }.joined() }
+    var name: String { words + lock.withLock { number } }
+    var element: ScreenElement {
+        ScreenElement(id: Self.id, role: .staticText, rawRole: "AXStaticText", title: name, frame: Rect(x: 10, y: 80, width: 320, height: 70),
+                      isEnabled: true, isFocused: true, app: app)
+    }
+
+    func show(_ number: String, changing change: Change? = nil) {
+        lock.withLock { self.number = number }
+        var display = element, elements: [ScreenElement] = []
+        switch change {
+        case .owner: display.app = AppRef(bundleID: "com.example.other", name: "Other", pid: 43)
+        case .element: display.id = ElementID(rawValue: "42,7,4,5")
+        case .words: display.title = "Memory is " + number
+        case .kind: (display.role, display.rawRole) = (.row, "AXRow")
+        case .place: display.frame?.origin.y += 300
+        case .focus:
+            display.isFocused = false
+            elements.append(ScreenElement(id: ElementID(rawValue: "42,7,4,9"), role: .textField, rawRole: "AXTextField", frame: display.frame, isFocused: true, app: app))
+        case nil: break
+        }
+        elements.append(display)
+        reader.setSnapshots([AccessibilitySnapshot(app: display.app ?? app, elements: elements, capturedAt: Date(timeIntervalSince1970: 1_000),
+                                                   focusedElement: elements[0].id)], frontmost: display.app ?? app)
+    }
+
+    func execute(_ primitive: InputPrimitive) async throws {
+        let isNext = primitives.last == .typeText("*")
+        lock.withLock { received.append(primitive) }
+        guard case let .typeText(key) = primitive else { return }
+        let shown = lock.withLock { number }
+        show(key.allSatisfy(\.isNumber) ? (isNext || shown == "0" ? key : shown + key) : shown, changing: change)
+    }
+
+    func run(_ action: Action, approved: ScreenElement) async -> ActionOutcome {
+        let executor = ActionExecutor(input: self, applications: FakeApplicationController(runningApplications: [app]), accessibility: reader,
+                                      clock: RecordingClock(), style: { ActionStyle(typingMode: .fastTyping, visibility: .foreground) })
+        return await executor.execute(ActionStep(id: UUID(), action: action, origin: .planner), approvedTarget: approved)
+    }
+}
+
 @Suite("Typing key by key outside a text field")
 struct KeyByKeyTypingTests {
     @Test func aControlThatReadsOneCharacterPerEventGetsTheWholeSum() async {
@@ -125,6 +183,38 @@ struct KeyByKeyTypingTests {
             return
         }
         #expect(harness.input.shown == "47")
+    }
+
+    /// Calculator on Windows: the first key gave the display another name, and the step stopped there.
+    @Test(arguments: ["Display is ", "A exibição é "])
+    func aDisplayNamedByWhatItShowsTakesTheWholeSum(_ words: String) async {
+        let display = NamedDisplay(words)
+        #expect(await display.run(.typeText(text: "85*28=", into: nil), approved: display.element) == .success)
+        #expect(display.typed == "85*28=" && display.name == words + "28")
+    }
+
+    @Test(arguments: NamedDisplay.Change.allCases)
+    private func aDisplayThatIsAnotherElementStopsBeforeTheNextKey(_ change: NamedDisplay.Change) async {
+        let display = NamedDisplay("Display is ", changing: change)
+        guard case .failed = await display.run(.typeText(text: "85*28=", into: nil), approved: display.element) else {
+            Issue.record("the step should have stopped")
+            return
+        }
+        #expect(display.typed == "8")
+    }
+
+    /// Only a key of the same text tells why the name is another. For the first one, and for any other action, it is another element.
+    @Test func noOtherActionTakesAnotherName() async throws {
+        for action in [Action.typeText(text: "85", into: nil), .click(target: .element(NamedDisplay.id), button: .left, count: 1),
+                       .press(try KeyCombo(key: "delete")), .press(try KeyCombo(key: "escape"))] {
+            let display = NamedDisplay("Display is "), approved = display.element
+            display.show("7")
+            guard case .failed = await display.run(action, approved: approved) else {
+                Issue.record("\(action) should have stopped")
+                continue
+            }
+            #expect(display.primitives.isEmpty, "\(action)")
+        }
     }
 
     @Test func pasteModeFallsBackToOneKeyAtATime() async {

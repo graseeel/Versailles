@@ -1,28 +1,51 @@
+#if canImport(CoreAudio)
 import CoreAudio
-import Foundation
 import IOKit
+#elseif os(Windows)
+import CWinNative
+#endif
+import Foundation
+import VersaillesCore
 import VersaillesRuntime
 
-/// What the Mac can say about the microphone after it failed to open.
+/// What the system can say about the microphone after it failed to open.
 ///
-/// Read only on that failure path, never while idle: one I/O Registry property and two Core Audio properties, no
-/// capture and no permission. Apple laptops disconnect the built-in microphone in hardware while the lid is
-/// closed, and the audio engine then fails to start (OSStatus -10875 on 21/12/2026, with the default input still
-/// listed as the built-in microphone and alive). When both facts hold, the pill names the cause and the way out;
-/// otherwise it keeps the generic sentence. With the lid open, another process with its audio input running (Core
-/// Audio's process objects) is named as the likely cause.
+/// Read only on that failure path, never while idle. On Apple laptops the built-in microphone disconnects in
+/// hardware while the lid is closed; on Windows, privacy consent, missing device, exclusive use, or mute can
+/// prevent opening. When a specific cause holds, the pill names it and the way out in plain words; otherwise
+/// it keeps the generic sentence.
 public struct MicrophoneCircumstances: Equatable, Sendable {
-    /// The lid is closed. Nil when the Mac has no lid or the state could not be read.
+    /// The lid is closed. Nil when the computer has no lid or the state could not be read.
     public var lidClosed: Bool?
     /// The default input device is built in (the laptop's own microphone). Nil when it could not be read.
     public var defaultInputIsBuiltIn: Bool?
     /// Another process (never this one) has its audio input running now. Nil when it could not be read.
     public var otherAppUsesInput: Bool?
+    /// System privacy settings block microphone access (`E_ACCESSDENIED` or Windows ConsentStore Deny).
+    public var accessDenied: Bool?
+    /// No capture endpoint is connected or available.
+    public var noMicrophone: Bool?
+    /// Another application holds the microphone in exclusive mode (`AUDCLNT_E_DEVICE_IN_USE`).
+    public var deviceInUse: Bool?
+    /// The default microphone is muted in the system mixer.
+    public var muted: Bool?
 
-    public init(lidClosed: Bool?, defaultInputIsBuiltIn: Bool?, otherAppUsesInput: Bool? = nil) {
+    public init(
+        lidClosed: Bool?,
+        defaultInputIsBuiltIn: Bool?,
+        otherAppUsesInput: Bool? = nil,
+        accessDenied: Bool? = nil,
+        noMicrophone: Bool? = nil,
+        deviceInUse: Bool? = nil,
+        muted: Bool? = nil
+    ) {
         self.lidClosed = lidClosed
         self.defaultInputIsBuiltIn = defaultInputIsBuiltIn
         self.otherAppUsesInput = otherAppUsesInput
+        self.accessDenied = accessDenied
+        self.noMicrophone = noMicrophone
+        self.deviceInUse = deviceInUse
+        self.muted = muted
     }
 
     /// Nothing was read: the generic sentence.
@@ -43,32 +66,61 @@ public struct MicrophoneCircumstances: Equatable, Sendable {
 
     /// Fixed words for the log: never a device name.
     public var logLine: String {
-        "mic unavailable reason=\(lidDisconnectsInput ? "lidClosed" : otherAppMayHoldInput ? "otherApp" : "unknown") "
+        let reason: String
+        if accessDenied == true { reason = "accessDenied" }
+        else if noMicrophone == true { reason = "noMicrophone" }
+        else if deviceInUse == true { reason = "deviceInUse" }
+        else if muted == true { reason = "muted" }
+        else if lidDisconnectsInput { reason = "lidClosed" }
+        else if otherAppMayHoldInput { reason = "otherApp" }
+        else { reason = "unknown" }
+        return "mic unavailable reason=\(reason) "
             + "lidClosed=\(Self.token(lidClosed)) builtIn=\(Self.token(defaultInputIsBuiltIn)) "
             + "otherApp=\(Self.token(otherAppUsesInput))"
     }
 
     /// What the pill says (two lines at most in the 350-point error pill, measured at 15-point semibold).
-    public func message(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+    public func message(preferredLanguages: [String] = Locale.preferredLanguages,
+                        on system: HostSystem = .current) -> String {
+        let portuguese = SpokenMessages.isPortuguese(preferredLanguages)
+        if accessDenied == true {
+            return VoiceProblem.permissionMissing(.microphone).message(preferredLanguages: preferredLanguages, on: system)
+        }
+        if noMicrophone == true {
+            return portuguese
+                ? "Nenhum microfone encontrado. Conecte um microfone ou toque no atalho para digitar."
+                : "No microphone found. Connect a microphone or tap the shortcut to type."
+        }
+        if deviceInUse == true {
+            return portuguese
+                ? "Outro app está usando o microfone em modo exclusivo."
+                : "Another app is using the microphone in exclusive mode."
+        }
+        if muted == true {
+            return portuguese
+                ? "O microfone está no mudo. Ative o microfone no sistema."
+                : "The microphone is muted. Unmute it in system settings."
+        }
         if otherAppMayHoldInput {
-            return SpokenMessages.isPortuguese(preferredLanguages)
+            return portuguese
                 ? "Outro app pode estar usando o microfone."
                 : "Another app may be using the microphone."
         }
         guard lidDisconnectsInput else { return Self.genericFailure(in: preferredLanguages) }
-        return SpokenMessages.isPortuguese(preferredLanguages)
+        return portuguese
             ? "Microfone desligado com a tampa fechada. Toque no atalho para digitar."
             : "Microphone is off while the lid is closed. Tap the shortcut to type."
     }
 
+    private static func token(_ value: Bool?) -> String {
+        value.map { $0 ? "true" : "false" } ?? "unknown"
+    }
+
+    #if canImport(CoreAudio)
     /// Reads both facts from the system now.
     public static func current() -> MicrophoneCircumstances {
         MicrophoneCircumstances(lidClosed: readLidClosed(), defaultInputIsBuiltIn: readDefaultInputIsBuiltIn(),
                                 otherAppUsesInput: readOtherProcessRunsInput())
-    }
-
-    private static func token(_ value: Bool?) -> String {
-        value.map { $0 ? "true" : "false" } ?? "unknown"
     }
 
     /// `AppleClamshellState` of the power management root domain. A Mac without a lid has no such property.
@@ -128,4 +180,30 @@ public struct MicrophoneCircumstances: Equatable, Sendable {
         guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &transport) == noErr else { return nil }
         return transport == kAudioDeviceTransportTypeBuiltIn
     }
+    #elseif os(Windows)
+    public static func current() -> MicrophoneCircumstances {
+        current(errorCode: Int32(VERSAILLES_WIN_AUDIO_ERR_NONE),
+                permissionsDenied: WindowsPermissionsProvider.isMicrophoneConsentDenied())
+    }
+
+    public static func current(errorCode: Int32, permissionsDenied: Bool) -> MicrophoneCircumstances {
+        var kind: Int32 = 0
+        var muted: Int32 = 0
+        let hasMic = versailles_win_default_microphone_info(nil, 0, &kind, nil, nil, &muted) != 0
+        let rawLid = versailles_win_lid_closed()
+        let lidClosed: Bool? = rawLid < 0 ? nil : (rawLid != 0)
+        let denied = permissionsDenied || errorCode == Int32(VERSAILLES_WIN_AUDIO_ERR_ACCESS_DENIED)
+        let missing = !denied && (!hasMic || errorCode == Int32(VERSAILLES_WIN_AUDIO_ERR_NO_DEVICE))
+        let inUse = errorCode == Int32(VERSAILLES_WIN_AUDIO_ERR_IN_USE)
+        return MicrophoneCircumstances(
+            lidClosed: lidClosed,
+            defaultInputIsBuiltIn: hasMic ? (kind == 1) : nil,
+            otherAppUsesInput: CoreAudioPlaybackProbe.anotherProcessUsesInput(),
+            accessDenied: denied ? true : nil,
+            noMicrophone: missing ? true : nil,
+            deviceInUse: inUse ? true : nil,
+            muted: hasMic && muted != 0 ? true : nil
+        )
+    }
+    #endif
 }

@@ -177,17 +177,21 @@ public struct FailureReportBuilder: Sendable {
     public let environment: FailureReportEnvironment
     public let maximumErrorCount: Int
     public let now: @Sendable () -> Date
+    /// V61: read when the report is assembled. Nil leaves the package as it was.
+    public let voice: (@Sendable () async -> FailureReportVoice?)?
 
     public init(
         store: FailureLogStore,
         environment: FailureReportEnvironment,
         maximumErrorCount: Int = 20,
-        now: @escaping @Sendable () -> Date = Date.init
+        now: @escaping @Sendable () -> Date = Date.init,
+        voice: (@Sendable () async -> FailureReportVoice?)? = nil
     ) {
         self.store = store
         self.environment = environment
         self.maximumErrorCount = max(0, maximumErrorCount)
         self.now = now
+        self.voice = voice
     }
 
     /// Builds the previewable package. It never clears or sends local logs.
@@ -212,7 +216,8 @@ public struct FailureReportBuilder: Sendable {
             environment: environment,
             errors: errors,
             comment: comment,
-            logAttachment: attachment
+            logAttachment: attachment,
+            voice: await voice?()
         )
     }
 }

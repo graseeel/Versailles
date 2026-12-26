@@ -22,7 +22,7 @@ public enum KeyOnAButton {
         guard let id = place.element?.id else { return nil }
         click.action = .click(target: .element(id), button: .left, count: 1)
         // "Aperta o enter" says which button too: the one that whoever holds the shortcut sees ready to be pressed.
-        if step.origin != .untrusted, case let .press(combo) = step.action, RequestIntent(requestText).dictates(combo) { click.origin = .user }
+        if step.origin != .untrusted, case let .press(combo) = step.action, target.isDictated(combo, by: RequestIntent(requestText)) { click.origin = .user }
         return (click, place)
     }
 

@@ -472,10 +472,9 @@ public actor StopOnlyListener: StopOnlyListening {
     }
 
     public func open(locale: String, during activity: StopListeningActivity) async -> AsyncStream<ContinuousVoiceCommand> {
-        await close()
-        generation &+= 1
+        let opening = await close(for: nil)
+        guard generation == opening else { return AsyncStream { $0.finish() } }
         self.activity = activity
-        let opening = generation
         // Every command is kept: a direction said right after "pare" must never replace the stop.
         let (stream, continuation) = AsyncStream.makeStream(of: ContinuousVoiceCommand.self)
         lastCommand = nil
@@ -506,12 +505,15 @@ public actor StopOnlyListener: StopOnlyListening {
         if unfinishedAnswer != nil { stopWaiting() }
     }
 
-    public func close() async { await close(for: nil) }
+    public func close() async { _ = await close(for: nil) }
 
-    public func close(leavingItFor next: MicrophoneHandover) async { await close(for: next) }
+    public func close(leavingItFor next: MicrophoneHandover) async { _ = await close(for: next) }
 
-    private func close(for next: MicrophoneHandover?) async {
+    private func close(for next: MicrophoneHandover?) async -> UInt64 {
         generation &+= 1
+        let closing = generation
+        let commands = continuation
+        continuation = nil
         reopenTask?.cancel()
         reopenTask = nil
         reopenLimitTask?.cancel()
@@ -526,8 +528,9 @@ public actor StopOnlyListener: StopOnlyListening {
             }
         }
         await session?.cancel()
-        finish()
+        commands?.finish()
         if wasOpen { diagnostics?("stop listening closed") }
+        return closing
     }
 
     // MARK: - Connection

@@ -28,18 +28,18 @@ struct MacWithItemApps: FastPathApplicationResolving {
 struct ItemApplicationsTests {
     @Test("The Mac's own come first, then the known ones")
     func theOrderOfTheTable() {
-        #expect(ItemApplications.makers(of: .note).first == "com.apple.Notes")
-        #expect(ItemApplications.makers(of: .spreadsheet).first == "com.apple.Numbers")
-        #expect(ItemApplications.makers(of: .presentation).first == "com.apple.Keynote")
+        #expect(ItemApplications.makers(of: .note, on: .mac).first == "com.apple.Notes")
+        #expect(ItemApplications.makers(of: .spreadsheet, on: .mac).first == "com.apple.Numbers")
+        #expect(ItemApplications.makers(of: .presentation, on: .mac).first == "com.apple.Keynote")
         for kind in [NewItemKind.document, .file] {
-            let makers = ItemApplications.makers(of: kind)
+            let makers = ItemApplications.makers(of: kind, on: .mac)
             let pages = makers.firstIndex(of: "com.apple.Pages"), old = makers.firstIndex(of: "com.apple.iWork.Pages")
             let editor = makers.firstIndex(of: "com.apple.TextEdit"), word = makers.firstIndex(of: "com.microsoft.Word")
             #expect([pages, old, editor, word].compactMap { $0 } == [0, 1, 2, 3], "\(kind): \(makers)")
         }
-        #expect(ItemApplications.makers(of: .message).isEmpty)
-        #expect(ItemApplications.makers(of: .window).isEmpty)
-        #expect(ItemApplications.makers(of: .tab).isEmpty)
+        #expect(ItemApplications.makers(of: .message, on: .mac).isEmpty)
+        #expect(ItemApplications.makers(of: .window, on: .mac).isEmpty)
+        #expect(ItemApplications.makers(of: .tab, on: .mac).isEmpty)
     }
 
     @Test("An identifier is compared whole, whatever its case")
@@ -49,6 +49,9 @@ struct ItemApplicationsTests {
         #expect(ItemApplications.kinds(madeBy: nil).isEmpty)
         #expect(Set(ItemApplications.standard.map { $0.bundleID.lowercased() }).count == ItemApplications.standard.count)
     }
+
+    @Test("A note is made nowhere in the file manager", arguments: ["com.apple.finder", #"c:\windows\explorer.exe"#])
+    func theFileManager(_ identifier: String) { #expect(ItemApplications.makesNone(identifier) && ItemApplications.hereIsNowhere(identifier)) }
 
     @Test("The application in front makes it", arguments: [
         ("com.apple.Notes", "Nova Nota", NewItemKind.note), ("com.apple.Notes", nil, .note),
@@ -163,6 +166,71 @@ struct ItemApplicationsTests {
                                                                                ("Versão 2.0", false), ("Fim.", false)])
     func namesOfFiles(_ title: String, _ isAFile: Bool) {
         #expect(ItemApplications.isAFileName(title) == isAFile, "\(title)")
+    }
+}
+
+/// The Windows table: by executable file, in the owner's order, with the Mac's table untouched.
+@Suite("Windows applications that make a kind of item")
+struct ItemApplicationsWindowsTests {
+    @Test("A note is tried in Notepad first, a document in Word or LibreOffice and then Notepad, a sheet in Excel or LibreOffice")
+    func windowsOrder() {
+        #expect(ItemApplications.makers(of: .note, on: .windows)
+            == ["notepad.exe", "onenote.exe", "microsoft.notes.exe", "evernote.exe", "notion.exe", "obsidian.exe"])
+        #expect(ItemApplications.makers(of: .document, on: .windows) == ["winword.exe", "soffice.exe", "notepad.exe"])
+        #expect(ItemApplications.makers(of: .file, on: .windows) == ["winword.exe", "soffice.exe", "notepad.exe"])
+        #expect(ItemApplications.makers(of: .spreadsheet, on: .windows) == ["excel.exe", "soffice.exe"])
+        #expect(ItemApplications.makers(of: .presentation, on: .windows) == ["powerpnt.exe", "soffice.exe"])
+        #expect(ItemApplications.makers(of: .message, on: .windows).isEmpty)
+        #expect(Set(ItemApplications.windowsStandard.map { $0.bundleID.lowercased() }).count
+            == ItemApplications.windowsStandard.count)
+        // The Mac's table is what it was.
+        #expect(ItemApplications.makers(of: .note, on: .mac).first == "com.apple.Notes")
+        #expect(ItemApplications.makers(of: .spreadsheet, on: .mac).first == "com.apple.Numbers")
+        #expect(ItemApplications.table(on: .mac).map(\.bundleID) == ItemApplications.standard.map(\.bundleID))
+        #expect(ItemApplications.table(on: .windows).map(\.bundleID) == ItemApplications.windowsStandard.map(\.bundleID))
+    }
+
+    @Test("An executable is known by its stem, whatever its path or case", arguments: [
+        (#"C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE"#, [.document, .file]),
+        (#"C:\Windows\System32\notepad.exe"#, [.note, .document, .file]),
+        (#"C:\Program Files\WindowsApps\Microsoft.MicrosoftStickyNotes_1.0_x64__8wekyb3d8bbwe\Microsoft.Notes.exe"#, [.note]),
+        ("excel.exe", [.spreadsheet]),
+        (#"C:\Program Files\LibreOffice\program\soffice.exe"#, [.document, .file, .spreadsheet, .presentation]),
+        (#"C:\Apps\wordpad.exe"#, []),
+        (#"C:\Program Files\Google\Chrome\Application\chrome.exe"#, []),
+    ] as [(String, Set<NewItemKind>)])
+    func byExecutable(_ identifier: String, _ kinds: Set<NewItemKind>) {
+        #expect(ItemApplications.kinds(madeBy: identifier, on: .windows) == kinds, "\(identifier)")
+        // A path says it is Windows on any machine, so the default reads it too.
+        #expect(ItemApplications.kinds(madeBy: identifier) == kinds, "\(identifier)")
+    }
+
+    @Test("The application in front on Windows makes what its executable makes")
+    func madeInFrontOnWindows() {
+        let word = #"C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE"#
+        let excel = #"C:\Program Files\Microsoft Office\root\Office16\EXCEL.EXE"#
+        let notepad = #"C:\Windows\System32\notepad.exe"#
+        let edge = #"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"#
+        #expect(ItemApplications.isMade(.document, by: word, menuItem: nil, on: .windows))
+        #expect(ItemApplications.isMade(.spreadsheet, by: excel, menuItem: nil, on: .windows))
+        #expect(ItemApplications.isMade(.note, by: notepad, menuItem: nil, on: .windows))
+        #expect(!ItemApplications.isMade(.note, by: excel, menuItem: nil, on: .windows))
+        #expect(!ItemApplications.isMade(.spreadsheet, by: notepad, menuItem: nil, on: .windows))
+        #expect(!ItemApplications.isMade(.note, by: edge, menuItem: nil, on: .windows))
+        #expect(ItemApplications.makesNone(edge) && ItemApplications.hereIsNowhere(edge))
+        #expect(ItemApplications.says(.note, by: notepad, menuItem: nil, on: .windows))
+        #expect(!ItemApplications.says(.note, by: edge, menuItem: nil, on: .windows))
+    }
+
+    @Test("An e-mail application of Windows makes an e-mail, whatever its menu says")
+    func mailOnWindows() {
+        for identifier in [#"C:\Program Files\WindowsApps\Microsoft.OutlookForWindows_1.0\olk.exe"#,
+                           #"C:\Program Files\Microsoft Office\root\Office16\OUTLOOK.EXE"#,
+                           #"C:\Program Files\Mozilla Thunderbird\thunderbird.exe"#] {
+            #expect(ItemApplications.says(.message, by: identifier, menuItem: nil, isMail: true, on: .windows), "\(identifier)")
+            #expect(ItemApplications.isMade(.message, by: identifier, menuItem: "Nova Mensagem", isMail: true, on: .windows), "\(identifier)")
+        }
+        #expect(!ItemApplications.says(.message, by: #"C:\Windows\System32\notepad.exe"#, menuItem: nil, isMail: true, on: .windows))
     }
 }
 

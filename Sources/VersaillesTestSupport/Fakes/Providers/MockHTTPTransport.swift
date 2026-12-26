@@ -88,6 +88,14 @@ public final class MockHTTPTransport: HTTPTransport, @unchecked Sendable {
                 continuation.finish(throwing: error)
                 return
             }
+            if let response = route.response, !(200..<300).contains(response.statusCode) {
+                let text = String(data: response.body.prefix(4096), encoding: .utf8) ?? ""
+                continuation.finish(throwing: VersaillesError.http(
+                    status: response.statusCode,
+                    bodyPreview: Redactor.httpBodyPreview(text)
+                ))
+                return
+            }
             if let chunks = route.streamChunks {
                 for chunk in chunks {
                     continuation.yield(chunk)

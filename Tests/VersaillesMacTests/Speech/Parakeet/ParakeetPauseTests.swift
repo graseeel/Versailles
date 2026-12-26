@@ -2,7 +2,11 @@ import Foundation
 import Testing
 import VersaillesCore
 import VersaillesTestSupport
+#if canImport(VersaillesMac)
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 
 /// Answers with how much audio it was given. A call listed in `held` waits for `release`; one in `failing` throws.
 private actor PauseTranscriber: ParakeetTranscribing {

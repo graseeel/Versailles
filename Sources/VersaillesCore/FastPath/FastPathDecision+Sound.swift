@@ -8,11 +8,11 @@ extension FastPathDecision {
     ///
     /// `request` tells Command-N for a window from Command-N for a note. `line` is what the request before it left
     /// (`FollowUpRequest`): doing that once more passes too, zoom and undo included.
-    public func onlyMovesTheScreen(saying request: String, after line: String? = nil) -> Bool {
+    public func onlyMovesTheScreen(saying request: String, after line: String? = nil, on system: HostSystem = .current) -> Bool {
         guard route == .local, clarification == nil, remainder == nil else { return false }
         // "Volta uns vinte segundos", "aumenta o volume dez por cento": a video says such amounts of anything. Over sound they take a call.
         if MediaCommands.saysALooseAmount(request) { return false }
-        if FollowUpRequest.goesOn(request, after: line) { return true }
+        if FollowUpRequest.goesOn(request, after: line, on: system) { return true }
         switch intent {
         // By the name of the page or of the tab, it is still closing.
         case .close, .closeTab: return false
@@ -34,6 +34,7 @@ extension FastPathDecision {
     }
 
     private static func movesTheScreen(_ combo: KeyCombo, _ request: String) -> Bool {
+        if combo.windowsCommand == .minimizeWindow { return true }
         if ["up", "down", "page-up", "page-down", "home", "end"].contains(combo.key) {
             return combo.modifiers.isEmpty || combo.modifiers == [.command]
         }

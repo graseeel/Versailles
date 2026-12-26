@@ -1,6 +1,10 @@
 import Foundation
+#if canImport(SQLite3)
 import os
 import SQLite3
+#else
+import CWinNative
+#endif
 import VersaillesRuntime
 
 /// The sites this Mac's browsers already know, from their own history, so a short name that is no installed app
@@ -193,6 +197,7 @@ struct BrowserHistoryIndex: Sendable {
     }
 }
 
+#if !os(Windows)
 /// Finds history databases by their shape under the person's Library.
 ///
 /// Nothing is listed or opened before `access(R_OK)` says it may be. macOS 27 refuses the data folders of some
@@ -258,6 +263,8 @@ enum BrowserHistorySources {
         name == "Default" || name.hasPrefix("Profile ")
     }
 }
+
+#endif
 
 /// Reads addresses and visit counts from one history database, read-only and immutable.
 enum BrowserHistoryReader {

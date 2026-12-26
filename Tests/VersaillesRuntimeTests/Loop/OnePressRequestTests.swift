@@ -121,6 +121,20 @@ struct OnePressRequestTests {
         #expect(model.account.calls == rounds)
     }
 
+    @Test("On Windows a wheel that moved nothing does not finish the request; on Mac behavior stays unchanged")
+    func aStillWheelDoesNotFinishOnWindows() {
+        let scroll = Action.scroll(target: .focused, dx: 0, dy: ScrollWay.bottom.dy)
+        let still = RepeatedStepGuard.Worked(action: scroll, scene: StepScene(), changedScreen: false, pictureChange: 0, round: 0)
+        let before = LoopTestFixtures.snapshot(elements: [])
+        #expect(!OnePressRequest.isDone("vai pro fim da página", by: still, on: before, leaving: before, system: .windows))
+        #expect(OnePressRequest.isDone("vai pro fim da página", by: still, on: before, leaving: before, system: .mac))
+        let moved = RepeatedStepGuard.Worked(action: scroll, scene: StepScene(), changedScreen: true, pictureChange: 0.2, round: 0)
+        #expect(OnePressRequest.isDone("vai pro fim da página", by: moved, on: before, leaving: before, system: .windows))
+        var other = before
+        other.windowTitle = "Bateria Longa scrollY=500"
+        #expect(OnePressRequest.isDone("vai pro fim da página", by: still, on: before, leaving: other, system: .windows))
+    }
+
     @Test("What selects the text ends a request to select it; one click does not, nor when there is more to do", arguments: [
         ("seleciona o primeiro parágrafo", "click @e1 x3", 1), ("select all of it", "press cmd+a", 1), ("seleciona o primeiro parágrafo", "click @e1", 2),
         ("seleciona o primeiro parágrafo e copia", "click @e1 x3", 2),

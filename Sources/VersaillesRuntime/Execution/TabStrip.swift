@@ -6,13 +6,13 @@ import VersaillesCore
 ///
 /// A tab is an element of the tab role or subrole, or a radio button of a tab group. Containment is read from
 /// the preorder and the depth of the snapshot, which hold when a holder between two elements was left out.
-struct TabStrip {
+package struct TabStrip {
     /// In the order on screen.
-    var tabs: [ScreenElement]
+    package var tabs: [ScreenElement]
     /// Inside a web page: the page's own tabs, never the browser's.
-    var isInPage: Bool
+    package var isInPage: Bool
 
-    static func strips(in snapshot: AccessibilitySnapshot) -> [TabStrip] {
+    package static func strips(in snapshot: AccessibilitySnapshot) -> [TabStrip] {
         struct Holder {
             var depth: Int
             var id: ElementID
@@ -151,7 +151,12 @@ extension ScreenIntentResolver {
         let strips = TabStrip.read(in: snapshot)
         if case let .named(name, site) = target {
             let matches = TabStrip.tabs(named: name, in: strips)
-            if let chosen = Self.onlyOne(matches) { return .actions([Self.pressTab(chosen)]) }
+            // On Windows, two behind with the same name take the first in screen order: leaving it to the planner
+            // there said "done" over a tab still behind. On the Mac a tie goes to the planner.
+            let fallback = system == .windows ? matches.first(where: { !TabStrip.isSelected($0) }) : nil
+            if let chosen = Self.onlyOne(matches) ?? fallback {
+                return .actions([Self.pressTab(chosen)])
+            }
             // Tabs that were not read do not prove there is no such tab: nothing is opened.
             if matches.isEmpty, let site, Self.readsEveryTab(strips, in: snapshot) { return .actions([.openURL(site)]) }
             return .needsPlanner

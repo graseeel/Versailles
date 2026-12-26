@@ -58,7 +58,7 @@ public enum SecretPatternMatcher {
         pattern: #"\b[A-ZÁÀÂÃÉÈÊÍÏÓÔÕÖÚÇ][a-záàâãéèêíïóôõöúç]+(?:\s+[A-ZÁÀÂÃÉÈÊÍÏÓÔÕÖÚÇ][a-záàâãéèêíïóôõöúç]+){1,3}\b"#
     )
     static let monetaryAmountRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: #"(?i)\b(?:R\$|US\$|\$|€|£)\s?\d+(?:[.,]\d{2})?\b|\b\d+(?:[.,]\d{2})\s?(?:reais|usd|dollars|euros)\b"#
+        pattern: #"(?i)(?:\b(?:R|US)\$|[$€£])\s?\d+(?:[.,]\d{2})?\b|\b\d+(?:[.,]\d{2})\s?(?:reais|usd|dollars|euros)\b"#
     )
 
     // Variants used only by `containsSecret`. These pattern strings differ from the

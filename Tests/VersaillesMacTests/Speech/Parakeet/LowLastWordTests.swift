@@ -1,7 +1,11 @@
 import Foundation
 import Testing
 import VersaillesCore
+#if canImport(VersaillesMac)
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 
 // Third independent review (21/12/2026): a word said low at the end, and the final that reuses the pause's text.
 private actor CountingTranscriber: ParakeetTranscribing {

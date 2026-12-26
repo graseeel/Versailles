@@ -1,10 +1,13 @@
-import AppKit
 import Foundation
 import Testing
 import VersaillesCore
 import VersaillesProviders
 @testable import VersaillesRuntime
+#if canImport(VersaillesMac)
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 
 @Suite("Wake: life cycle in the app", .serialized, .timeLimit(.minutes(3)))
 @MainActor
@@ -590,7 +593,7 @@ struct WakeControllerTests {
         (MeasuredVoice.room as MeasuredVoice?, true as Bool?), (.silence, true), (.room, nil), (nil, true), (nil, nil),
     ])
     func whatWasMeasuredInTheWindow(measured: MeasuredVoice?, playing: Bool?) async {
-        let fast = RoutingServices(registry: ProviderRegistry(), applications: InstalledAppsCatalog()).fastPath
+        let fast = wakeFastPath()
         controller.isForTheAssistant = { HeardVoice.isForTheAssistant($0, fastPath: fast, locale: "pt-BR", soundPlaying: $1) }
         var times: [[UInt64]?] = []
         controller.measure = { times.append($0.wordTimes); return measured }
@@ -616,9 +619,9 @@ struct WakeControllerTests {
         ("fecha a janela", nil, false, 1), ("pare", .loudspeaker, true, 0),
     ])
     func whatThisMacSaidInTheWindow(request: String, measured: MeasuredVoice?, opens: Bool, asked: Int) async {
-        let fast = RoutingServices(registry: ProviderRegistry(), applications: InstalledAppsCatalog(initialApps: [
+        let fast = wakeFastPath(applications: InstalledAppsCatalog(initialApps: [
             InstalledApp(displayName: "Notas", bundleID: "com.apple.Notes", path: "/System/Applications/Notes.app")
-        ])).fastPath
+        ]))
         controller.isForTheAssistant = { HeardVoice.isForTheAssistant($0, fastPath: fast, locale: "pt-BR", soundPlaying: $1) }
         controller.passesWhenNobodyCanTell = { HeardVoice.opensOrClosesByName($0, fastPath: fast, locale: "pt-BR") }
         var measures = 0
@@ -1162,12 +1165,12 @@ struct WakeControllerTests {
 
     @Test func lockedItClosesAndUnlockedItComesBack() async {
         await bench.turnOn()
-        bench.session.distributed.post(name: SessionPresence.screenLocked, object: nil)
+        bench.session.send(.screenLocked)
         await controller.settleForTesting()
         #expect(bench.audio.log.value == ["open", "close"])
         #expect(controller.listenerForTesting == nil)
         #expect(bench.left == 1)
-        bench.session.distributed.post(name: SessionPresence.screenUnlocked, object: nil)
+        bench.session.send(.screenUnlocked)
         await controller.settleForTesting()
         #expect(bench.audio.log.value == ["open", "close", "open"])
         controller.shutdown()
@@ -1179,7 +1182,7 @@ struct WakeControllerTests {
         await bench.turnOn()
         controller.requestStarted(opensMicrophone: true)
         await waitWhile { bench.audio.log.value != ["open", "yield"] }
-        bench.session.distributed.post(name: SessionPresence.screenLocked, object: nil)
+        bench.session.send(.screenLocked)
         await controller.settleForTesting()
         #expect(!bench.audio.isOpen)
         controller.shutdown()
@@ -1226,13 +1229,13 @@ struct SessionPresenceTests {
         var changes: [Bool] = []
         presence.start { changes.append($0) }
         #expect(presence.isPresent)
-        for (gone, back) in [(NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification),
-                             (NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification),
-                             (NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification)] {
+        for (gone, back) in [(SessionPresence.Signal.willSleep, SessionPresence.Signal.didWake),
+                             (SessionPresence.Signal.displayOff, SessionPresence.Signal.displayOn),
+                             (SessionPresence.Signal.sessionResigned, SessionPresence.Signal.sessionActivated)] {
             changes = []
-            session.workspace.post(name: gone, object: nil)
+            session.send(gone)
             #expect(changes == [false], "before the notification returns: the Mac may be going to sleep")
-            session.workspace.post(name: back, object: nil)
+            session.send(back)
             #expect(!presence.isPresent, "not yet: the lock may be announced right after")
             await waitWhile { session.clock.pending() == 0 }
             session.clock.advance(by: .seconds(1))
@@ -1244,14 +1247,14 @@ struct SessionPresenceTests {
 
     @Test func wakingUpLockedStaysAway() async {
         presence.start { _ in }
-        session.workspace.post(name: NSWorkspace.willSleepNotification, object: nil)
+        session.send(.willSleep)
         session.facts.locked = true
-        session.workspace.post(name: NSWorkspace.didWakeNotification, object: nil)
+        session.send(.didWake)
         await waitWhile { session.clock.pending() == 0 }
         session.clock.advance(by: .seconds(1))
         await waitWhile { presence.absences != [.locked] }
         #expect(presence.absences == [.locked])
-        session.distributed.post(name: SessionPresence.screenUnlocked, object: nil)
+        session.send(.screenUnlocked)
         #expect(presence.isPresent)
         presence.stop()
     }
@@ -1262,7 +1265,7 @@ struct SessionPresenceTests {
         #expect(presence.absences == [.locked, .otherUser])
         presence.stop()
         #expect(!presence.isObserving)
-        session.distributed.post(name: SessionPresence.screenLocked, object: nil)
+        session.send(.screenLocked)
         #expect(presence.absences.isEmpty)
     }
 }

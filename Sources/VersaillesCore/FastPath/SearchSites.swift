@@ -34,11 +34,13 @@ public struct SearchSite: Sendable, Hashable {
     public var sells: Bool
     /// It has a home for each country or language, and what is searched is searched in the one in front.
     public var hasManyHomes: Bool
+    /// Whether the model is told its search page. Its fixed text has little room, and the grammar already searches by name.
+    public var isTold: Bool
 
     public init(
         names: [String], home: String, page: Page, playsVideo: Bool = false,
         hosts: [String] = [], titles: [String] = [], onlyFor: Set<String> = [],
-        paths: Set<String> = [], sells: Bool = false, hasManyHomes: Bool = false
+        paths: Set<String> = [], sells: Bool = false, hasManyHomes: Bool = false, isTold: Bool = true
     ) {
         self.names = names
         (self.hosts, self.titles, self.onlyFor) = (hosts, titles, onlyFor)
@@ -47,6 +49,7 @@ public struct SearchSite: Sendable, Hashable {
         self.home = URL(string: home) ?? URL(fileURLWithPath: "/")
         self.page = page
         self.playsVideo = playsVideo
+        self.isTold = isTold
     }
 
     /// Whether `address` is a page of the site.
@@ -109,8 +112,19 @@ public enum SearchSites {
         "co.jp", "sg", "com.au", "co.za",
     ]
 
+    #if os(Windows)
+    public static let standard = table + [
+        SearchSite(
+            names: ["YouTube Music", "You Tube Music", "YT Music"], home: "https://music.youtube.com",
+            page: .queryItem(base: "https://music.youtube.com/search", name: "q"), hosts: ["music.youtube.com"], isTold: false
+        ),
+    ]
+    #else
+    public static let standard = table
+    #endif
+
     /// The table. Addresses are the sites' own search pages (checked by hand on 20/12/2026).
-    public static let standard: [SearchSite] = [
+    private static let table: [SearchSite] = [
         SearchSite(
             names: ["YouTube", "You Tube"], home: "https://www.youtube.com",
             page: .queryItem(base: "https://www.youtube.com/results", name: "search_query"), playsVideo: true,
@@ -928,13 +942,14 @@ extension SearchSites {
 
     /// "Na página", "nesta janela", "in the folder": a place in front, two words at most after the preposition. A shop is
     /// one only when it is this one ("nesta loja"): "tênis na loja da marca" is a search.
-    package static func pointsAtTheScreen(_ words: [String]) -> Bool {
+    package static func pointsAtTheScreen(_ words: [String], on system: HostSystem = .current) -> Bool {
         words.indices.contains { index in
             let before = words[max(0, index - 2)..<index]
             if ["loja", "store", "shop"].contains(words[index]) {
                 return before.last.map(["nesta", "nessa", "this"].contains) == true
             }
-            return placeNouns.contains(words[index]) && before.contains(where: placePrepositions.contains)
+            let isPlace = placeNouns.contains(words[index]) || system == .windows && pcNames.contains(words[index])
+            return isPlace && before.contains(where: placePrepositions.contains)
         } || pointsAtTheirOwn(joiningEmail(words))
     }
 
@@ -1025,6 +1040,8 @@ extension SearchSites {
         "conversation", "chat", "message", "messages", "inbox", "tab", "tabs", "list", "computer", "text", "spreadsheet",
         "history", "bookmarks",
     ]
+    /// On Windows, the other names "this computer" goes by there, as "no Mac" above.
+    private static let pcNames: Set<String> = ["pc", "windows"]
     /// Things people look for with their eyes.
     private static let thingNouns: Set<String> = [
         "botao", "botoes", "link", "links", "icone", "opcao", "opcoes", "foto", "fotos", "imagem", "contato", "contatos",

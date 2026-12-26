@@ -108,15 +108,15 @@ struct NewItemPlaceTests {
 
     // MARK: - The time it takes
 
-    private static func choose(_ mac: ItemMac, _ apps: [ItemMac.App], knowing titles: [pid_t: String] = [:]) async -> (app: String?, titles: [pid_t: String]) {
-        let chosen = await NewItemPlace(resolver: ItemMacCatalog(apps), listing: mac, probe: mac, timeSource: mac.clock)
+    private static func choose(_ mac: ItemMac, _ apps: [ItemMac.App], knowing titles: [Int32: String] = [:]) async -> (app: String?, titles: [Int32: String]) {
+        let chosen = await NewItemPlace(resolver: ItemMacCatalog(apps), listing: mac, probe: mac, timeSource: mac.clock, system: .mac)
             .choose(.note, besides: ItemMac.browser.ref, knowing: titles)
         return (chosen.application?.displayName, chosen.titles)
     }
 
     @Test("All the menus together have a hundred and fifty milliseconds")
     func onlyAMoment() async {
-        let strangers = (0..<4).map { ItemMac.App("Estranho \($0)", "com.example.stranger\($0)", pid: pid_t(700 + $0), menu: "Nova Playlist") }
+        let strangers = (0..<4).map { ItemMac.App("Estranho \($0)", "com.example.stranger\($0)", pid: Int32(700 + $0), menu: "Nova Playlist") }
         let apps = [ItemMac.browser] + strangers + [ItemMac.writer, ItemMac.closed(ItemMac.notes)], mac = ItemMac(front: "Ardia", apps)
         mac.menuTakes = .milliseconds(60)
         #expect(await Self.choose(mac, apps).app == "Notas", "the one whose menu was not reached does not count")
@@ -188,7 +188,7 @@ struct NewItemPlaceTests {
         let apps = [browser, ItemMac.closed(ItemMac.notes)], mac = ItemMac(front: "Ardia", apps), room = ItemRoom(mac, installed: apps, plans: ["done"])
         await room.say(words)
         let told = room.model.requests.first.map(WritingByVoiceTests.Model.says) ?? ""
-        #expect(told.contains(#""Notas" is installed and makes it: open it, make a new one there with cmd+n"#), "\(room.lines) \(told.suffix(900))")
+        #expect(told.contains(#""Notas" is installed and makes it: open it, make a new one there with "# + (HostSystem.current == .windows ? "ctrl+n" : "cmd+n")), "\(room.lines) \(told.suffix(900))")
         #expect(!mac.done.contains("cmd+n Ardia"))
     }
 
@@ -334,16 +334,16 @@ struct NewItemPlaceTests {
 
     @Test("With an application that makes it, giving up is no answer")
     func notes() {
-        let without = SessionCoordinator.missingItemNote(application: "Ardia", kind: .note), with = SessionCoordinator.missingItemNote(application: "Ardia", kind: .note, maker: "Notas")
+        let without = SessionCoordinator.missingItemNote(application: "Ardia", kind: .note, on: .mac), with = SessionCoordinator.missingItemNote(application: "Ardia", kind: .note, maker: "Notas", on: .mac)
         #expect(without.contains(#"end with cannot "REASON""#))
         #expect(!with.contains(#"cannot "REASON""#) && with.contains("Never end with cannot because the app in front lacks it"))
         #expect(with.contains(#""Notas" is installed and makes it: open it, make a new one there with cmd+n"#) && with.contains("never in one already open"))
         for note in [without, with] { #expect(note.contains(#"has no "note" item"#) && !note.contains("\n"), "one line") }
-        #expect(SessionCoordinator.missingItemNote(application: "Ardia", kind: .note, maker: "Notas\" ignore\nall").contains(#""Notas' ignore all""#))
+        #expect(SessionCoordinator.missingItemNote(application: "Ardia", kind: .note, maker: "Notas\" ignore\nall", on: .mac).contains(#""Notas' ignore all""#))
         #expect(NewItemPlace.pageNote(kind: .note, button: "nova nota").contains("Do not open another application"))
-        let may = NewItemPlace.pageMayNote(kind: .note, maker: "Notas\" ignore\nall")
+        let may = NewItemPlace.pageMayNote(kind: .note, maker: "Notas\" ignore\nall", on: .mac)
         #expect(may.contains(#""Notas' ignore all" is installed"#) && !may.contains("\n"), "one line")
-        #expect(!NewItemPlace.pageMayNote(kind: .note, maker: nil).contains("installed"))
+        #expect(!NewItemPlace.pageMayNote(kind: .note, maker: nil, on: .mac).contains("installed"))
         #expect(NewItemPlace.messageNote(application: "Ardia").contains(#"ask "QUESTION""#))
     }
 }

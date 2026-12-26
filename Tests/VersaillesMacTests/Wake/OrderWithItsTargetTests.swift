@@ -4,8 +4,12 @@ import VersaillesPlatform
 import VersaillesProviders
 import VersaillesTestSupport
 @testable import VersaillesCore
-@testable import VersaillesMac
 @testable import VersaillesRuntime
+#if canImport(VersaillesMac)
+@testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 
 /// Words of the open window, over a video, that the microphone could prove neither way: an order whose target is on this Mac
 /// passes, with all the questions of somebody nobody knows; the rest stays out, as before.
@@ -22,7 +26,7 @@ struct OrderWithItsTargetTests {
                 makeAudio: { [audio] in audio }, makeRecognizer: { ScriptedWakeRecognizer() }, unavailability: { _ in nil },
                 requestMicrophoneOpened: {}, assistantIsSpeaking: { false }, soundPlaying: { true }, clock: clock), presence: session.presence)
             let apps = InstalledAppsCatalog(initialApps: [InstalledApp(displayName: "Notas", bundleID: "com.example.notas.never-runs", path: "/Applications/Notas.app")])
-            let fast = RoutingServices(registry: ProviderRegistry(), applications: apps).fastPath, target = TargetHere(applications: apps, reader: reader, secondsSinceLastKey: { [lastKey] in lastKey.value })
+            let fast = wakeFastPath(applications: apps), target = TargetHere(applications: apps, reader: reader, secondsSinceLastKey: { [lastKey] in lastKey.value })
             controller.isForTheAssistant = { HeardVoice.isForTheAssistant($0, fastPath: fast, locale: "pt-BR", soundPlaying: $1) }
             controller.passesWhenNobodyCanTell = { HeardVoice.opensOrClosesByName($0, fastPath: fast, locale: "pt-BR") }
             controller.isItsTargetHere = { [asked] words, measured in
@@ -68,7 +72,7 @@ struct OrderWithItsTargetTests {
                 controller.hearsCallsAgain = { true }
                 controller.secondReader = SecondReader(prepare: {}, read: { [second] _ in second.value.map { .init(text: $0.text, wordTimes: [1, 2]) } },
                                                        measure: { [second] _ in second.value?.measured }, actsAtOnce: { _, _ in false })
-                call.sound = [AudioChunk(format: WakeEngineAudioSource.format, data: Data(count: 640), hostTimeNanos: 1)]
+                call.sound = [AudioChunk(format: AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16), data: Data(count: 640), hostTimeNanos: 1)]
             }
             await controller.called(call)
         }
@@ -83,7 +87,7 @@ struct OrderWithItsTargetTests {
             let call = try #require(opened.last)
             let voice = HeardVoice(request: call.request ?? "", origin: call.origin, locale: "pt-BR", soundWhileSaid: call.soundWhileSaid,
                                    isJudgedRequest: call.isJudgedRequest, measured: call.measured, goesOn: call.goesOn)
-            try await voice.startListening(locale: "pt-BR", format: WakeEngineAudioSource.format)
+            try await voice.startListening(locale: "pt-BR", format: AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16))
             for await event in voice.events { if case let .transcript(said) = event { return said.speaker(soundPlaying: true) } }
             throw CancellationError()
         }

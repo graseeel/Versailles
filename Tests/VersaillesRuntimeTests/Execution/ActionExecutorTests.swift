@@ -1022,6 +1022,18 @@ struct RunningApplicationIdentityTests {
         }
     }
 
+    /// The address comes from the table, by the name of the page; one written by the model, or anywhere else, opens nothing.
+    @Test func aPageOfTheSettingsOpensByItsNameAndNeverByAnAddress() async {
+        for (name, address) in [("configurações do wi-fi", "ms-settings:network-wifi"), ("display settings", "ms-settings:display")] {
+            let (result, opened) = await open(name, running: [], on: .windows)
+            #expect(result.outcome == .success && opened == [address], "\(name): \(opened)")
+            #expect(await open(name, running: [], on: .mac).1.isEmpty, "\(name)")
+        }
+        for other in ["ms-settings:network-wifi", "ms-settings:", "configurações do Chrome", "configurações do ms-settings:display"] {
+            #expect(await open(other, running: [], on: .windows).1.isEmpty, "\(other)")
+        }
+    }
+
     @Test func anIdentifierOrNameOfNothingRunningIsStillRefused() async {
         for (name, running) in [("com.example.system.files", []), ("Arquivos", [system]), ("com.example.other", [system])] {
             let (result, opened) = await open(name, running: running)

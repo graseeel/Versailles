@@ -7890,7 +7890,9 @@ public actor SessionCoordinator {
         var resolvedDisplayName: String?
         var nameFromRequest = false
         if case let .openApplication(name) = step.action {
-            if let application = applicationResolver?.resolveExactApplication(named: name) {
+            // A page of the Settings of Windows is judged as the Settings.
+            let isPage = system == .windows && FastPathConfig.windowsSettingsPage(named: name) != nil
+            if let application = applicationResolver?.resolveExactApplication(named: isPage ? "Settings" : name) {
                 resolvedBundleID = application.bundleID
                 resolvedDisplayName = application.displayName
                 nameFromRequest = Self.applicationNamed(in: currentRequestText, names: [application.displayName, name])

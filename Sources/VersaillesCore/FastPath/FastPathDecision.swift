@@ -338,6 +338,69 @@ public struct FastPathConfig: Sendable, Hashable, Codable {
         "screenshot": "shell:Screenshots",
     ]
 
+    /// The pages of the Settings of Windows, by the name people give them (normalized), and the address of each. No address comes from
+    /// anywhere else: not from what was said, nor from the screen or the model.
+    public static let windowsSettingsPages: [String: String] = [
+        "wi fi": "ms-settings:network-wifi",
+        "wifi": "ms-settings:network-wifi",
+        "rede": "ms-settings:network-status",
+        "internet": "ms-settings:network-status",
+        "rede e internet": "ms-settings:network-status",
+        "network": "ms-settings:network-status",
+        "network and internet": "ms-settings:network-status",
+        "bluetooth": "ms-settings:bluetooth",
+        "som": "ms-settings:sound",
+        "audio": "ms-settings:sound",
+        "sound": "ms-settings:sound",
+        "tela": "ms-settings:display",
+        "display": "ms-settings:display",
+        "screen": "ms-settings:display",
+        "impressora": "ms-settings:printers",
+        "impressoras": "ms-settings:printers",
+        "printer": "ms-settings:printers",
+        "printers": "ms-settings:printers",
+        "atualizacao do windows": "ms-settings:windowsupdate",
+        "atualizacoes do windows": "ms-settings:windowsupdate",
+        "windows update": "ms-settings:windowsupdate",
+        "energia": "ms-settings:powersleep",
+        "bateria": "ms-settings:powersleep",
+        "power": "ms-settings:powersleep",
+        "battery": "ms-settings:powersleep",
+        "notificacoes": "ms-settings:notifications",
+        "notification": "ms-settings:notifications",
+        "notifications": "ms-settings:notifications",
+        "data e hora": "ms-settings:dateandtime",
+        "date and time": "ms-settings:dateandtime",
+        "aplicativos": "ms-settings:appsfeatures",
+        "apps": "ms-settings:appsfeatures",
+        "armazenamento": "ms-settings:storagesense",
+        "storage": "ms-settings:storagesense",
+        "personalizacao": "ms-settings:personalization",
+        "personalization": "ms-settings:personalization",
+        "papel de parede": "ms-settings:personalization-background",
+        "wallpaper": "ms-settings:personalization-background",
+        "mouse": "ms-settings:mousetouchpad",
+        "teclado": "ms-settings:easeofaccess-keyboard",
+        "keyboard": "ms-settings:easeofaccess-keyboard",
+        "idioma": "ms-settings:regionlanguage",
+        "language": "ms-settings:regionlanguage",
+    ]
+
+    /// The address of the page that `name` is the whole name of: "configurações do wi-fi", "display settings".
+    public static func windowsSettingsPage(named name: String) -> String? {
+        var words = TextNormalizer.words(TextNormalizer.normalize(name))
+        guard words.count > 1 else { return nil }
+        if windowsAppAliases[words[0]] == "Settings" {
+            words.removeFirst()
+            if words.count > 1, ["de", "do", "da", "dos", "das"].contains(words[0]) { words.removeFirst() }
+        } else if windowsAppAliases[words[words.count - 1]] == "Settings" {
+            words.removeLast()
+        } else {
+            return nil
+        }
+        return windowsSettingsPages[words.joined(separator: " ")]
+    }
+
     /// Stop phrases from fastpath.md §2 (normalized), verb position only.
     public static let defaultStopPhrases: [String] = [
         "para", "pare", "para tudo", "pare com isso", "para de agi", "para de agir",

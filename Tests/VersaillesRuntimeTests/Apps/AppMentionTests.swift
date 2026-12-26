@@ -231,8 +231,11 @@ struct AppMentionTests {
         let path = #"C:\Windows\ImmersiveControlPanel\SystemSettings.exe"#
         let settings = InstalledApp(displayName: "Configurações", bundleID: path, path: path, alternateNames: ["Settings"])
         let catalog = InstalledAppsCatalog(initialApps: [settings])
-        let step = ActionStep(id: UUID(), action: .openApplication(name: "Settings"), origin: .planner)
-        for (request, isNamed) in [("abre as configurações do wi-fi", true), ("open the display settings", true), ("conecta no wi-fi", false)] {
+        for (request, name, isNamed) in [
+            ("abre as configurações do wi-fi", "Settings", true), ("open the display settings", "Settings", true), ("conecta no wi-fi", "Settings", false),
+            ("abre as configurações do wi-fi", "configurações do wi-fi", true), ("conecta no wi-fi", "configurações do wi-fi", false),
+        ] {
+            let step = ActionStep(id: UUID(), action: .openApplication(name: name), origin: .planner)
             let gateSpy = MentionGateSpy()
             let session = SessionCoordinator(
                 dependencies: .init(
@@ -243,7 +246,7 @@ struct AppMentionTests {
                         applicationResolver: catalog),
                     observer: MentionObserverFake(), voice: MentionVoiceFake(), overlay: FakeOverlay(), journal: ActionJournal(),
                     eventBus: EventBus()),
-                applicationResolver: catalog)
+                applicationResolver: catalog, system: .windows)
             await session.start()
             let now = Date()
             await session.runTurn(transcript: Transcript(

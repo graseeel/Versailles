@@ -458,10 +458,22 @@ extension WindowsPillTests {
         }
         pill.host.setTheme(.light)
         await pill.overlay.show(state: .thinking, detail: nil)
-        _ = await ShownPill.says { $0.contains("Pensando") }
+        var visible = false
+        let ready = await ShownPill.settles {
+            let window = ownWindow("VersaillesPill")
+            visible = IsWindowVisible(window)
+            return visible && windowText(window).contains("Pensando")
+        }
+        try #require(visible, "the pill never became visible")
+        try #require(ready, "the visible pill never said Pensando")
         let window = try #require(ownWindow("VersaillesPill"))
-        SetWindowDisplayAffinity(window, DWORD(WDA_NONE))
+        // PrintWindow can succeed with every pixel black while the pill is excluded from capture.
+        try #require(SetWindowDisplayAffinity(window, DWORD(WDA_NONE)), "could not allow capture of the pill")
         defer { SetWindowDisplayAffinity(window, DWORD(WDA_EXCLUDEFROMCAPTURE)) }
+        _ = DwmFlush()
+        var affinity = DWORD.max
+        let read = GetWindowDisplayAffinity(window, &affinity)
+        try #require(read && affinity == DWORD(WDA_NONE), "pill capture is still blocked")
         // Sample along the straight top border of the pill card (`y = 18 pt`, skipping the rounded corners).
         let border = await stillColours(window) { width, dpi in
             (width / 2 - 40 * dpi / 96...width / 2 + 40 * dpi / 96).map { ($0, 18 * dpi / 96 + 1) }

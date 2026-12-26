@@ -3,42 +3,6 @@ import VersaillesCore
 import VersaillesProviders
 import VersaillesRuntime
 
-enum NewProvider: String, CaseIterable {
-    case chatGPT, claudeCode, openCode, quebraGalho, quebraGalhoAnthropic, openAI, anthropic
-
-    var title: String {
-        switch self {
-        case .chatGPT: appText("ChatGPT (seu plano)", "ChatGPT (your plan)")
-        case .claudeCode: appText("Claude (sua assinatura)", "Claude (your subscription)")
-        case .openCode: "OpenCode"
-        case .quebraGalho: "QuebraGalho"
-        case .quebraGalhoAnthropic: appText("QuebraGalho (formato Anthropic)", "QuebraGalho (Anthropic format)")
-        case .openAI: appText("Compatível com OpenAI", "OpenAI Compatible")
-        case .anthropic: appText("Compatível com Anthropic", "Anthropic Compatible")
-        }
-    }
-
-    var preset: ConfiguredProvider? {
-        switch self {
-        case .chatGPT: .chatGPTSubscription()
-        case .claudeCode: .claudeCodeSubscription()
-        case .openCode: .openCode()
-        case .quebraGalho: .quebraGalho()
-        case .quebraGalhoAnthropic: .quebraGalhoAnthropic()
-        default: nil
-        }
-    }
-
-    /// Set when one key of this provider both decides and writes.
-    var sharedKeyService: SharedKeyService? {
-        switch self {
-        case .openCode: .openCode
-        case .quebraGalho: .quebraGalho
-        default: nil
-        }
-    }
-}
-
 struct NewProviderEditor: View {
     let model: ShellModel
     let kind: NewProvider

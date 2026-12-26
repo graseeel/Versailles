@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "decisions": [],
+  "plans": [
+    ["open \"Calculator\"", "wait 800", "press alt+f4", "done"]
+  ],
+  "hears": []
+}

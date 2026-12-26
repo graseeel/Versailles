@@ -1,8 +1,18 @@
 # Como publicar uma versão
 
-Para quem mantém o projeto. O resultado é `Versailles-<versão>.dmg`, assinado e
-notarizado, que abre em Macs com chip Apple e macOS 14 ou mais novo sem aviso de
-segurança. O `scripts/release.sh` não publica nada: a publicação é o último passo, à mão.
+Para quem mantém o projeto. Mac e Windows saem **sempre juntos**: um lançamento no GitHub, com
+o mesmo número e estes cinco arquivos:
+
+| Arquivo | O que é | Quem faz |
+|---|---|---|
+| `Versailles-<versão>.dmg` | o app do Mac, assinado e notarizado | `scripts/release.sh`, no Mac |
+| `Versailles-<versão>.dmg.sha256` | o resumo dele | `scripts/release.sh`, no Mac |
+| `Versailles-Setup-<versão>.exe` | o instalador do Windows | `scripts/package-windows.ps1`, no Windows |
+| `Versailles-Setup-<versão>.exe.sha256` | o resumo dele | `shasum`, no Mac |
+| `Versailles-Setup-<versão>.exe.sha256.sig` | a assinatura do resumo | `scripts/sign-windows-update.sh`, no Mac |
+
+O `.dmg` abre em Macs com chip Apple e macOS 14 ou mais novo sem aviso de segurança. Nenhum
+script publica nada: a publicação é o último passo, à mão.
 
 ## Uma vez por máquina
 
@@ -33,6 +43,12 @@ segurança. O `scripts/release.sh` não publica nada: a publicação é o últim
 
    Responda às perguntas no próprio comando; assim a senha não fica no histórico do
    shell. Ela é guardada no chaveiro. Outro nome de perfil: `VERSAILLES_NOTARY_PROFILE`.
+5. **Chave da atualização do Windows.** A privada fica só com quem publica, trancada com
+   senha, em `~/.config/versailles/atualizacao-windows.pem`. Ela nunca entra no repositório,
+   no GitHub, numa máquina Windows nem numa conversa. A pública já está no código, em
+   `UpdateReleaseSignature.swift`. Guarde uma cópia da privada e a senha em lugar seguro:
+   quem já tem o app só aceita atualização assinada com ela. Sem ela, essas pessoas teriam de
+   baixar pela página uma versão com outra chave.
 
 ## A cada versão
 
@@ -65,13 +81,48 @@ segurança. O `scripts/release.sh` não publica nada: a publicação é o últim
 
    Os arquivos ficam em `~/.versailles-build/release/dist/` (`.dmg` e `.dmg.sha256`).
    Outra pasta: `VERSAILLES_RELEASE_DIR`.
-5. **Teste como quem baixou**, de preferência em outro Mac ou em um usuário novo. Baixe o
+5. **Monte o instalador do Windows**, numa máquina Windows, a partir do **mesmo commit** e com o
+   **mesmo número**. São precisos o Swift, o Visual Studio Build Tools e o Inno Setup 6:
+
+    ```powershell
+    pwsh -File scripts\package-windows.ps1 -Version 0.1.0 -ForRelease -ReportUrl "https://<endereço>"
+    ```
+
+    O endereço é o mesmo que você passou no passo 4 para o Mac. Com `-ForRelease` e sem endereço, o
+    pacote para antes de montar, com a mensagem do que falta; uma compilação de teste, sem
+    `-ForRelease`, continua saindo sem ele (o app só copia ou salva o relatório).
+
+    Ele sai em `.build\dist\Versailles-Setup-0.1.0.exe`. Não publique o de `-Configuration debug`:
+    ele aceita chaves de teste.
+6. **Teste o instalador** no Windows antes de assinar: instale, abra e faça um pedido. Copie para
+   o Mac o mesmo arquivo que você testou, na pasta do `.dmg`.
+7. **Faça o resumo e assine**, no Mac. O instalador tem de estar pronto: se ele mudar depois,
+   refaça os dois, nesta ordem:
+
+   ```sh
+   cd ~/.versailles-build/release/dist
+   shasum -a 256 Versailles-Setup-0.1.0.exe > Versailles-Setup-0.1.0.exe.sha256
+   <repositório>/scripts/sign-windows-update.sh Versailles-Setup-0.1.0.exe.sha256
+   ```
+
+   O `openssl` pede a senha da chave no terminal. O script confere a assinatura com a chave
+   pública do código e só então grava o `.sig`.
+8. **Confira os cinco arquivos.** O script falha se faltar algum, se um resumo não bater, se a
+   assinatura não for da chave do app ou se `VERSAILLES_REPORT_URL` não estiver posto (o mesmo
+   endereço do passo 5):
+
+   ```sh
+   VERSAILLES_REPORT_URL="https://<endereço>" scripts/check-release-files.sh ~/.versailles-build/release/dist 0.1.0
+   ```
+
+9. **Teste o `.dmg` como quem baixou**, de preferência em outro Mac ou em um usuário novo. Baixe o
    arquivo pelo navegador (só assim o macOS aplica a quarentena), abra o dmg, arraste para
    Aplicativos, abra, conceda as permissões e faça um pedido. Confira a janela do instalador
    no modo claro e no escuro: fundo, posição dos ícones e nomes legíveis. Teste também em um macOS 14,
    se houver.
-6. Publique com o comando que o script mostra no fim. Ele cria um **rascunho** no GitHub:
-   confira o texto e os dois arquivos e só então clique em publicar.
+10. Publique com o comando que o `release.sh` mostra no fim. Ele confere os cinco arquivos e cria
+    um **rascunho** no GitHub: confira o texto e se os cinco estão lá, e só então clique em
+    publicar. Um lançamento publicado pela metade já é visto pelos apps.
 
 ## Como a versão chega a quem já tem o app
 
@@ -85,7 +136,16 @@ si mesmo quando a pessoa sai ou clica em "Reiniciar e atualizar". Para isso func
 - a versão é maior que a anterior. Ele nunca volta: para desfazer uma versão ruim, publique
   outra com número maior. Tirar a versão da página impede que quem ainda não trocou a receba.
 
-Para provar antes de publicar, abra a versão antiga com um endereço deste Mac. Só vale arquivo
+No Windows a regra é a mesma, com estas diferenças:
+
+- o app baixa `Versailles-Setup-<versão>.exe` e só o instala se a assinatura do resumo for da chave
+  do app e o resumo for do instalador. Se algo não bater, ele diz o que houve e não instala nada;
+- sem o `.sha256` ou o `.sig`, ele só avisa e abre a página. Sem o instalador, não oferece a versão;
+- só o app instalado troca a si mesmo. Uma cópia noutra pasta só avisa e abre a página;
+- versões do Windows feitas antes de a chave entrar no código também só avisam: quem as tem baixa a
+  próxima pela página, uma vez.
+
+Para provar no Mac antes de publicar, abra a versão antiga com um endereço deste Mac. Só vale arquivo
 local ou `localhost`, e todas as verificações de assinatura continuam valendo:
 
 ```sh
@@ -121,6 +181,15 @@ o escreve em preto quando há imagem de fundo: deixe claro o que fica atrás del
 
 ## Se algo falhar
 
+- **"not the pair of the public key in the code":** a chave em `~/.config/versailles/` não é a do
+  app. Nada foi gravado. Procure a chave certa; não troque a do código para fazer passar.
+- **"is not the digest of":** o instalador mudou depois do resumo, ou o resumo foi feito com outro
+  programa. Refaça com o `shasum`, no Mac, e assine de novo.
+- **"do NOT publish":** as linhas `FAILED` dizem qual dos cinco arquivos está errado.
+- **`FAILED  VERSAILLES_REPORT_URL is set`:** o endereço dos relatos não foi posto ao conferir,
+  ou o instalador foi montado sem ele. Ponha a variável com o mesmo endereço do passo 5; se o
+  instalador saiu sem endereço, monte-o de novo com `-ForRelease -ReportUrl`, e refaça o resumo
+  e a assinatura (passo 7).
 - **A Apple recusou:** o script imprime o relatório da notarização, que aponta o arquivo e
   o motivo. Nenhum `.dmg` fica em `dist/`.
 - **"library not inside the app":** o executável depende de uma biblioteca que só existe

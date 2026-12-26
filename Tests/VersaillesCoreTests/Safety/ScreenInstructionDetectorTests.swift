@@ -1,4 +1,10 @@
 import Foundation
+#if os(Windows)
+// Restricted imports: importing all of WinSDK would shadow Foundation types.
+import struct WinSDK.FILETIME
+import func WinSDK.GetCurrentThread
+import func WinSDK.GetThreadTimes
+#endif
 import Testing
 @testable import VersaillesCore
 
@@ -253,8 +259,16 @@ struct ScreenInstructionDetectorTests {
 
 /// CPU time used so far by the calling thread.
 private func threadCPUTime() -> Duration {
+#if os(Windows)
+    var creation = FILETIME(), exitTime = FILETIME(), kernel = FILETIME(), user = FILETIME()
+    precondition(GetThreadTimes(GetCurrentThread(), &creation, &exitTime, &kernel, &user), "thread CPU clock unavailable") // portable-allow-trap: test helper, must not measure with a dead clock
+    // FILETIME ticks are 100 ns intervals.
+    let ticks = [kernel, user].map { UInt64($0.dwLowDateTime) | (UInt64($0.dwHighDateTime) << 32) }.reduce(0, +)
+    return .nanoseconds(Int64(ticks * 100))
+#else
     var time = timespec()
     // A failed call would leave zeros and make every ceiling pass vacuously.
     precondition(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time) == 0, "thread CPU clock unavailable") // portable-allow-trap: test helper, must not measure with a dead clock
     return .seconds(Int64(time.tv_sec)) + .nanoseconds(Int64(time.tv_nsec))
+#endif
 }

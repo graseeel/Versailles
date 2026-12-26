@@ -2,7 +2,11 @@ import Foundation
 import Testing
 import VersaillesCore
 import VersaillesTestSupport
+#if canImport(VersaillesMac)
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 
 /// Records each transcription. Call `n` takes `delays[n]` (none past the list): on `clock` when given, which only
 /// advances virtual time, or else in real time, cancellable, for a partial that must still be running when the

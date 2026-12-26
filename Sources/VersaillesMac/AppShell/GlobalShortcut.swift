@@ -5,16 +5,6 @@ import Observation
 import VersaillesCore
 import VersaillesRuntime
 
-/// Where a press of the shortcut is. Hold to talk follows all three; a plain action only `released`.
-public enum ShortcutPhase: Equatable, Sendable {
-    /// Every key of the shortcut is down.
-    case pressed
-    /// They are all up again after a press (or the system says so after a release was lost).
-    case released
-    /// Another key, click or modifier joined in: the keys belonged to something else.
-    case cancelled
-}
-
 /// A single global shortcut: a Carbon hot key, or a modifier monitor when there is no ordinary key.
 /// Release triggers once even with keyboard repeat.
 @MainActor
@@ -52,7 +42,15 @@ public final class GlobalShortcut {
     /// Set to follow press, release and cancel (hold to talk). Without it, `action` runs on release, as before.
     public var phaseHandler: (@MainActor (ShortcutPhase) -> Void)?
 
-    public init(action: @escaping @MainActor () -> Void) {
+    /// False where the value is only remembered: the keys belong to whoever took them first on this Mac.
+    private let registersWithSystem: Bool
+
+    public convenience init(action: @escaping @MainActor () -> Void) {
+        self.init(registersWithSystem: true, action: action)
+    }
+
+    init(registersWithSystem: Bool, action: @escaping @MainActor () -> Void) {
+        self.registersWithSystem = registersWithSystem
         self.action = action
     }
 
@@ -135,8 +133,8 @@ public final class GlobalShortcut {
     /// Register first so an occupied replacement never drops the working shortcut.
     public func register(_ value: String) throws {
         let combo = try Combination(value)
-        if isSuspended {
-            // The recorder owns the key. `resume()` installs this value.
+        if isSuspended || !registersWithSystem {
+            // The recorder owns the key, or nothing is asked of the system. `resume()` installs this value.
             self.value = value
             return
         }

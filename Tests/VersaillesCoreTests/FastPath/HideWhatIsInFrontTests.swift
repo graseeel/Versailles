@@ -52,15 +52,17 @@ struct HideWhatIsInFrontTests {
                                      capturedAt: Date(timeIntervalSince1970: 1_700_000_000))
     }
 
-    private func decide(_ text: String, on snapshot: AccessibilitySnapshot?) -> FastPathDecision {
+    private func decide(_ text: String, on snapshot: AccessibilitySnapshot?, of system: HostSystem = .current) -> FastPathDecision {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         let transcript = Transcript(id: UUID(), text: text, isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now,
                                     providerID: FastPathEngine.typedProviderID)
-        return FastPathEngine(appResolver: Running()).evaluate(transcript: transcript, sessionOpen: true, snapshot: snapshot, lastActionLine: nil)
+        return FastPathEngine(appResolver: Running(), system: system).evaluate(transcript: transcript, sessionOpen: true, snapshot: snapshot, lastActionLine: nil)
     }
 
-    private func hides(_ text: String, _ app: String, on snapshot: AccessibilitySnapshot?) throws -> Bool {
-        decide(text, on: snapshot).actions == [.openApplication(name: app), .press(try KeyCombo(key: "h", modifiers: [.command]))]
+    private func hides(_ text: String, _ app: String, on snapshot: AccessibilitySnapshot?) -> Bool {
+        HostSystem.allCases.allSatisfy { system in
+            decide(text, on: snapshot, of: system).actions == [.openApplication(name: app)] + CommonCommand.hideApp.keys(on: system).map(Action.press)
+        }
     }
 
     private static let shown: [Part] = [
@@ -75,8 +77,8 @@ struct HideWhatIsInFrontTests {
 
     @Test func aPartOfTheWindowWithThatNameIsTheModels() {
         for part in Self.shown {
-            for text in ["Esconde o terminal", "esconde o Terminal, por favor", "hide Terminal"] {
-                let decision = decide(text, on: Self.screen([part]))
+            for (text, system) in [("Esconde o terminal", HostSystem.mac), ("esconde o Terminal, por favor", .mac), ("hide Terminal", .mac), ("Esconde o terminal", .windows)] {
+                let decision = decide(text, on: Self.screen([part]), of: system)
                 #expect(decision.actions.isEmpty && decision.clarification == nil && !decision.stop, "\(text): \(part.rawRole) \(part.name)")
                 #expect(decision.route == .planner || decision.route == .decision, "\(text): \(part.rawRole) \(part.name)")
             }
@@ -85,14 +87,14 @@ struct HideWhatIsInFrontTests {
 
     /// The same rule for any app whose name is also a thing: nothing here knows which they are.
     @Test(arguments: [("esconde a música", "Música"), ("hide Music", "Music"), ("esconde a pré-visualização", "Pré-visualização"), ("hide Preview", "Preview")])
-    func anyName(text: String, name: String) throws {
+    func anyName(text: String, name: String) {
         let tab = Part(role: .tab, rawRole: "AXRadioButton", name: name, subrole: "AXTabButton")
         #expect(decide(text, on: Self.screen([tab])).actions.isEmpty)
         #expect(!decide(text, on: Self.screen([])).actions.isEmpty)
     }
 
     /// A file, a button, a link, a menu, a word of a text or a longer name are no part of the window to hide.
-    @Test func withNothingLikeThatInViewTheAppIsHidden() throws {
+    @Test func withNothingLikeThatInViewTheAppIsHidden() {
         let others: [Part] = [
             Part(role: .staticText, rawRole: "AXStaticText", name: "Terminal", holders: ["AXScrollArea", "AXRow", "AXCell"], isValue: true),
             Part(role: .button, rawRole: "AXButton", name: "Terminal"),
@@ -106,22 +108,22 @@ struct HideWhatIsInFrontTests {
             Part(role: .group, rawRole: "AXWebArea", name: "Terminal"),
         ]
         for part in others {
-            #expect(try hides("Esconde o terminal", "Terminal", on: Self.screen([part])), "\(part.rawRole) \(part.name)")
+            #expect(hides("Esconde o terminal", "Terminal", on: Self.screen([part])), "\(part.rawRole) \(part.name)")
         }
-        #expect(try hides("Esconde a calculadora", "Calculadora", on: Self.screen(Self.shown)))
-        #expect(try hides("hide Calculator", "Calculator", on: Self.screen(Self.shown)))
-        #expect(try hides("Esconde o terminal", "Terminal", on: nil))
+        #expect(hides("Esconde a calculadora", "Calculadora", on: Self.screen(Self.shown)))
+        #expect(hides("hide Calculator", "Calculator", on: Self.screen(Self.shown)))
+        #expect(hides("Esconde o terminal", "Terminal", on: nil))
     }
 
     @Test(arguments: ["Esconde o app Terminal", "esconde o aplicativo Terminal", "hide the Terminal app", "hide the Terminal application"])
-    func saidToBeAnAppItIsTheApp(text: String) throws {
-        for part in Self.shown { #expect(try hides(text, "Terminal", on: Self.screen([part])), "\(part.rawRole)") }
+    func saidToBeAnAppItIsTheApp(text: String) {
+        for part in Self.shown { #expect(hides(text, "Terminal", on: Self.screen([part])), "\(part.rawRole)") }
     }
 
     /// Its own window shows its name everywhere.
-    @Test func theAppInFrontIsTheOneMeant() throws {
+    @Test func theAppInFrontIsTheOneMeant() {
         for part in Self.shown {
-            #expect(try hides("Esconde o terminal", "Terminal", on: Self.screen([part], bundleID: "com.apple.Terminal")), "\(part.rawRole)")
+            #expect(hides("Esconde o terminal", "Terminal", on: Self.screen([part], bundleID: "com.apple.Terminal")), "\(part.rawRole)")
         }
     }
 }

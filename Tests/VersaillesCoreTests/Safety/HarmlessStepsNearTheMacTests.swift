@@ -34,6 +34,7 @@ private enum Near {
         change: (inout TargetContext) -> Void = { _ in }
     ) -> SafetyVerdictKind {
         var target = TargetContext(app: app, element: element, isWebPage: app == safari)
+        target.system = .mac
         change(&target)
         return SafetyGate().evaluate(
             step: ActionStep(id: UUID(), action: action, origin: origin),

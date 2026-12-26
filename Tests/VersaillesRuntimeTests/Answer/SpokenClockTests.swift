@@ -136,11 +136,28 @@ struct SpokenClockTests {
         #expect(await testClock(language: "en-US").answer(said, locale: "en-US") == expected)
     }
 
+    @Test(arguments: [
+        ("HH:mm", true), ("H:mm", true), ("HH':'mm", true), ("HH 'h' mm", true), ("hh:mm", false), ("h:mm a", false),
+        ("h:mm tt", false), ("h':'mm 'às'", false), ("h:mm 'a'", false), ("hh''mm", false), ("h:mm B", false),
+        (nil, true),
+    ])
+    func theHourCycleComesFromTheShortTimePattern(_ format: String?, _ expected: Bool) {
+        #expect(is24Hour(shortTimeFormat: format) == expected)
+    }
+
     @Test func theHourIsWrittenAsTheMacHasIt() async {
         #expect(await testClock(uses24Hour: false).answer("que horas são", locale: "pt-BR") == "8:12 PM")
         #expect(await testClock(language: "en-US", uses24Hour: false).answer("what time is it in Tokyo", locale: "en-US")
             == "8:12 AM on Wednesday in Tokyo")
     }
+
+    #if os(Windows) || os(Linux)
+    /// There Foundation calls everybody's place "en_001", and a computer in Portuguese was told "9:57 PM".
+    @Test(arguments: [("pt-BR", true), ("pt-PT", true), ("en-GB", true), ("en-US", false)])
+    func theLanguageSaysWhichClock(_ language: String, _ is24Hour: Bool) {
+        #expect(SpokenClock.uses24Hour(languages: [language, "en-US"]) == is24Hour)
+    }
+    #endif
 
     @Test(arguments: [("pt-BR", "que horas são"), ("en-US", "what time is it")])
     func noonAndMidnightAreTwelve(_ language: String, _ said: String) async {

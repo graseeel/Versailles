@@ -15,10 +15,17 @@ struct TakingWordsInDoubtTests {
         let router: FakeTurnRouter, coordinator: SessionCoordinator
         let model: AsyncThrowingStream<PlannedStep, Error>.Continuation
 
-        init(recent: RecentRequest = RecentRequest(), mayTake: (@Sendable () async -> Bool)? = nil) {
+        init(
+            recent: RecentRequest = RecentRequest(), mayTake: (@Sendable () async -> Bool)? = nil,
+            whileRouting: (@Sendable (ManualTimeSource) async -> Void)? = nil
+        ) {
             let (answer, model) = AsyncThrowingStream.makeStream(of: PlannedStep.self)
             self.model = model
-            router = FakeTurnRouter(routeHandler: { _, _ in .planner(stream: answer) })
+            let clock = time
+            router = FakeTurnRouter(routeHandler: { _, _ in
+                await whileRouting?(clock)
+                return .planner(stream: answer)
+            })
             coordinator = SessionCoordinator(
                 dependencies: .init(
                     router: router, gate: FakeStepGate(), executor: executor, observer: observer, voice: voice, overlay: overlay,
@@ -271,19 +278,24 @@ struct TakingWordsInDoubtTests {
     @Test("past the time of a request, nobody is told of a limit")
     func pastTheTimeOfARequest() async {
         let room = Room()
-        // The loop is told of the routing just before it starts reading, and its first look at the deadline is
-        // its first step there: with the clock still short of the limit, waiting for that word puts the loop
-        // past the look however slow it was to start. Only then does time go past the limit, with the loop
-        // parked on a model that never answers, as it is in the app.
-        let stages = Box<[LoopTimingStage]>([])
-        let timing = await room.coordinator.subscribeTiming()
-        let collecting = Task { for await event in timing { stages.update { $0.append(event.stage) } } }
-        defer { collecting.cancel() }
         let turn = await room.hear()
         await room.time.waitForSleepers()
-        room.time.advance(by: SessionCoordinatorConfiguration().turnTimeLimit - .seconds(1))
-        #expect(await waitUntil { stages.value.contains(.routeDecided) }, "the loop started")
-        room.time.advance(by: .seconds(2))
+        // The model never answers. Whether the turn gets to look at the time before the alarm rings is the computer's
+        // business, and both end the same way.
+        room.time.advance(by: SessionCoordinatorConfiguration().turnTimeLimit + .seconds(1))
+        await turn.value
+        #expect(await waitUntil { await room.observer.endCount == 1 })
+        #expect(await room.signs() == Self.none)
+    }
+
+    /// A busy computer, or one just woken: the turn sees its time is up before the alarm set for it has run.
+    @Test("past their time before the alarm has run, words in doubt are told of nothing")
+    func pastTheTimeBeforeTheAlarm() async {
+        let room = Room(whileRouting: { time in
+            await time.waitForSleepers()
+            time.jump(by: SessionCoordinatorConfiguration().turnTimeLimit + .seconds(1))
+        })
+        let turn = await room.hear()
         await turn.value
         #expect(await waitUntil { await room.observer.endCount == 1 })
         #expect(await room.signs() == Self.none)

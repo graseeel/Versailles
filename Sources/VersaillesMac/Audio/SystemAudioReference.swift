@@ -1,11 +1,13 @@
+#if canImport(ScreenCaptureKit)
 import AVFoundation
 import CoreMedia
-import Foundation
 import ScreenCaptureKit
+#endif
+import Foundation
 import VersaillesCore
 
-/// The last two seconds of what this Mac played, 16 kHz stereo, each sample with its moment on the host clock
-/// (`mach_absolute_time`, in seconds): the clock of the microphone's `AVAudioTime` and of ScreenCaptureKit's samples.
+/// The last two seconds of what this Mac played, 16 kHz stereo, each sample with its moment on the host clock, in seconds: on a
+/// Mac `mach_absolute_time`, the clock of the microphone's `AVAudioTime` and of ScreenCaptureKit's samples.
 ///
 /// Samples are counted from the start and read by that count, so a reader that goes on from where it stopped gets
 /// contiguous audio whatever the jitter of the timestamps. An echo canceller needs that more than an exact offset.
@@ -114,6 +116,15 @@ final class ReferenceRing: @unchecked Sendable {
     }
 }
 
+/// A piece of what was played: the two channels, at ``ReferenceRing/sampleRate``.
+struct PlayedAudio: Sendable {
+    var left: [Float]
+    var right: [Float]
+
+    var frames: Int { min(left.count, right.count) }
+    var hasSound: Bool { left.contains { $0 != 0 } || right.contains { $0 != 0 } }
+}
+
 /// What this Mac is playing, captured and kept in a ``ReferenceRing``.
 ///
 /// By ScreenCaptureKit with Screen Recording already allowed; if not, by a tap (``SystemAudioTap``) once the person
@@ -136,10 +147,10 @@ final class SystemAudioReference: @unchecked Sendable {
         var whyNot: @Sendable () -> String = { "screen recording not allowed" }
         /// Gets ready what a start needs, capturing nothing.
         var prepare: @Sendable () async -> Void
-        /// Starts capturing. `onAudio` gets each buffer with the host time of its first sample, `onStop` why the
+        /// Starts capturing. `onAudio` gets each piece with the host time of its first sample, `onStop` why the
         /// system ended the capture.
         var open: @Sendable (
-            _ onAudio: @escaping @Sendable (AVAudioPCMBuffer, Double) -> Void,
+            _ onAudio: @escaping @Sendable (PlayedAudio, Double) -> Void,
             _ onStop: @escaping @Sendable (String) -> Void
         ) async throws -> Capture
         /// The capture gave only zeros while something played: the person did not allow it.
@@ -197,21 +208,18 @@ final class SystemAudioReference: @unchecked Sendable {
         }
         ring.clear()
         guard mayCapture else { return onEvent(.failed("no permission")) }
-        let converter = ReferenceConverter()
         Task { [self] in
             do {
-                let opened = try await driver.open({ [weak self] buffer, time in
-                    guard let self, isCurrent(current), let (audio, time) = converter.convert(buffer, at: time)
-                    else { return }
-                    guard let samples = audio.floatChannelData else { return }
-                    let frames = Int(audio.frameLength), start = time + wordsAhead()
-                    let loudest = PlayedSilence.loudest([UnsafePointer(samples[0]), UnsafePointer(samples[1])], frames: frames)
+                let opened = try await driver.open({ [weak self] audio, time in
+                    let frames = audio.frames
+                    guard let self, isCurrent(current), frames > 0 else { return }
+                    let start = time + wordsAhead(), loudest = PlayedSilence.loudest(audio)
                     listen(to: audio, of: current)
                     lock.withLock {
                         guard generation == current else { return }
                         silence.captured(loudest, from: start, to: start + Double(frames) / ReferenceRing.sampleRate)
                     }
-                    ring.write(left: samples[0], right: samples[1], frames: frames, at: time)
+                    ring.write(left: audio.left, right: audio.right, frames: frames, at: time)
                     onEvent(.audio)
                 }, { [weak self] reason in
                     guard let self, isCurrent(current) else { return }
@@ -227,8 +235,7 @@ final class SystemAudioReference: @unchecked Sendable {
                 if !kept { opened.close() }
             } catch {
                 guard isCurrent(current) else { return }
-                let what = (error as? SystemAudioTap.Failure)?.step ?? ShortcutTrace.describe(error)
-                onEvent(.failed("did not start: \(what) \((error as NSError).code)"))
+                onEvent(.failed("did not start: \(Self.describe(error))"))
             }
         }
     }
@@ -242,14 +249,24 @@ final class SystemAudioReference: @unchecked Sendable {
         open?.close()
     }
 
-    private func listen(to audio: AVAudioPCMBuffer, of value: Int) {
+    private func listen(to audio: PlayedAudio, of value: Int) {
         guard !lock.withLock({ heard }), audio.hasSound else { return }
         lock.withLock { if generation == value { heard = true } }
     }
 
     private func isCurrent(_ value: Int) -> Bool { lock.withLock { generation == value } }
+
+    /// For the log: never the text of the error.
+    private static func describe(_ error: any Error) -> String {
+        #if canImport(ScreenCaptureKit)
+        "\((error as? SystemAudioTap.Failure)?.step ?? ShortcutTrace.describe(error)) \((error as NSError).code)"
+        #else
+        String(describing: type(of: error))
+        #endif
+    }
 }
 
+#if canImport(ScreenCaptureKit)
 extension AVAudioPCMBuffer {
     /// Whether any sample is not zero. Of float audio only.
     var hasSound: Bool {
@@ -268,7 +285,7 @@ private final class ReferenceConverter: @unchecked Sendable {
     private var converter: AVAudioConverter?
     private var clock = ResamplerClock()
 
-    func convert(_ buffer: AVAudioPCMBuffer, at time: Double) -> (AVAudioPCMBuffer, Double)? {
+    func convert(_ buffer: AVAudioPCMBuffer, at time: Double) -> (PlayedAudio, Double)? {
         guard let target = Self.target, buffer.frameLength > 0 else { return nil }
         if source != buffer.format {
             source = buffer.format
@@ -283,11 +300,23 @@ private final class ReferenceConverter: @unchecked Sendable {
             output = converted
         }
         let begin = clock.time(of: buffer, at: time, output: output.frameLength, rate: target.sampleRate) ?? time
-        return output.frameLength > 0 ? (output, begin) : nil
+        guard output.frameLength > 0, let samples = output.floatChannelData else { return nil }
+        func channel(_ index: Int) -> [Float] { Array(UnsafeBufferPointer(start: samples[index], count: Int(output.frameLength))) }
+        return (PlayedAudio(left: channel(0), right: channel(1)), begin)
     }
 }
 
 // MARK: - Which capture
+
+extension SystemAudioReference {
+    /// For a capture that gives the buffers of the system, at a rate of its own.
+    static func resampling(_ onAudio: @escaping @Sendable (PlayedAudio, Double) -> Void) -> SystemAudioTap.OnAudio {
+        let converter = ReferenceConverter()
+        return { buffer, time in
+            if let (audio, time) = converter.convert(buffer, at: time) { onAudio(audio, time) }
+        }
+    }
+}
 
 extension SystemAudioReference.Driver {
     static let live = choosing(screen: .screen, tap: .tap(permission: .shared))
@@ -309,7 +338,9 @@ extension SystemAudioReference.Driver {
             mayCapture: { permission.mayCapture },
             whyNot: { permission.whyNot },
             prepare: {},
-            open: { onAudio, onStop in try await permission.capture(onAudio: onAudio, onStop: onStop) },
+            open: { onAudio, onStop in
+                try await permission.capture(onAudio: SystemAudioReference.resampling(onAudio), onStop: onStop)
+            },
             refused: { permission.refused() })
     }
 }
@@ -334,6 +365,7 @@ extension SystemAudioReference.Driver {
             mayCapture: { CGPreflightScreenCaptureAccess() },
             prepare: { _ = try? await filters.filter() },
             open: { onAudio, onStop in
+                let onAudio = SystemAudioReference.resampling(onAudio)
                 do {
                     return try await LiveSystemAudio.open(try await filters.filter(), onAudio: onAudio, onStop: onStop)
                 } catch {
@@ -429,3 +461,4 @@ private final class LiveSystemAudio: NSObject, SCStreamOutput, SCStreamDelegate,
         onStop("stopped by the system \((error as NSError).code)")
     }
 }
+#endif

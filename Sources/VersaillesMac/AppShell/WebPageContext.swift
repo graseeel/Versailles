@@ -1,4 +1,6 @@
+#if canImport(ApplicationServices)
 import ApplicationServices
+#endif
 import Foundation
 import VersaillesCore
 
@@ -395,6 +397,7 @@ public enum WebPageReader {
         return snapshot?.elements.contains { $0.rawRole == "AXWebArea" } ?? false
     }
 
+    #if canImport(ApplicationServices)
     static let messagingTimeout: Float = 0.2
     static let nodeLimit = 500
     static let depthLimit = 14
@@ -493,4 +496,5 @@ public enum WebPageReader {
         if let text = value as? String { return URL(string: text) }
         return nil
     }
+    #endif
 }

@@ -53,7 +53,8 @@ struct WakeAudioSourceTests {
     @Test func buffersBecome16kMonoWithTheirLevel() async throws {
         let source = source()
         let frames = try await source.startWakeListening()
-        for _ in 0..<3 { device.taps.value[0](try sound()) }
+        let tap = try #require(device.taps.value.first)
+        for _ in 0..<3 { tap(try sound()) }
         await source.stopWakeListening()
         var received: [WakeAudioFrame] = []
         for await frame in frames { received.append(frame) }
@@ -70,8 +71,10 @@ struct WakeAudioSourceTests {
         let source = source()
         let frames = try await source.startWakeListening()
         source.yieldWakeMicrophone()
-        device.taps.value[0](try sound())
-        device.changes.value[0]()
+        let tap = try #require(device.taps.value.first)
+        tap(try sound())
+        let change = try #require(device.changes.value.first)
+        change()
         try await Task.sleep(for: .milliseconds(20))
         #expect(device.log.value == ["open"], "the request's engine changed the configuration: do not reopen now")
         await source.stopWakeListening()
@@ -88,7 +91,8 @@ struct WakeAudioSourceTests {
         let first = try await source.startWakeListening()
         func hear() throws {
             time.update { $0 += 85_333_333 }
-            device.taps.value[0](try sound())
+            let tap = try #require(device.taps.value.first)
+            tap(try sound())
         }
         try hear()
         source.yieldWakeMicrophone()
@@ -124,7 +128,8 @@ struct WakeAudioSourceTests {
         let frames = try await source.startWakeListening()
         request()
         time.update { $0 += 64_000_000 }
-        device.taps.value[0](try sound())
+        let tap = try #require(device.taps.value.first)
+        tap(try sound())
         await source.stopWakeListening()
         var heard: [WakeAudioFrame] = []
         for await frame in frames { heard.append(frame) }
@@ -138,7 +143,8 @@ struct WakeAudioSourceTests {
         let source = WakeEngineAudioSource(driver: device.driver, tail: tail)
         _ = try await source.startWakeListening()
         source.yieldWakeMicrophone()
-        device.changes.value[0]()
+        let change = try #require(device.changes.value.first)
+        change()
         try await Task.sleep(for: .milliseconds(20))
         #expect(device.log.value == ["open"])
         _ = try await source.startWakeListening()
@@ -150,12 +156,15 @@ struct WakeAudioSourceTests {
         let source = source()
         let frames = try await source.startWakeListening()
         device.failures.value = 1
-        device.changes.value[0]()
-        device.changes.value[0]()
+        let change = try #require(device.changes.value.first)
+        change()
+        change()
         await waitWhile { device.taps.value.count < 2 }
         #expect(device.log.value == ["open", "close", "fail", "open"], "two notices of one change reopen once")
-        device.taps.value[0](try sound())
-        device.taps.value[1](try sound())
+        let oldTap = try #require(device.taps.value.first)
+        let newTap = try #require(device.taps.value.dropFirst().first, "The new device did not install a tap")
+        oldTap(try sound())
+        newTap(try sound())
         await source.stopWakeListening()
         var count = 0
         for await _ in frames { count += 1 }
@@ -166,7 +175,8 @@ struct WakeAudioSourceTests {
         let source = source()
         let frames = try await source.startWakeListening()
         device.failures.value = 10
-        device.changes.value[0]()
+        let change = try #require(device.changes.value.first)
+        change()
         for await _ in frames {}
         #expect(device.log.value == ["open", "close", "fail", "fail"])
     }
@@ -192,11 +202,12 @@ struct WakeAudioSourceTests {
                 + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1e6
         }
         // The first buffer pays for the converter and the libraries, once.
-        device.taps.value[0](buffer)
+        let tap = try #require(device.taps.value.first)
+        tap(buffer)
         try await Task.sleep(for: .milliseconds(20))
         let before = processorTime()
         for index in 0..<buffers {
-            device.taps.value[0](buffer)
+            tap(buffer)
             // Real time gives the listener 85 ms between buffers.
             if index.isMultiple(of: 16) { try await Task.sleep(for: .milliseconds(1)) }
         }

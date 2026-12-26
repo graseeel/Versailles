@@ -96,6 +96,10 @@ public struct TargetContext: Sendable, Hashable, Codable {
     public var mayDoMoreThanSend = true
     /// What the screen shows around the target. Text of the screen is in it, so it is not encoded.
     public var surroundings = StepSurroundings()
+    /// The system whose keys and applications the rules go by: the one of this build, which is why it is not encoded either.
+    public var system = HostSystem.current
+    /// The key as it came, when the rules know what it does by another name (`naming`). What is said of the key, and by whom, is about this one.
+    var pressed: KeyCombo?
 
     /// Return in the text of this application only breaks the line: one of the system's own applications (its
     /// conversations are known and carry the `.messaging` flow), or one that declares that it edits documents.

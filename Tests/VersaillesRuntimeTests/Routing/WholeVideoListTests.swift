@@ -105,7 +105,7 @@ struct WholeVideoListTests {
 /// What the router does with a request in front of the page, with no model to ask.
 func routedInFront(_ text: String, on page: AccessibilitySnapshot) async throws -> String {
     let jev = FakeDecisionProvider(answers: [:])
-    let engine = TurnRouterEngine(decisionProvider: jev, generator: nil, plannerSpeculationEnabled: false)
+    let engine = TurnRouterEngine(fastPath: FastPathEngine(system: .mac), decisionProvider: jev, generator: nil, plannerSpeculationEnabled: false)
     let decision = try await engine.route(
         transcript: OrdinalFixtures.transcript(text), snapshot: page, screenImage: nil, screenImageFrameInPoints: nil,
         context: RouterSessionContext(sessionOpen: true, snapshotGeneration: 1), speculated: nil)
@@ -171,7 +171,7 @@ struct VideoPositionTests {
 
     @Test("the screen is read without its picture for a position and a place", arguments: ["abre o último", "o terceiro da lista", "abre o segundo vídeo", "abre o de baixo", "clica no de cima", "open the bottom one"])
     func need(_ text: String) {
-        let engine = TurnRouterEngine(decisionProvider: nil, generator: nil, plannerSpeculationEnabled: false)
+        let engine = TurnRouterEngine(fastPath: FastPathEngine(system: .mac), decisionProvider: nil, generator: nil, plannerSpeculationEnabled: false)
         #expect(engine.screenNeed(OrdinalFixtures.transcript(text), context: RoutingContext(sessionOpen: true)) == .tree)
     }
 

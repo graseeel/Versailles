@@ -52,20 +52,27 @@ public enum OnboardingStrings: Sendable {
         }
     }
 
-    public static func stepBody(_ step: OnboardingStep, locale: OnboardingLocale) -> String {
+    public static func stepBody(_ step: OnboardingStep, locale: OnboardingLocale, on system: HostSystem = .current) -> String {
+        let names = SystemNames.on(system)
         switch (step, locale) {
         case (.welcome, .ptBR):
             return "O Versailles vê a sua tela e age por você. Você interrompe a qualquer hora com Esc×2, voz ou mouse. Antes de apagar algo para sempre, ele pergunta."
         case (.welcome, .en):
             return "Versailles sees your screen and acts for you. Stop anytime with Esc×2, voice, or mouse. It asks before deleting anything permanently."
         case (.permissions, .ptBR):
-            return "Ative as permissões nos Ajustes do Sistema. O Versailles nunca aprova nada sozinho e revalida quando você volta ao app."
+            if system == .windows {
+                return "O Versailles já pode ler a tela, clicar e digitar. Só o microfone depende de você, e só para usar a voz."
+            }
+            return "Ative as permissões \(names.inSystemSettings). O Versailles nunca aprova nada sozinho e revalida quando você volta ao app."
         case (.permissions, .en):
-            return "Enable permissions in System Settings. Versailles never approves anything on its own and rechecks when you return to the app."
+            if system == .windows {
+                return "Versailles can already read the screen, click and type. Only the microphone depends on you, and only to use your voice."
+            }
+            return "Enable permissions in \(names.englishSystemSettings). Versailles never approves anything on its own and rechecks when you return to the app."
         case (.voice, .ptBR):
-            return "Escolha como transformar sua fala em texto. Nenhuma opção vem marcada: veja a recomendação para o seu Mac ou pule e use só texto."
+            return "Escolha como transformar sua fala em texto. Nenhuma opção vem marcada: veja a recomendação para o seu \(names.computer) ou pule e use só texto."
         case (.voice, .en):
-            return "Choose how to turn your speech into text. Nothing is preselected: check the recommendation for your Mac, or skip and use text only."
+            return "Choose how to turn your speech into text. Nothing is preselected: check the recommendation for your \(names.computer), or skip and use text only."
         case (.providers, .ptBR):
             return "Para entender pedidos, o Versailles precisa de uma chave de decisão: Jev, Gemini, OpenCode ou QuebraGalho. Sem ela, só comandos simples funcionam. Texto e voz são opcionais."
         case (.providers, .en):
@@ -131,17 +138,18 @@ public enum OnboardingStrings: Sendable {
         }
     }
 
-    public static func permissionReason(_ permission: Permission, locale: OnboardingLocale) -> String {
+    public static func permissionReason(_ permission: Permission, locale: OnboardingLocale, on system: HostSystem = .current) -> String {
+        let computer = SystemNames.on(system).computer
         switch (permission, locale) {
         case (.accessibility, .ptBR): return "Lê botões e campos da janela atual e executa cliques seguros."
         case (.accessibility, .en): return "Reads buttons and fields in the active window and performs safe clicks."
-        case (.screenRecording, .ptBR): return "Vê a tela quando um comando precisa de contexto visual e ouve você melhor com música tocando no Mac."
-        case (.screenRecording, .en): return "Sees the screen when a command needs visual context, and hears you better while music plays on your Mac."
+        case (.screenRecording, .ptBR): return "Vê a tela quando um comando precisa de contexto visual e ouve você melhor com música tocando no \(computer)."
+        case (.screenRecording, .en): return "Sees the screen when a command needs visual context, and hears you better while music plays on your \(computer)."
         case (.inputMonitoring, .ptBR): return "Detecta Esc×2, mouse e teclado para parar na hora."
         case (.inputMonitoring, .en): return "Detects Esc×2, mouse, and keyboard so you can stop immediately."
         case (.microphone, .ptBR): return "Ouve seus comandos de voz quando você aciona o app."
         case (.microphone, .en): return "Listens to your voice commands when you invoke the app."
-        case (.speechRecognition, .ptBR): return "Transcreve sua fala no próprio Mac, sem enviar áudio."
+        case (.speechRecognition, .ptBR): return "Transcreve sua fala no próprio \(computer), sem enviar áudio."
         case (.speechRecognition, .en): return "Transcribes your speech on-device without uploading audio."
         }
     }
@@ -169,9 +177,9 @@ public enum OnboardingStrings: Sendable {
         }
     }
 
-    public static func openSettingsLabel(locale: OnboardingLocale) -> String {
+    public static func openSettingsLabel(locale: OnboardingLocale, on system: HostSystem = .current) -> String {
         switch locale {
-        case .ptBR: return "Abrir Ajustes"
+        case .ptBR: return "Abrir \(SystemNames.on(system).settings)"
         case .en: return "Open Settings"
         }
     }
@@ -205,10 +213,11 @@ public enum OnboardingStrings: Sendable {
         }
     }
 
-    public static func recommendedBadge(locale: OnboardingLocale) -> String {
-        switch locale {
-        case .ptBR: return "recomendado para o seu Mac"
-        case .en: return "recommended for your Mac"
+    public static func recommendedBadge(locale: OnboardingLocale, on system: HostSystem = .current) -> String {
+        let computer = SystemNames.on(system).computer
+        return switch locale {
+        case .ptBR: "recomendado para o seu \(computer)"
+        case .en: "recommended for your \(computer)"
         }
     }
 
@@ -219,19 +228,25 @@ public enum OnboardingStrings: Sendable {
         }
     }
 
-    public static func speechNoDefaultNotice(locale: OnboardingLocale) -> String {
-        switch locale {
-        case .ptBR:
+    public static func speechNoDefaultNotice(locale: OnboardingLocale, on system: HostSystem = .current) -> String {
+        switch (system, locale) {
+        case (.mac, .ptBR):
             return "Nenhuma voz vem selecionada. A recomendação considera o chip, a memória e a versão do macOS deste Mac."
-        case .en:
+        case (.mac, .en):
             return "No voice is preselected. The recommendation checks your Mac's chip, memory, and macOS version."
+        case (.windows, .ptBR):
+            return "Nenhuma voz vem selecionada. A recomendação considera a memória deste PC."
+        case (.windows, .en):
+            return "No voice is preselected. The recommendation checks this PC's memory."
         }
     }
 
-    public static func appleSpeechUnavailableNote(locale: OnboardingLocale) -> String {
-        switch locale {
-        case .ptBR: return "Exige macOS 26 ou mais novo."
-        case .en: return "Requires macOS 26 or newer."
+    public static func appleSpeechUnavailableNote(locale: OnboardingLocale, on system: HostSystem = .current) -> String {
+        switch (system, locale) {
+        case (.mac, .ptBR): return "Exige macOS 26 ou mais novo."
+        case (.mac, .en): return "Requires macOS 26 or newer."
+        case (.windows, .ptBR): return "Não existe neste PC."
+        case (.windows, .en): return "Not available on this PC."
         }
     }
 
@@ -244,8 +259,12 @@ public enum OnboardingStrings: Sendable {
         supportsParakeet: Bool,
         roundedGB: Int,
         formattedInstalledSize: String?,
-        locale: OnboardingLocale
+        locale: OnboardingLocale,
+        on system: HostSystem = .current
     ) -> String {
+        if system == .windows {
+            return windowsSpeechReason(recommended: recommended, roundedGB: roundedGB, formattedInstalledSize: formattedInstalledSize, locale: locale)
+        }
         switch recommended {
         case .parakeetLocal:
             if let formattedInstalledSize {
@@ -292,6 +311,31 @@ public enum OnboardingStrings: Sendable {
         }
     }
 
+    /// A PC has no Apple voice and no Neural Engine: only the memory counts.
+    private static func windowsSpeechReason(
+        recommended: SpeechEngineOption, roundedGB: Int, formattedInstalledSize: String?, locale: OnboardingLocale
+    ) -> String {
+        let portuguese = locale == .ptBR
+        switch recommended {
+        case .parakeetLocal:
+            if let formattedInstalledSize {
+                return portuguese
+                    ? "Seu PC tem \(roundedGB) GB de memória e roda o Parakeet local, que já está neste PC (\(formattedInstalledSize))."
+                    : "Your PC has \(roundedGB) GB of memory and runs Parakeet locally, already on this PC (\(formattedInstalledSize))."
+            }
+            return portuguese
+                ? "Seu PC tem \(roundedGB) GB de memória e roda o Parakeet local, sem chave de API (download único)."
+                : "Your PC has \(roundedGB) GB of memory and runs Parakeet locally, with no API key (one-time download)."
+        case .appleSpeech:
+            return appleSpeechUnavailableNote(locale: locale, on: .windows)
+        case .cloudBYOK:
+            let minimum = SpeechRecommendation.formatMinimumMemoryGB(SpeechRecommendation.parakeetMinimumMemoryGiB(on: .windows))
+            return portuguese
+                ? "O Parakeet local pede pelo menos \(minimum) de memória. Por enquanto, recomendamos a nuvem com sua própria chave."
+                : "Local Parakeet needs at least \(minimum) of memory. For now, cloud with your own key is recommended."
+        }
+    }
+
     public static func parakeetHardwareNote(
         isAppleSiliconWithANE: Bool,
         hasSufficientMemory: Bool,
@@ -299,32 +343,37 @@ public enum OnboardingStrings: Sendable {
         chip: String,
         roundedGB: Int,
         formattedInstalledSize: String?,
-        locale: OnboardingLocale
+        locale: OnboardingLocale,
+        on system: HostSystem = .current
     ) -> String {
-        guard isAppleSiliconWithANE else {
+        let computer = SystemNames.on(system).computer
+        guard isAppleSiliconWithANE || system == .windows else {
             return locale == .ptBR
                 ? "Exige Apple Silicon com Neural Engine e pelo menos 8 GB de memória."
                 : "Requires Apple Silicon with Neural Engine and at least 8 GB of memory."
         }
         guard hasSufficientMemory else {
+            let minimum = SpeechRecommendation.formatMinimumMemoryGB(SpeechRecommendation.parakeetMinimumMemoryGiB(on: system))
             return locale == .ptBR
-                ? "Exige pelo menos 8 GB de memória (este Mac tem \(roundedGB) GB)."
-                : "Requires at least 8 GB of memory (this Mac has \(roundedGB) GB)."
+                ? "Exige pelo menos \(minimum) de memória (este \(computer) tem \(roundedGB) GB)."
+                : "Requires at least \(minimum) of memory (this \(computer) has \(roundedGB) GB)."
         }
         let sizeSuffix: String
         if let formattedInstalledSize {
             sizeSuffix = locale == .ptBR
-                ? " Já está neste Mac (\(formattedInstalledSize))."
-                : " Already on this Mac (\(formattedInstalledSize))."
+                ? " Já está neste \(computer) (\(formattedInstalledSize))."
+                : " Already on this \(computer) (\(formattedInstalledSize))."
         } else {
             sizeSuffix = locale == .ptBR
                 ? " Requer download único do modelo."
                 : " Requires a one-time model download."
         }
         if hasComfortableMemory {
+            // A PC names its processor with a long technical line, which helps nobody choose a voice.
+            let machine = system == .mac ? chip : computer
             return (locale == .ptBR
-                ? "Ótimo para este \(chip) (\(roundedGB) GB)."
-                : "Great fit for this \(chip) (\(roundedGB) GB).") + sizeSuffix
+                ? "Ótimo para este \(machine) (\(roundedGB) GB)."
+                : "Great fit for this \(machine) (\(roundedGB) GB).") + sizeSuffix
         }
         return (locale == .ptBR
             ? "Funciona com \(roundedGB) GB, mas o modelo usa até cerca de 1,3 GB de memória."
@@ -332,8 +381,12 @@ public enum OnboardingStrings: Sendable {
     }
 
     /// `appleVoice`: this macOS has the Apple voice. Then `parakeetLocal` listens with both, and its name says so.
-    public static func speechOptionTitle(_ option: SpeechEngineOption, appleVoice: Bool, locale: OnboardingLocale) -> String {
+    public static func speechOptionTitle(_ option: SpeechEngineOption, appleVoice: Bool, locale: OnboardingLocale,
+                                         on system: HostSystem = .current) -> String {
+        let appleVoice = appleVoice && system == .mac
         switch (option, locale) {
+        case (.appleSpeech, .ptBR) where system == .windows: return "Voz do sistema"
+        case (.appleSpeech, .en) where system == .windows: return "System voice"
         case (.appleSpeech, _): return "Apple"
         case (.parakeetLocal, _): return appleVoice ? "Apple + Parakeet" : "Parakeet"
         case (.cloudBYOK, .ptBR): return "Nuvem (sua chave)"
@@ -361,8 +414,16 @@ public enum OnboardingStrings: Sendable {
         (locale == .ptBR ? "Baixa o Parakeet uma vez. " : "Downloads Parakeet once. ") + bothVoicesMemory(locale: locale)
     }
 
-    public static func speechOptionSummary(_ option: SpeechEngineOption, appleVoice: Bool, locale: OnboardingLocale) -> String {
+    public static func speechOptionSummary(_ option: SpeechEngineOption, appleVoice: Bool, locale: OnboardingLocale,
+                                           on system: HostSystem = .current) -> String {
+        let appleVoice = appleVoice && system == .mac
         switch (option, locale) {
+        case (.appleSpeech, _) where system == .windows:
+            return appleSpeechUnavailableNote(locale: locale, on: system)
+        case (.parakeetLocal, .ptBR) where system == .windows:
+            return "Transcrição local, sem chave e sem nuvem. O modelo é baixado uma vez e fica neste PC."
+        case (.parakeetLocal, .en) where system == .windows:
+            return "Local transcription, no key and no cloud. The model is downloaded once and stays on this PC."
         case (.appleSpeech, .ptBR) where appleVoice:
             return "Já vem no Mac: leve e sem chave. Pode baixar o idioma uma vez."
         case (.appleSpeech, .en) where appleVoice:

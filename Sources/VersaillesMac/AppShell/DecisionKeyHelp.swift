@@ -21,45 +21,6 @@ struct ProviderKeyLink: View {
     }
 }
 
-enum DecisionKeyHelp {
-    enum Missing: Equatable { case key, keyBesideText }
-
-    /// Where a decision key comes from.
-    static let sources: [(name: String, entry: ConfiguredProvider)] = [
-        ("Jev", .jev()), ("Gemini", .geminiDecision()), ("OpenCode", .openCodeDecision()), ("QuebraGalho", .quebraGalhoDecision()),
-    ]
-
-    /// What the tab says about the decision key, or nil when there is one, or when a saved one could not be read
-    /// (that has its own message).
-    static func missing(in group: ProviderFunctionGroup, keyPresent: Bool, keyUnreadable: Bool) -> Missing? {
-        guard !keyPresent, !keyUnreadable else { return nil }
-        switch group {
-        case .decision: return .key
-        case .text: return .keyBesideText
-        case .voice: return nil
-        }
-    }
-
-    static func text(_ missing: Missing, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        switch missing {
-        case .key:
-            appText("Para entender pedidos, o Versailles precisa de uma chave do Jev, Gemini, OpenCode ou QuebraGalho. Sem ela, só comandos simples funcionam, como “abre o Notas”.",
-                    "To understand requests, Versailles needs a key from Jev, Gemini, OpenCode, or QuebraGalho. Without one, only simple commands work, like “open Notes”.",
-                    preferredLanguages: preferredLanguages)
-        case .keyBesideText:
-            appText("Um modelo de texto sozinho não basta: falta a chave de decisão, do Jev, Gemini, OpenCode ou QuebraGalho.",
-                    "A text model alone is not enough: the decision key, from Jev, Gemini, OpenCode, or QuebraGalho, is missing.",
-                    preferredLanguages: preferredLanguages)
-        }
-    }
-
-    static func geminiFreeTier(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        appText("O Gemini tem nível grátis. Nele, o Google pode usar o que você envia, inclusive imagens da tela, para melhorar os produtos dele.",
-                "Gemini has a free tier. On it, Google may use what you send, including screen images, to improve its products.",
-                preferredLanguages: preferredLanguages)
-    }
-}
-
 struct DecisionKeyNote: View {
     let model: ShellModel
     let selection: ProviderSelection
@@ -115,23 +76,8 @@ struct GeminiKeyNotes: View {
 }
 
 extension ShellModel {
-    var decisionKeyUnreadable: Bool {
-        configuration.providers.contains { entry in
-            entry.effectiveKind == .decision && issues.contains { $0.providerID == entry.id && $0.secretAccessProblem != nil }
-        }
-    }
+    var decisionKeyUnreadable: Bool { editing.decisionKeyUnreadable }
+    var geminiAlsoWrites: Bool { editing.geminiAlsoWrites }
 
-    private var geminiWriter: ConfiguredProvider? {
-        let key = ConfiguredProvider.geminiDecision().secretRef
-        return configuration.providers.first { $0.type == .gemini && $0.secretRef == key }
-    }
-
-    var geminiAlsoWrites: Bool { geminiWriter?.enabled == true }
-
-    func useGeminiForWriting() async throws {
-        var writer = geminiWriter
-            ?? .gemini(priority: ProvidersConfiguration.nextReservePriority(in: .text, configuration: configuration))
-        writer.enabled = true
-        try await save(writer)
-    }
+    func useGeminiForWriting() async throws { try await save(editing.geminiForWriting) }
 }

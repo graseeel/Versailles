@@ -359,7 +359,7 @@ Mapeamento dos cliques locais do corpus: nas fixtures pt, `Enviar=e12`, `Salvar=
 
 ### 3.9 Um item novo e o app que o faz
 
-"Cria uma nota com o título X e escreve um poema", com qualquer app na frente. O ⌘N só serve no app que faz aquele tipo de item, então o ciclo decide o lugar antes de apertar. O `ItemApplications` (Core) é a única tabela: quais apps fazem nota, documento, arquivo de texto, planilha e apresentação, por identificador, na ordem em que são tentados. App novo é uma linha nova.
+"Cria uma nota com o título X e escreve um poema", com qualquer app na frente. O ⌘N só serve no app que faz aquele tipo de item, então o ciclo decide o lugar antes de apertar. O `ItemApplications` (Core) é a única tabela: quais apps fazem nota, documento, arquivo de texto, planilha e apresentação, por identificador, na ordem em que são tentados. App novo é uma linha nova. No Windows o identificador é o nome do executável (`windowsStandard`): nota vai para o app de notas que estiver aberto (OneNote, Notas Autoadesivas, Evernote, Notion, Obsidian) e senão para o Bloco de Notas; documento para o Word ou o LibreOffice e senão o Bloco de Notas; planilha para o Excel ou o LibreOffice; apresentação para o PowerPoint ou o LibreOffice.
 
 - **Na frente mesmo**, se a tabela ou o menu do ⌘N diz que ele faz o tipo. Um app que ninguém conhece, com um menu que não diz nada, recebe o ⌘N como sempre.
 - **Na página da frente**, se ela mostra um botão que cria aquele tipo ("Nova nota", "New page"). O `NewItemButton` lê o rótulo inteiro, com palavras de listas fechadas, e nunca o site. Vai ao modelo, com o recado de fazer ali. Página suspeita não conta.

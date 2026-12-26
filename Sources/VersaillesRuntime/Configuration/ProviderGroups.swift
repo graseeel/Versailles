@@ -12,23 +12,27 @@ public enum ProviderFunctionGroup: String, CaseIterable, Hashable, Codable, Send
     case voice
 
     /// Section title, in the system language.
-    public var titlePtBR: String {
+    public var titlePtBR: String { title() }
+
+    public func title(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         switch self {
-        case .decision: return appText("Decisão", "Decision")
-        case .text: return appText("Texto", "Text")
-        case .voice: return appText("Voz", "Voice")
+        case .decision: return appText("Decisão", "Decision", preferredLanguages: preferredLanguages)
+        case .text: return appText("Texto", "Text", preferredLanguages: preferredLanguages)
+        case .voice: return appText("Voz", "Voice", preferredLanguages: preferredLanguages)
         }
     }
 
     /// Short plain-language explanation in the person's language.
-    public var explanationPtBR: String {
+    public var explanationPtBR: String { explanation() }
+
+    public func explanation(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         switch self {
         case .decision:
-            return appText("É o que torna o app funcional: entende o pedido, olha a tela e decide o próximo passo.", "It's what makes the app work: it understands the request, looks at the screen, and decides the next step.")
+            return appText("É o que torna o app funcional: entende o pedido, olha a tela e decide o próximo passo.", "It's what makes the app work: it understands the request, looks at the screen, and decides the next step.", preferredLanguages: preferredLanguages)
         case .text:
-            return appText("Gera texto em pedidos de vários passos, como escrever e responder.", "Generates text for requests with several steps, such as writing and replying.")
+            return appText("Gera texto em pedidos de vários passos, como escrever e responder.", "Generates text for requests with several steps, such as writing and replying.", preferredLanguages: preferredLanguages)
         case .voice:
-            return appText("Transforma fala em texto e texto em fala.", "Turns speech into text and text into speech.")
+            return appText("Transforma fala em texto e texto em fala.", "Turns speech into text and text into speech.", preferredLanguages: preferredLanguages)
         }
     }
 
@@ -117,7 +121,7 @@ public extension ProvidersConfiguration {
     /// The three UI sections in display order. Inside each group, entries are ordered by
     /// descending internal `priority` (ties keep the current array order): index 0 is the
     /// primary provider and every later entry is a reserve used when the primary fails.
-    func groupedForUI() -> [ProviderGroupSection] {
+    func groupedForUI(preferredLanguages: [String] = Locale.preferredLanguages) -> [ProviderGroupSection] {
         ProviderFunctionGroup.displayOrder.map { group in
             let indexed = providers.enumerated()
                 .filter { $0.element.functionGroup == group }
@@ -132,8 +136,8 @@ public extension ProvidersConfiguration {
             }
             return ProviderGroupSection(
                 group: group,
-                title: group.titlePtBR,
-                explanation: group.explanationPtBR,
+                title: group.title(preferredLanguages: preferredLanguages),
+                explanation: group.explanation(preferredLanguages: preferredLanguages),
                 isRequired: group.isRequired,
                 entries: entries
             )

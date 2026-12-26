@@ -9,17 +9,21 @@ public struct FastPathEngine: Sendable {
     /// Tunables.
     public var config: FastPathConfig
     public let appResolver: (any FastPathApplicationResolving)?
+    /// Whose keyboard the person says the keys of.
+    let system: HostSystem
 
     var grammar: CommandGrammar {
-        CommandGrammar(config: config, appResolver: appResolver)
+        CommandGrammar(config: config, appResolver: appResolver, system: system)
     }
 
     public init(
         config: FastPathConfig = .default,
-        appResolver: (any FastPathApplicationResolving)? = nil
+        appResolver: (any FastPathApplicationResolving)? = nil,
+        system: HostSystem = .current
     ) {
         self.config = config
         self.appResolver = appResolver
+        self.system = system
     }
 
     /// Exact installed-app identity for conservative partial-speech execution.
@@ -557,7 +561,7 @@ public struct FastPathEngine: Sendable {
             || TabCommands.reopens(words: afterWake) || isANewWindow
             || (TabCommands.isSwitchLine(lastActionLine)
                 && TabCommands.isFollowUp(words: TextNormalizer.words(Self.stripRequestLeadIns(joinedAfter))))
-            || (lastActionLine.map(FollowUpRequest.isKept) ?? true && (joinedAfter == "anterior" || joinedAfter == "a anterior"))
+            || (lastActionLine.map { FollowUpRequest.isKept($0, on: system) } ?? true && (joinedAfter == "anterior" || joinedAfter == "a anterior"))
         )
         let addressed = stripped.hasWakeWord || called || (sessionOpen && commandShaped)
         // A bare wake word followed by a long declarative is not a command to
@@ -651,6 +655,7 @@ public struct FastPathEngine: Sendable {
         if let split = CompoundRequest.newItemThenRest(
             words: item.words,
             original: item.original,
+            system: system,
             maker: maker,
             parse: { prefix, originalPrefix in
                 grammar.parse(normalized: prefix, originalRemainder: originalPrefix, snapshot: snapshot, lastActionLine: lastActionLine)

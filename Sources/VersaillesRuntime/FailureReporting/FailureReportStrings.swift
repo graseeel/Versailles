@@ -11,14 +11,16 @@ public enum FailureReportStrings: Sendable {
         preferredLanguages.first?.lowercased().hasPrefix("pt") ?? false
     }
 
-    public static func consentTitle(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        localized("Guardar um registro de erros neste Mac?", "Keep an error log on this Mac?", preferredLanguages)
+    public static func consentTitle(preferredLanguages: [String] = Locale.preferredLanguages, on system: HostSystem = .current) -> String {
+        let computer = SystemNames.on(system).computer
+        return localized("Guardar um registro de erros neste \(computer)?", "Keep an error log on this \(computer)?", preferredLanguages)
     }
 
-    public static func consentBody(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        localized(
-            "Só detalhes técnicos. Nada sai do Mac sozinho.",
-            "Technical details only. Nothing leaves this Mac on its own.",
+    public static func consentBody(preferredLanguages: [String] = Locale.preferredLanguages, on system: HostSystem = .current) -> String {
+        let computer = SystemNames.on(system).computer
+        return localized(
+            "Só detalhes técnicos. Nada sai do \(computer) sozinho.",
+            "Technical details only. Nothing leaves this \(computer) on its own.",
             preferredLanguages
         )
     }

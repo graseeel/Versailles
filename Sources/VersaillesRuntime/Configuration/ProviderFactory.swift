@@ -3,8 +3,8 @@ import VersaillesCore
 import VersaillesPlatform
 import VersaillesProviders
 
-/// Injectable factories for providers whose concrete implementations live outside this target
-/// (for example, macOS Apple Speech adapters from `VersaillesApp` or decision connectors).
+/// Injectable factories: for providers whose concrete implementations live outside this target (for example, macOS
+/// Apple Speech adapters from `VersaillesApp`), and for the models that decide, which every app takes from ``decisions``.
 public struct PlatformProviderFactories: Sendable {
     public var makeJev: (@Sendable (ConfiguredProvider, Secret, any HTTPTransport) async throws -> any DecisionProvider)?
     public var makeGeminiDecision: (@Sendable (ConfiguredProvider, Secret, any HTTPTransport) async throws -> any DecisionProvider)?
@@ -22,6 +22,33 @@ public struct PlatformProviderFactories: Sendable {
         self.makeAppleSpeech = makeAppleSpeech
         self.makeAppleTextToSpeech = makeAppleTextToSpeech
     }
+}
+
+extension PlatformProviderFactories {
+    /// The models that decide, the same on every system. An app adds what only its own system has.
+    ///
+    /// They are not the default of ``ProviderFactory``: without them nobody decides, and only `missingFactory` says so.
+    public static let decisions = PlatformProviderFactories(
+        makeJev: { entry, key, transport in
+            var config = JevDecisionProvider.Configuration(id: entry.id, model: entry.model, apiKey: key)
+            config.displayName = entry.displayName ?? config.displayName
+            config.baseURL = entry.baseURL ?? config.baseURL
+            config.timeout = entry.limits?.timeoutDuration ?? config.timeout
+            config.limits.maxQuestions = entry.limits?.maxQuestions ?? config.limits.maxQuestions
+            config.limits.contextTokens = entry.limits?.contextTokens ?? config.limits.contextTokens
+            config.capabilities.formIntersection(entry.capabilities)
+            return JevDecisionProvider(configuration: config, transport: transport)
+        },
+        makeGeminiDecision: { entry, key, transport in
+            var config = GeminiDecisionProvider.Configuration(id: entry.id, model: entry.model, apiKey: key)
+            config.displayName = entry.displayName ?? config.displayName
+            config.baseURL = entry.baseURL ?? config.baseURL
+            config.timeout = entry.limits?.timeoutDuration ?? config.timeout
+            config.limits.maxQuestions = entry.limits?.maxQuestions ?? config.limits.maxQuestions
+            config.limits.contextTokens = entry.limits?.contextTokens ?? config.limits.contextTokens
+            config.capabilities.formIntersection(entry.capabilities)
+            return GeminiDecisionProvider(configuration: config, transport: transport)
+        })
 }
 
 /// Non-fatal problem recorded while assembling a `ProviderRegistry`.

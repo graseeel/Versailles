@@ -1,5 +1,15 @@
 import Foundation
 
+/// Where a press of the shortcut is. Hold to talk follows all three; a plain action only `released`.
+public enum ShortcutPhase: Equatable, Sendable {
+    /// Every key of the shortcut is down.
+    case pressed
+    /// They are all up again after a press (or the system says so after a release was lost).
+    case released
+    /// Another key, click or modifier joined in: the keys belonged to something else.
+    case cancelled
+}
+
 /// Hold the shortcut to talk, tap it to type (product decision of 20/12/2026).
 ///
 /// - Pressing opens the pill and the microphone at once, so the first words are not lost.

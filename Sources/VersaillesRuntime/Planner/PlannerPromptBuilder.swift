@@ -28,6 +28,8 @@ public struct PlannerPromptConfiguration: Hashable, Sendable {
     /// The sites whose search pages the planner is told about (`SearchSites.standard`). The list is
     /// rendered into the fixed part of the system prompt, so it is the same bytes on every call (prefix cache).
     public var searchSites: [SearchSite]
+    /// The model is told that this is Windows, and is shown its shortcuts instead of the Mac's.
+    public var isWindows: Bool
 
     public init(
         snapshotTokenBudget: Int = 1_200,
@@ -43,7 +45,8 @@ public struct PlannerPromptConfiguration: Hashable, Sendable {
         temperature: Double? = 0,
         reasoningEffort: String? = nil,
         stopSequences: [String] = [],
-        searchSites: [SearchSite] = SearchSites.standard
+        searchSites: [SearchSite] = SearchSites.standard,
+        isWindows: Bool = HostSystem.current == .windows
     ) {
         self.snapshotTokenBudget = snapshotTokenBudget
         self.promptTokenBudget = promptTokenBudget
@@ -59,6 +62,7 @@ public struct PlannerPromptConfiguration: Hashable, Sendable {
         self.reasoningEffort = reasoningEffort
         self.stopSequences = stopSequences
         self.searchSites = searchSites
+        self.isWindows = isWindows
     }
 }
 
@@ -66,6 +70,9 @@ public struct PlannerPromptConfiguration: Hashable, Sendable {
 public struct PlannerPromptBuilder: Sendable {
     public var configuration: PlannerPromptConfiguration
     public var privacyRedactor: PrivacyRedactor
+    /// The system the fixed text and the hints are written for, from the configuration the assembly chose.
+    private var system: HostSystem { configuration.isWindows ? .windows : .mac }
+
     /// Tells what a request asks of the last text; the router's own, which knows the applications.
     var fastPath = FastPathEngine()
     /// For the day and the hour a request about time is told (`RequestHints`).
@@ -120,14 +127,15 @@ public struct PlannerPromptBuilder: Sendable {
                              closingLine: notesInsteadOfThinking && isLaterRound ? Self.laterRoundLine : Self.closingLine)),
         ]
         // Out only while nothing was done: a request that began is for the assistant.
-        if transcript.goesOn == .perhaps { userContent.append(.text(isLaterRound ? Self.saidBefore : Self.wayOut + Self.cue(for: transcript.text, after: earlier.last))) }
+        if transcript.goesOn == .perhaps { userContent.append(.text(isLaterRound ? Self.saidBefore : Self.wayOut(on: system) + Self.cue(for: transcript.text, after: earlier.last))) }
         // The loop's own words about the previous answer (`RoutingContext.plannerNote`): built from the parser's
         // reasons and the kept steps' verbs, never from screen or request text. Absent on ordinary rounds, so
         // their prompt is byte for byte what it was.
         // N2: a request that names withheld data (a password, a card) also carries the fixed sentence that
         // the model may neither ask for it nor use it, on every round, the first one included.
         let withheld = PlannerRoundPolicy.withheldDataNote(WithheldRequestData.kinds(in: transcript.text))
-        let hints = RequestHints.note(for: transcript.text, isInAField: FieldFinder.withTheFocus(on: snapshot) != nil, now: transcript.updatedAt, calendar: calendar)
+        let hints = RequestHints.note(for: transcript.text, isInAField: FieldFinder.withTheFocus(on: snapshot) != nil, on: system,
+                                      now: transcript.updatedAt, calendar: calendar)
         // The text of a field that goes with a hint may have been written by anybody: it is data as the rest of the screen, never in the block
         // below, which is the only one that the fixed text does not call so.
         let told = hint?.split(separator: WritingPlan.dataFollows, maxSplits: 1, omittingEmptySubsequences: false).map(String.init) ?? []
@@ -136,6 +144,7 @@ public struct PlannerPromptBuilder: Sendable {
             userContent.append(.text(dataBlock(tag: "screen", content: told[1], stringCache: &stringCache)))
         }
         let notes = [citedApplicationsNote(citedApplications), withheld, told.first, hints, note].reduce(nil, PlannerRoundPolicy.joinedNotes)
+            .map { configuration.isWindows ? Self.withWindowsKeys($0) : $0 }
         if let note = notes?.trimmingCharacters(in: .whitespacesAndNewlines),
            !note.isEmpty {
             userContent.append(.text("<runtime>\n\(note)\n</runtime>"))
@@ -191,13 +200,16 @@ public struct PlannerPromptBuilder: Sendable {
 
     /// The way out for words that nobody said are for the assistant (`GoingOn.perhaps`), in a part of its own after the request. The
     /// word counts only in the answer to a request that carries this (`offersWayOut`).
-    private static let wayOut = """
-        WHOM <user> IS FOR is not known: nobody called you, the microphone was only still open, and people there may be talking to each other. Judge by the last line of <earlier> and by this screen:
-        - It says what to do, change, take back, send or tell next there, goes on with the last request ("and …", "X too"), asks about what is there, or answers what you asked: it is for you, plan it as always. "This", "it" and "who" are what is open, selected or playing on this screen. A question about what is shown is answered from this screen (# screen), never searched. To take back what was done, press cmd+z: never write an old text again from memory. What to tell somebody is written as said to them ("tell him it's ready" is "It's ready", "diz que tá pronto" is "Tá pronto").
-        - It is about their own things, plans or people, none of them in <earlier> nor on this screen, or it is a remark, a greeting, talk or half a sentence: write only this line, with no note:
-        \(notForItLine)
-        Never answer talk or a remark, and never ask what it meant: that line is the answer.
-        """
+    private static func wayOut(on system: HostSystem) -> String {
+        let undo = system == .windows ? "ctrl+z" : "cmd+z"
+        return """
+            WHOM <user> IS FOR is not known: nobody called you, the microphone was only still open, and people there may be talking to each other. Judge by the last line of <earlier> and by this screen:
+            - It says what to do, change, take back, send or tell next there, goes on with the last request ("and …", "X too"), asks about what is there, or answers what you asked: it is for you, plan it as always. "This", "it" and "who" are what is open, selected or playing on this screen. A question about what is shown is answered from this screen (# screen), never searched. To take back what was done, press \(undo): never write an old text again from memory. What to tell somebody is written as said to them ("tell him it's ready" is "It's ready", "diz que tá pronto" is "Tá pronto").
+            - It is about their own things, plans or people, none of them in <earlier> nor on this screen, or it is a remark, a greeting, talk or half a sentence: write only this line, with no note:
+            \(notForItLine)
+            Never answer talk or a remark, and never ask what it meant: that line is the answer.
+            """
+    }
     /// What the model takes for half a sentence, or for the plans of somebody there, and the words themselves tell from it: "na sexta",
     /// "and pay the rent".
     private static func cue(for said: String, after last: RecentConversation.Exchange?) -> String {
@@ -249,7 +261,8 @@ public struct PlannerPromptBuilder: Sendable {
 
     /// Whether the answer to `request` may be that its words are not for the assistant.
     static func offersWayOut(_ request: GenerationRequest) -> Bool {
-        request.messages.last?.content.contains { if case let .text(text) = $0 { text.hasPrefix(wayOut) } else { false } } == true
+        let openings = [wayOut(on: .mac), wayOut(on: .windows)]
+        return request.messages.last?.content.contains { if case let .text(text) = $0 { openings.contains { text.hasPrefix($0) } } else { false } } == true
     }
 
     /// What was said before, for the model to know what the request points at. The newest exchanges have the room first.
@@ -386,6 +399,20 @@ public struct PlannerPromptBuilder: Sendable {
     }
     private static let noProseRule = "- No prose, markdown, bullets, numbering, comments, or code fences."
 
+    /// Without it Gemini 3.5 Flash Lite takes the computer for a Mac: `cmd+shift+3` for a picture of the screen (23/12/2026).
+    /// The hints and the loop's notes now name this system's keys at their source; this only guards a note built
+    /// elsewhere, so no `cmd+` reaches the model on Windows.
+    private static func withWindowsKeys(_ note: String) -> String {
+        note.replacingOccurrences(of: "cmd+up", with: "ctrl+home").replacingOccurrences(of: "cmd+", with: "ctrl+")
+            .replacingOccurrences(of: "the Mac completes", with: "the app completes")
+    }
+
+    private static let windowsRule = """
+
+        - This computer runs Windows, not macOS: use Windows shortcuts. home and end go to the ends of a line, ctrl+home and ctrl+end to those of a text; ctrl+y redoes, f11 is full screen, alt+f4 closes the app. The key delete is Backspace and forward-delete is Del. On a file in File Explorer: return opens it, f2 renames it, ctrl+c then ctrl+v copies it beside itself (ctrl+d deletes it), forward-delete sends it to the Recycle Bin, alt+return shows its properties, alt+up opens the folder above.
+        - There is no Windows key here, and ctrl does not replace it: press takes these names, each alone. print-screen (saves a picture of the whole screen), capture-area (of a part), show-desktop, start-menu, search-windows, all-windows, desktop-left, desktop-right, emoji-panel, lock-screen; for the window in front, hide-app, minimize-window, maximize-window, window-left, window-right. To start an app write open "NAME" (files: open "explorer"; Windows settings: open "Settings"). To open the Run window, write only this one line, with the reason in the user's language: cannot "REASON"
+        """
+
     private static let closingLine = "Write the streaming plan lines now."
 
     /// The last line of a round that already has steps done. It stands after the history, in the part of the prompt that
@@ -419,14 +446,14 @@ public struct PlannerPromptBuilder: Sendable {
         guard configuration.promptTokenBudget >= Self.taskHintsMinimumPromptBudget else { return "" }
         return """
 
-        - You can do any multi-step task here; the safety gate checks risky steps. Write every step this screen allows, one per line (each runs on arrival); stop without done when the next needs the screen an action leaves (you get it); else end with done. <history> lists steps done: never repeat them. Web search: open-url a page below, TERMS filled in; in a browser, press cmd+l to type an address. Content or a service this screen lacks: go there, unasked. Only if no app, site or search can do it, end with cannot "REASON" (short, specific).\(searchPages)
+        - You can do any multi-step task here; the safety gate checks risky steps. Write every step this screen allows, one per line (each runs on arrival); stop without done when the next needs the screen an action leaves (you get it); else end with done. <history> lists steps done: never repeat them. Web search: open-url a page below, TERMS filled in; in a browser, press \(configuration.isWindows ? "ctrl" : "cmd")+l to type an address. Content or a service this screen lacks: go there, unasked. Only if no app, site or search can do it, end with cannot "REASON" (short, specific).\(searchPages)
         """
     }
 
     /// The search pages of `configuration.searchSites`, one per line, generated from the table: no site is
     /// named in the prompt's own text. Part of the fixed prefix, so it never depends on the request.
     var searchPages: String {
-        let templates = configuration.searchSites.compactMap(Self.searchTemplate)
+        let templates = configuration.searchSites.filter(\.isTold).compactMap(Self.searchTemplate)
         guard !templates.isEmpty else { return "" }
         return "\n  Search pages: " + templates.joined(separator: " ")
     }
@@ -460,7 +487,7 @@ public struct PlannerPromptBuilder: Sendable {
         - Target listed elements. If not listed: a key shortcut, or X,Y in attached-image pixels (never without an image, never from <history>).
         - Arithmetic in a calculator: type the whole sum ending in = (type "47*12="), never a click or a line per key.
         - Do not use ask for safety confirmation; the runtime safety gate handles approval.
-        - Ask in the user's language.\(taskHints)
+        - Ask in the user's language.\(configuration.isWindows ? Self.windowsRule : "")\(taskHints)
 
         CANONICAL ACTION GRAMMAR:
         click TARGET [left|right|middle] [x2] (x2 = double click, opens a file or folder)
@@ -468,7 +495,7 @@ public struct PlannerPromptBuilder: Sendable {
         drag TARGET TARGET
         scroll TARGET DX,DY
         type "TEXT" [TARGET]
-        press [ctrl+][opt+][shift+][cmd+][fn+]KEY
+        press \(configuration.isWindows ? "[ctrl+][alt+][shift+]" : "[ctrl+][opt+][shift+][cmd+][fn+]")KEY
         open "APP OR BUNDLE ID"
         open-url ABSOLUTE_URL
         activate "APP" BUNDLE_ID PID
@@ -591,11 +618,13 @@ public struct PlannerPromptBuilder: Sendable {
         // masks it inserts (<redacted:...>) match no pattern on a second pass, and with
         // custom terms configured the second pass is kept exactly as before.
         let skipLabelRedact = privacyRedactor.configuration.additionalSensitiveTerms.isEmpty
+        let shortReferences = snapshot.shortReferences
         // Ten «Curtir» read the same: each line says how the item of its button starts. Nothing is added to a screen with one.
         let owners = ItemButtonFinder(redactedSnapshot).owners()
         let serializedElements: [SerializedElement] = redactedSnapshot.elements.enumerated().map { index, element in
             let line = elementLine(
                 element,
+                reference: shortReferences[element.id] ?? element.id,
                 owner: owners[element.id],
                 isSecureWithValue: secureElementIDs.contains(element.id),
                 isSecureClassified: secureClassifiedIDs.contains(element.id),
@@ -623,7 +652,7 @@ public struct PlannerPromptBuilder: Sendable {
             headerParts.append("window \(quoted(shortened(windowTitle, maxCharacters: configuration.maxElementTextLength)))")
         }
         if let focusedElement = redactedSnapshot.focusedElement {
-            headerParts.append("focused \(elementToken(focusedElement))")
+            headerParts.append("focused \(elementToken(shortReferences[focusedElement] ?? focusedElement))")
         }
         headerParts.append("truncated \(redactedSnapshot.truncated ? "yes" : "no")")
         let headerLine = headerParts.joined(separator: " ")
@@ -958,13 +987,14 @@ public struct PlannerPromptBuilder: Sendable {
 
     private func elementLine(
         _ element: ScreenElement,
+        reference: ElementID,
         owner: String?,
         isSecureWithValue: Bool,
         isSecureClassified: Bool,
         skipLabelRedact: Bool,
         redactCache: inout [String: String]
     ) -> String {
-        var parts = [elementToken(element.id), Self.displayName(element.role)]
+        var parts = [elementToken(reference), Self.displayName(element.role)]
         // R2: for a secure-classified field the placeholder is omitted entirely (it may
         // itself carry the secret); the label/title that remains still passes through
         // the PrivacyRedactor, as does every other element's label text.
@@ -1200,7 +1230,8 @@ public struct PlannerPromptBuilder: Sendable {
             element.placeholder,
             element.help,
         ], cache: &normalizedCache)
-        return labelEvidence.contains("password") || labelEvidence.contains("senha") || labelEvidence.contains("passcode") || labelEvidence.contains("pin")
+        return labelEvidence.contains("password") || labelEvidence.contains("senha") || labelEvidence.contains("passcode")
+            || (labelEvidence.contains("pin") && ObservationValuePolicy.isSecureSingleElement(element))
     }
 
     private func shortened(_ text: String, maxCharacters: Int) -> String {

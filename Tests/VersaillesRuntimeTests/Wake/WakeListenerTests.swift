@@ -20,35 +20,65 @@ final class Box<Value: Sendable>: @unchecked Sendable {
     }
 }
 
+/// What the test gives the listener. The listener reads the time as it takes each element: time by hand waits for ``allTaken()``.
+final class WatchedStream<Element: Sendable>: @unchecked Sendable {
+    private let given = Box(0), asked = Box(0), isOver = Box(false)
+    private let (stream, continuation) = AsyncStream<Element>.makeStream()
+
+    func give(_ element: Element) {
+        given.update { $0 += 1 }
+        continuation.yield(element)
+    }
+
+    func finish() {
+        isOver.value = true
+        continuation.finish()
+    }
+
+    /// Asked for once the listener is done with the one before.
+    func next() async -> Element? {
+        asked.update { $0 += 1 }
+        for await element in stream { return element }
+        isOver.value = true
+        return nil
+    }
+
+    func allTaken() async {
+        #expect(await SignalWait.poll(every: .milliseconds(1)) { isOver.value || asked.value > given.value })
+    }
+}
+
 /// A microphone the test speaks into.
 final class FakeWakeAudio: WakeAudioSource, @unchecked Sendable {
     let starts = Box(0)
     let stops = Box(0)
-    private let continuation = Box<AsyncStream<WakeAudioFrame>.Continuation?>(nil)
+    private let frames = Box<WatchedStream<WakeAudioFrame>?>(nil)
 
     func startWakeListening() async throws -> AsyncStream<WakeAudioFrame> {
         starts.update { $0 += 1 }
-        let (stream, continuation) = AsyncStream<WakeAudioFrame>.makeStream()
-        self.continuation.value = continuation
-        return stream
+        let frames = WatchedStream<WakeAudioFrame>()
+        self.frames.value = frames
+        return AsyncStream(unfolding: { await frames.next() })
     }
 
     func stopWakeListening() async {
         stops.update { $0 += 1 }
-        continuation.value?.finish()
-        continuation.value = nil
+        frames.value?.finish()
+        frames.value = nil
     }
 
-    var isOpen: Bool { continuation.value != nil }
+    var isOpen: Bool { frames.value != nil }
 
     /// 20 ms of audio at `level`, which ended at `time`; the first byte marks the buffer.
     @discardableResult
     func send(level: Float, marker: UInt8 = 0, at time: UInt64 = 0) -> Bool {
-        guard let continuation = continuation.value else { return false }
+        guard let frames = frames.value else { return false }
         let chunk = AudioChunk(format: format16k, data: Data(repeating: marker, count: 640), hostTimeNanos: time)
-        continuation.yield(WakeAudioFrame(chunk: chunk, level: level))
+        frames.give(WakeAudioFrame(chunk: chunk, level: level))
         return true
     }
+
+    func allTaken() async { await frames.value?.allTaken() }
 }
 
 final class FakeWakeSession: SpeechToTextSession, @unchecked Sendable {
@@ -56,26 +86,26 @@ final class FakeWakeSession: SpeechToTextSession, @unchecked Sendable {
     let finished = Box(false)
     let cancelled = Box(false)
     let transcripts: AsyncThrowingStream<Transcript, Error>
-    private let continuation: AsyncThrowingStream<Transcript, Error>.Continuation
+    private let texts = WatchedStream<Transcript>()
 
-    init() {
-        (transcripts, continuation) = AsyncThrowingStream<Transcript, Error>.makeStream()
-    }
+    init() { transcripts = AsyncThrowingStream(unfolding: { [texts] in await texts.next() }) }
 
     func append(_ chunk: AudioChunk) async throws { appended.update { $0.append(chunk) } }
     func finishInput() async throws { finished.value = true }
     func cancel() async {
         cancelled.value = true
-        continuation.finish()
+        texts.finish()
     }
 
     func say(_ text: String, isFinal: Bool, wordTimes: [UInt64]? = nil) {
         let now = Date()
-        continuation.yield(Transcript(
+        texts.give(Transcript(
             id: UUID(), text: text, isFinal: isFinal, locale: "pt-BR", confidence: nil,
             startedAt: now, updatedAt: now, providerID: "fake", wordTimes: wordTimes
         ))
     }
+
+    func allTaken() async { await texts.allTaken() }
 }
 
 final class FakeWakeRecognizer: WakeRecognizer, @unchecked Sendable {

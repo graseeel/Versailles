@@ -8,7 +8,7 @@ import VersaillesRuntime
 import VersaillesTestSupport
 @testable import VersaillesMac
 
-@Suite("ProviderReorder")
+@Suite("ProviderReorder", .timeLimit(.minutes(5)))
 @MainActor
 struct ProviderReorderTests {
     @MainActor
@@ -150,7 +150,7 @@ struct ProviderReorderTests {
 
         let section = try #require(harness.model.providerSections.first { $0.group == .text })
         let initialIDs = section.entries.map(\.provider.id)
-        #expect(initialIDs[3] == qgID)
+        try #require(initialIDs.firstIndex(of: qgID) == 3)
 
         let coordinator = ProviderReorderCoordinator()
         let pitch = ProviderReorderMath.rowPitch
@@ -184,7 +184,7 @@ struct ProviderReorderTests {
         #expect(harness.model.busy == false)
 
         // Wait for settle + persistence to complete
-        await pollWhile(every: .milliseconds(10)) { coordinator.session != nil }
+        await waitWhile(every: .milliseconds(10)) { coordinator.session != nil }
         #expect(coordinator.session == nil)
         #expect(harness.model.busy == false)
 
@@ -210,7 +210,7 @@ struct ProviderReorderTests {
         #expect(coordinator.session?.targetIndex == 1)
 
         coordinator.cancelIfStillDragging(generation: gen, reducedMotion: true)
-        await pollWhile(every: .milliseconds(10)) { coordinator.session != nil }
+        await waitWhile(every: .milliseconds(10)) { coordinator.session != nil }
         #expect(coordinator.session == nil)
         #expect(harness.model.providerSections.first { $0.group == .text }?.entries.map(\.provider.id) == initialIDs)
 
@@ -220,7 +220,7 @@ struct ProviderReorderTests {
         coordinator.endDrag(providerID: qgID, model: harness.model, reducedMotion: true)
         coordinator.cancelIfStillDragging(generation: staleGen, reducedMotion: true)
 
-        await pollWhile(every: .milliseconds(10)) { coordinator.session != nil }
+        await waitWhile(every: .milliseconds(10)) { coordinator.session != nil }
         #expect(harness.model.providerSections.first { $0.group == .text }?.entries.first?.provider.id == qgID)
     }
 
@@ -233,6 +233,11 @@ struct ProviderReorderTests {
         let count = section.entries.count
         let coordinator = ProviderReorderCoordinator()
 
+        func position() -> Int? {
+            harness.model.providerSections.first { $0.group == .text }?.entries.firstIndex { $0.provider.id == qgID }
+        }
+        try #require(position() == 3)
+
         // Move QuebraGalho up one slot (3 -> 2)
         coordinator.moveAccessible(
             providerID: qgID,
@@ -243,10 +248,8 @@ struct ProviderReorderTests {
             model: harness.model,
             reducedMotion: true
         )
-        await pollWhile(every: .milliseconds(10)) {
-            harness.model.providerSections.first { $0.group == .text }?.entries[2].provider.id != qgID
-        }
-        #expect(harness.model.providerSections.first { $0.group == .text }?.entries[2].provider.id == qgID)
+        await waitWhile(every: .milliseconds(10)) { position() == 3 }
+        #expect(position() == 2)
         #expect(harness.model.busy == false)
 
         // Move QuebraGalho down one slot (2 -> 3)
@@ -259,10 +262,8 @@ struct ProviderReorderTests {
             model: harness.model,
             reducedMotion: true
         )
-        await pollWhile(every: .milliseconds(10)) {
-            harness.model.providerSections.first { $0.group == .text }?.entries[3].provider.id != qgID
-        }
-        #expect(harness.model.providerSections.first { $0.group == .text }?.entries[3].provider.id == qgID)
+        await waitWhile(every: .milliseconds(10)) { position() == 2 }
+        #expect(position() == 3)
 
         // Clamping past top boundary is a safe no-op
         let firstID = try #require(harness.model.providerSections.first { $0.group == .text }?.entries.first?.provider.id)

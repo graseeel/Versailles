@@ -55,7 +55,7 @@ struct StepSurroundingsReader {
         switch part {
         case .deletes:
             let lists = ItemLists(snapshot)
-            around.isAmongDeletedItems = Self.isAmongDeletedItems(target, in: snapshot, tree: tree)
+            around.isAmongDeletedItems = Self.isAmongDeletedItems(target, in: snapshot, tree: tree) || again?.hasNoBin == true
             around.showsWhereDeletedThingsStay = lists.whereDeletedThingsStay(besides: target ?? focus) != nil
             around.messages = target.flatMap { lists.line(for: $0) }.flatMap(lists.messages)
             // An action of its own is for that item alone, whatever is selected. How its list calls it, when the reading hides that, is for the question.
@@ -698,14 +698,14 @@ struct StepSurroundingsReader {
 
     /// What `action` may change where it is selected: the text or, for a key that deletes, the list with the focus. Nil for any
     /// other step, and in a page, whose lists tell in no common way what is selected.
-    static func holderOfTheSelection(_ action: Action, in snapshot: AccessibilitySnapshot) -> ScreenElement? {
+    static func holderOfTheSelection(_ action: Action, in snapshot: AccessibilitySnapshot, of system: HostSystem) -> ScreenElement? {
         guard let focus = snapshot.elements.first(where: { $0.id == snapshot.focusedElement }) ?? snapshot.elements.first(where: \.isFocused)
         else { return nil }
         var deletes = false
         switch action {
         case let .typeText(_, into): guard into == nil || into == .focused || into == .element(focus.id) else { return nil }
         case let .press(combo):
-            deletes = Self.deletes(combo)
+            deletes = DeletingKeyGuard.deletes(combo, on: snapshot, of: system)
             guard deletes || isReturn(combo) || isPaste(combo) else { return nil }
         default: return nil
         }

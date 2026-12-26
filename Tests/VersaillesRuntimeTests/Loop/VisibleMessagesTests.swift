@@ -57,6 +57,29 @@ struct VisibleMessagesTests {
         await harness.coordinator.stop()
     }
 
+    /// Whoever typed is not talking: no microphone opens by itself, and the question waits, written, for what they type next.
+    @Test("A question after a typed request opens no microphone and stays written on the pill")
+    func askAfterTypingStaysWritten() async {
+        let question = "Para qual data devo pesquisar?"
+        let router = FakeTurnRouter { _, _ in .planner(stream: makePlannedStream([.control(.ask(question))])) }
+        let configuration = SessionCoordinatorConfiguration(
+            interruptedDisplayDuration: .milliseconds(120),
+            silentMode: true,
+            reopenListeningOnAsk: true
+        )
+        let harness = LoopTestHarness(router: router, configuration: configuration)
+
+        var typed = LoopTestFixtures.transcript("reserva um voo")
+        typed.origin = .typed
+        await harness.coordinator.runTurn(transcript: typed)
+        _ = await waitUntil { await harness.coordinator.state == .idle }
+
+        let shown = await harness.overlay.states
+        #expect(shown.contains { $0.0 == .interrupted && $0.1 == question })
+        #expect(!shown.contains { $0.0 == .listening || $0.0 == .error })
+        await harness.coordinator.stop()
+    }
+
     @Test("A refusal for suspicious page text is written on the pill with the voice off")
     func suspiciousTextRefusalIsShown() async {
         let refusal = SuspiciousScreenTextPolicy.refusal

@@ -1,4 +1,8 @@
+#if canImport(Accelerate)
 import Accelerate
+#else
+import PortableAccelerate
+#endif
 import Foundation
 
 /// When this Mac was playing nothing that anybody could hear, as far as it is known for certain.
@@ -133,12 +137,13 @@ final class PlayedSilence: @unchecked Sendable {
     }
 
     /// RMS of the loudest block, in whichever channel has it. What is not a number is no silence.
-    static func loudest(_ channels: [UnsafePointer<Float>], frames: Int) -> Float {
+    static func loudest(_ audio: PlayedAudio) -> Float {
+        let frames = audio.frames
         var loudest: Float = 0
-        for channel in channels {
+        for channel in [audio.left, audio.right] {
             for first in stride(from: 0, to: frames, by: block) {
                 var level: Float = 0
-                vDSP_rmsqv(channel + first, 1, &level, vDSP_Length(min(block, frames - first)))
+                channel.withUnsafeBufferPointer { vDSP_rmsqv($0.baseAddress! + first, 1, &level, vDSP_Length(min(block, frames - first))) }
                 guard level.isFinite else { return .infinity }
                 loudest = max(loudest, level)
             }

@@ -61,10 +61,12 @@ test("the listening goes along as numbers and kinds, and nothing else", async (t
   assert.equal((await send(report({ voice }))).status, 201);
   assert.match(calls[0].issue.body, /"microphone": "bluetooth"/);
   assert.equal((await send(report({ voice: { appleModel: "missing", recognizerFailures: 0 } }))).status, 201);
+  // Windows has no Apple speech model: voice goes without `appleModel`.
+  assert.equal((await send(report({ voice: { recognizerFailures: 1, microphone: "usb", sampleRate: 16000, channels: 1 } }))).status, 201);
   for (const wrong of [{ ...voice, microphone: "AirPods" }, { ...voice, heard: "abre o banco" }, { ...voice, noise: "0.1" }, { ...voice, noise: 2 }, { noise: 0.1 }]) {
     assert.equal((await send(report({ voice: wrong }))).status, 400);
   }
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
 });
 
 test("anything outside the exact shape is refused and never reaches GitHub", async (t) => {
@@ -151,6 +153,7 @@ test("personal data is masked again, also when disguised", () => {
     "maria.silva@example.com": "e-mail", "maria\u200b@exam\u200bple.com": "e-mail", "ｍaria＠example.com": "e-mail",
     "529.982.247-25": "CPF", "52998224725": "CPF", "4111 1111 1111 1111": "card", "4111-1111-1111-1111": "card",
     "/Users/maria/Documents/a.txt": "path", "file:///Users/maria/a": "path", "%2FUsers%2Fmaria%2Fa": "path", "_Users_maria_a": "path",
+    "C:\\Users\\Maria Silva\\Documents\\a.txt": "windows path with space", "C:/Users/Maria Silva/a.txt": "windows slash path with space",
     "ghp_abcdefghijklmnopqrstuvwxyz0123456789": "key", "github_pat_11ABCDEFG0abcdefghijkl": "key", "sk-proj-abcdefghijkl": "key",
     "AKIAIOSFODNN7EXAMPLE": "key", "eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl": "key", "Bearer abc.def": "key",
     "senha: hunter2": "secret", 'token="hunter2"': "secret", "a senha é hunter2": "secret",
@@ -160,7 +163,7 @@ test("personal data is masked again, also when disguised", () => {
     const text = JSON.stringify(entry({ message: `antes ${secret} depois` }));
     const { body } = makeIssue(report({ comment: `antes ${secret} depois`, errors: [entry({ message: secret })], logAttachment: { ...report().logAttachment, text } }));
     assert.ok(!body.includes(secret), `${kind}: ${secret}`);
-    assert.doesNotMatch(body, /maria|exam\S*ple\.com|529|4111|hunter2|abcdef|eyJ|AKIA/i, `${kind}: ${secret}`);
+    assert.doesNotMatch(body, /maria|silva|exam\S*ple\.com|529|4111|hunter2|abcdef|eyJ|AKIA/i, `${kind}: ${secret}`);
     assert.match(body, /antes/);
     assert.match(body, /depois/);
   }

@@ -32,60 +32,65 @@ struct QuestionFromTheScreenTests {
         ]).with { ($0.name, $0.isSelected) = ("Hoje 10:32", isSelected) }
     }
 
-    private static func folder(_ selected: Set<Int>, isHidden: Bool = false, change: (inout StepScreen) -> Void = { _ in }) -> StepScreen {
+    private static func folder(_ selected: Set<Int>, isHidden: Bool = false, on system: HostSystem, change: (inout StepScreen) -> Void = { _ in }) -> StepScreen {
         let rows = names.indices.map { file($0, isSelected: selected.contains($0), isHidden: isHidden) }
-        return StepScreen(app: StepScreen.finder, title: "Documentos", nodes: [StepScreen.group("scroll", "AXScrollArea", [
+        return StepScreen(app: system == .mac ? StepScreen.finder : StepScreen.explorer, title: "Documentos", nodes: [StepScreen.group("scroll", "AXScrollArea", [
             StepScreen.group("files", "AXOutline", rows).with { ($0.name, $0.isFocused) = ("visualização como lista", true) },
-        ])]).with(change)
+        ])], system: system).with(change)
     }
 
     private static let trash = Action.pressing("cmd+delete")
-    private static let nobodyCounted = asks("Mover os itens selecionados para o Lixo?", "Move the selected items to the Trash?")
+    private static func nobodyCounted(_ words: SystemNames) -> StepScreen.Answer {
+        asks("Mover os itens selecionados \(words.toTheBin)?", "Move the selected items to \(words.englishTheBin)?")
+    }
 
-    @Test("the Trash: how many, and one name alone only when there is one")
-    func trash() async {
+    @Test("the Trash: how many, and one name alone only when there is one", arguments: HostSystem.allCases)
+    func trash(_ system: HostSystem) async {
+        let words = SystemNames.on(system)
         for speaker in [RequestSpeaker.caller, .anyone, .loudspeaker] {
-            #expect(await Self.folder([1]).answer(Self.trash, by: speaker) == Self.asks("Mover “convite.png” para o Lixo?", "Move “convite.png” to the Trash?"))
-            #expect(await Self.folder([1, 2, 3, 4, 5]).answer(Self.trash, by: speaker)
-                == Self.asks("Mover “convite.png” e mais 4 itens para o Lixo?", "Move “convite.png” and 4 more items to the Trash?"))
+            #expect(await Self.folder([1], on: system).answer(Self.trash, by: speaker) == Self.asks("Mover “convite.png” \(words.toTheBin)?", "Move “convite.png” to \(words.englishTheBin)?"))
+            #expect(await Self.folder([1, 2, 3, 4, 5], on: system).answer(Self.trash, by: speaker)
+                == Self.asks("Mover “convite.png” e mais 4 itens \(words.toTheBin)?", "Move “convite.png” and 4 more items to \(words.englishTheBin)?"))
         }
         // The cells of a selected row are the same item.
-        let cells = Self.folder([1, 2]).with { screen in
+        let cells = Self.folder([1, 2], on: system).with { screen in
             for row in [1, 2] {
                 for cell in 0..<2 { screen.nodes[0].kids[0].kids[row].kids[cell].isSelected = true }
             }
         }
-        #expect(await cells.answer(Self.trash) == Self.asks("Mover “convite.png” e mais 1 item para o Lixo?", "Move “convite.png” and 1 more item to the Trash?"))
+        #expect(await cells.answer(Self.trash) == Self.asks("Mover “convite.png” e mais 1 item \(words.toTheBin)?", "Move “convite.png” and 1 more item to \(words.englishTheBin)?"))
         // The header of the column that sorts them is no item.
-        let sorted = Self.folder([1, 2, 3]).with { $0.nodes[0].kids[0].kids.insert(StepScreen.button("header", "Data de Modificação").with { $0.isSelected = true }, at: 0) }
-        #expect(await sorted.answer(Self.trash) == Self.asks("Mover “convite.png” e mais 2 itens para o Lixo?", "Move “convite.png” and 2 more items to the Trash?"))
-        #expect(await Self.folder([]).answer(Self.trash) == Self.nobodyCounted)
+        let sorted = Self.folder([1, 2, 3], on: system).with { $0.nodes[0].kids[0].kids.insert(StepScreen.button("header", "Data de Modificação").with { $0.isSelected = true }, at: 0) }
+        #expect(await sorted.answer(Self.trash) == Self.asks("Mover “convite.png” e mais 2 itens \(words.toTheBin)?", "Move “convite.png” and 2 more items to \(words.englishTheBin)?"))
+        #expect(await Self.folder([], on: system).answer(Self.trash) == Self.nobodyCounted(words))
     }
 
-    @Test("a part that was not read may have more of them")
-    func unread() async {
-        #expect(await Self.folder([1]) { $0.truncated = true }.answer(Self.trash) == Self.nobodyCounted)
-        #expect(await Self.folder([1]) { $0.leftOut = true }.answer(Self.trash) == Self.nobodyCounted)
+    @Test("a part that was not read may have more of them", arguments: HostSystem.allCases)
+    func unread(_ system: HostSystem) async {
+        let words = SystemNames.on(system)
+        #expect(await Self.folder([1], on: system) { $0.truncated = true }.answer(Self.trash) == Self.nobodyCounted(words))
+        #expect(await Self.folder([1], on: system) { $0.leftOut = true }.answer(Self.trash) == Self.nobodyCounted(words))
         // Unless the list itself says how many. What it calls the first is hidden in the reading, so it is only drawn.
         func told(_ count: Int, _ screen: StepScreen) async -> StepScreen.Answer {
             await screen.with { $0.again = StepReread(selectedItems: .init(count: count, firstName: "convite.png", isNameHidden: true)) }.answer(Self.trash)
         }
-        for screen in [Self.folder([1], isHidden: true), Self.folder([1], isHidden: true) { $0.truncated = true }, Self.folder([], isHidden: true)] {
+        for screen in [Self.folder([1], isHidden: true, on: system), Self.folder([1], isHidden: true, on: system) { $0.truncated = true }, Self.folder([], isHidden: true, on: system)] {
             #expect(await told(5, screen) == Self.asks(
-                ("Mover os 5 itens selecionados para o Lixo?", "Move the 5 selected items to the Trash?"),
-                drawn: ("Mover “convite.png” e mais 4 itens para o Lixo?", "Move “convite.png” and 4 more items to the Trash?")))
+                ("Mover os 5 itens selecionados \(words.toTheBin)?", "Move the 5 selected items to \(words.englishTheBin)?"),
+                drawn: ("Mover “convite.png” e mais 4 itens \(words.toTheBin)?", "Move “convite.png” and 4 more items to \(words.englishTheBin)?")))
         }
-        #expect(await told(5, Self.folder([2])) == Self.asks("Mover “lista.txt” e mais 4 itens para o Lixo?", "Move “lista.txt” and 4 more items to the Trash?"))
+        #expect(await told(5, Self.folder([2], on: system)) == Self.asks("Mover “lista.txt” e mais 4 itens \(words.toTheBin)?", "Move “lista.txt” and 4 more items to \(words.englishTheBin)?"))
         // Fewer than the screen shows, it speaks of something else.
-        #expect(await told(1, Self.folder([1, 2])) == Self.nobodyCounted)
-        #expect(await told(0, Self.folder([])) == Self.nobodyCounted)
+        #expect(await told(1, Self.folder([1, 2], on: system)) == Self.nobodyCounted(words))
+        #expect(await told(0, Self.folder([], on: system)) == Self.nobodyCounted(words))
     }
 
-    @Test("the date beside a file is never its name")
-    func hiddenName() async {
-        #expect(await Self.folder([1], isHidden: true).answer(Self.trash) == Self.asks("Mover o item selecionado para o Lixo?", "Move the selected item to the Trash?"))
-        #expect(await Self.folder([1, 2], isHidden: true).answer(Self.trash)
-            == Self.asks("Mover os 2 itens selecionados para o Lixo?", "Move the 2 selected items to the Trash?"))
+    @Test("the date beside a file is never its name", arguments: HostSystem.allCases)
+    func hiddenName(_ system: HostSystem) async {
+        let words = SystemNames.on(system)
+        #expect(await Self.folder([1], isHidden: true, on: system).answer(Self.trash) == Self.asks("Mover o item selecionado \(words.toTheBin)?", "Move the selected item to \(words.englishTheBin)?"))
+        #expect(await Self.folder([1, 2], isHidden: true, on: system).answer(Self.trash)
+            == Self.asks("Mover os 2 itens selecionados \(words.toTheBin)?", "Move the 2 selected items to \(words.englishTheBin)?"))
     }
 
     private static func list(_ app: AppRef, _ names: [String], raw: String = "AXTable", selected: Set<Int>) -> StepScreen {
@@ -140,12 +145,12 @@ struct QuestionFromTheScreenTests {
     // MARK: What is sent, and to whom
 
     private static func conversation(
-        _ written: String?, title: String? = "Pedro", open row: String? = "Pedro, Vou sim, 10:32", height: Double = 40
+        _ written: String?, title: String? = "Pedro", open row: String? = "Pedro, Vou sim, 10:32", height: Double = 40, on system: HostSystem = .mac
     ) -> StepScreen {
         let chats = row.map { name in [StepScreen.group("chats", "AXList", [StepScreen.group("chat", "AXCell", []).with { ($0.name, $0.isSelected) = (name, true) }])] } ?? []
         return StepScreen(app: StepScreen.messages, title: title, nodes: chats + [
             StepScreen.box("box", "Mensagem", written, at: 320, 600, height: height).with { $0.isFocused = true },
-        ], flows: [.messaging])
+        ], flows: [.messaging], system: system)
     }
 
     private static let enter = Action.pressing("return")
@@ -153,23 +158,24 @@ struct QuestionFromTheScreenTests {
                                           drawn: ("Enviar “Vou sim” para Pedro?", "Send “Vou sim” to Pedro?"))
     private static let sentToNobodyKnown = asks(("Enviar o texto escrito em Mensagens?", "Send the text written in Mensagens?"),
                                                 drawn: ("Enviar “Vou sim”? Não consegui ler para quem.", "Send “Vou sim”? I couldn't read who gets it."))
-    private static let onlyTheKey = asks("Apertar Return no campo “Mensagem” em Mensagens?", "Press Return in the “Mensagem” field in Mensagens?")
 
-    @Test("Return in a conversation")
-    func conversation() async {
+    @Test("Return in a conversation", arguments: HostSystem.allCases)
+    func conversation(_ system: HostSystem) async {
+        let key = SystemNames.on(system).returnKey
+        let onlyTheKey = Self.asks("Apertar \(key) no campo “Mensagem” em Mensagens?", "Press \(key) in the “Mensagem” field in Mensagens?")
         for speaker in [RequestSpeaker.caller, .anyone, .overheard, .loudspeaker] {
-            #expect(await Self.conversation("Vou sim").answer(Self.enter, by: speaker) == Self.sentToPedro, "\(speaker)")
+            #expect(await Self.conversation("Vou sim", on: system).answer(Self.enter, by: speaker) == Self.sentToPedro, "\(speaker)")
         }
-        #expect(await Self.conversation("Vou sim", open: "Pedro").answer(Self.enter) == Self.sentToPedro)
+        #expect(await Self.conversation("Vou sim", open: "Pedro", on: system).answer(Self.enter) == Self.sentToPedro)
         // Nobody is better than somebody else.
         for (title, row) in [("Mensagens", "Pedro, Vou sim"), ("Pedro", nil), ("Pedro", "Ana, Vou sim"), ("Pedro", "Pedro Henrique, Vou sim"), ("Ped", "Pedro, Vou sim"), (nil, "Pedro"), ("3", "3, Oi")] as [(String?, String?)] {
-            #expect(await Self.conversation("Vou sim", title: title, open: row).answer(Self.enter) == Self.sentToNobodyKnown, "\(title ?? "-") \(row ?? "-")")
+            #expect(await Self.conversation("Vou sim", title: title, open: row, on: system).answer(Self.enter) == Self.sentToNobodyKnown, "\(title ?? "-") \(row ?? "-")")
         }
         // What the reading hides, or does not have, stays with the key. So does a Return that may only break the line.
         for value in ["<hidden len=7>", nil, "", "Mensagem"] as [String?] {
-            #expect(await Self.conversation(value).answer(Self.enter) == Self.onlyTheKey, "\(value ?? "-")")
+            #expect(await Self.conversation(value, on: system).answer(Self.enter) == onlyTheKey, "\(value ?? "-")")
         }
-        #expect(await Self.conversation("Vou sim", height: 300).answer(Self.enter) == Self.onlyTheKey)
+        #expect(await Self.conversation("Vou sim", height: 300, on: system).answer(Self.enter) == onlyTheKey)
     }
 
     /// The press of "Enviar" comes without the flow of a conversation: the name of the button is enough for the gate.
@@ -188,20 +194,21 @@ struct QuestionFromTheScreenTests {
         #expect(await asked("Mensagem", title: "Mensagens") == Self.sentToNobodyKnown)
     }
 
-    @Test("a message the step types and sends")
-    func typedMessage() async {
+    @Test("a message the step types and sends", arguments: HostSystem.allCases)
+    func typedMessage(_ system: HostSystem) async {
         let typed = Action.typeText(text: "Vou sim\n", into: nil)
         let whole = Self.asks(("Enviar “Vou sim” em Mensagens?", "Send “Vou sim” in Mensagens?"),
                               drawn: ("Enviar “Vou sim” para Pedro?", "Send “Vou sim” to Pedro?"))
-        #expect(await Self.conversation("").answer(typed) == whole)
-        #expect(await Self.conversation("Oi").answer(typed, replaces: true) == whole)
+        #expect(await Self.conversation("", on: system).answer(typed) == whole)
+        #expect(await Self.conversation("Oi", on: system).answer(typed, replaces: true) == whole)
         // Beside something already written it is not the whole message, and with a line break inside it is more than one.
+        let key = SystemNames.on(system).returnKey
         for (screen, action) in [
-            (Self.conversation("Oi"), typed), (Self.conversation(nil), typed), (Self.conversation("<hidden len=2>"), typed),
-            (Self.conversation(""), .typeText(text: "Oi\nVou sim\n", into: nil)),
+            (Self.conversation("Oi", on: system), typed), (Self.conversation(nil, on: system), typed), (Self.conversation("<hidden len=2>", on: system), typed),
+            (Self.conversation("", on: system), .typeText(text: "Oi\nVou sim\n", into: nil)),
         ] {
             guard case let .asks(said, drawn) = await screen.answer(action) else { Issue.record("no question"); continue }
-            #expect(said == drawn && said.contains(localizedText("e apertar Return", "and press Return")), "\(said)")
+            #expect(said == drawn && said.contains(localizedText("e apertar \(key)", "and press \(key)")), "\(said)")
         }
     }
 

@@ -7,11 +7,12 @@ private let app = AppRef(bundleID: "com.example.tool", name: "Tool", pid: 9)
 private let mail = AppRef(bundleID: "com.apple.mail", name: "Mail", pid: 12)
 
 private func verdict(_ line: String, _ title: String?, role: ElementRole = .button, in app: AppRef = app, dialog: String? = nil,
-                     origin: ActionOrigin = .planner, clean: Bool = false, said: String) throws -> SafetyVerdictKind {
+                     origin: ActionOrigin = .planner, clean: Bool = false, said: String, on system: HostSystem = .current) throws -> SafetyVerdictKind {
     let element = ScreenElement(id: ElementID(rawValue: "e1"), role: role, rawRole: "AX", title: title,
                                 frame: Rect(x: 10, y: 10, width: 90, height: 30), isEnabled: true, isFocused: true, actions: ["AXPress"], app: app)
     var target = TargetContext(app: app, windowTitle: "Confirmar", element: element)
     target.dialogText = dialog
+    target.system = system
     return SafetyGate().evaluate(
         step: ActionStep(id: UUID(), action: try #require(Action(line: line)), origin: origin), context: SafetyContext(target: target, now: now),
         taint: clean ? .clean : .contaminated(since: now, reasons: [.externalInstructions]),
@@ -70,7 +71,8 @@ struct DialogPurposeTests {
     }
 }
 
-/// "Aperta command shift d" runs by the local grammar and "envia" by the model: the same key, the same rule.
+/// "Aperta command shift d" runs by the local grammar and "envia" by the model: the same key, the same rule. The words are the ones on the
+/// Mac's keyboard, where "delete" erases to the left; `WindowsKeysTests` has the others.
 @Suite("A shortcut said by its keys")
 struct DictatedShortcutTests {
     static let paths: [(ActionOrigin, Bool)] = [(.fastPath, true), (.planner, false)]
@@ -83,7 +85,7 @@ struct DictatedShortcutTests {
     ])
     func asks(_ example: (line: String, said: String, role: ElementRole)) throws {
         for (origin, clean) in Self.paths {
-            #expect(try verdict(example.line, "Mensagem", role: example.role, in: mail, origin: origin, clean: clean, said: example.said) == .confirm, "\(origin)")
+            #expect(try verdict(example.line, "Mensagem", role: example.role, in: mail, origin: origin, clean: clean, said: example.said, on: .mac) == .confirm, "\(origin)")
         }
     }
 
@@ -96,7 +98,7 @@ struct DictatedShortcutTests {
     func doesNotAsk(_ example: (line: String, said: String)) throws {
         for (origin, clean) in Self.paths {
             #expect(try verdict(example.line, "Texto", role: .textArea, in: AppRef(bundleID: "com.apple.TextEdit", name: "TextEdit", pid: 5), origin: origin,
-                                clean: clean, said: example.said) == .allow, "\(origin)")
+                                clean: clean, said: example.said, on: .mac) == .allow, "\(origin)")
         }
     }
 

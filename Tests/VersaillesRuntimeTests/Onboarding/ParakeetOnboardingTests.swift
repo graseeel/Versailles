@@ -210,6 +210,66 @@ struct ParakeetOnboardingTests {
         #expect(parakeet?.note?.contains("8 GB") == true)
     }
 
+    @Test func parakeetMemoryThresholdDiffersBetweenMacAndWindows() {
+        #expect(SpeechRecommendation.parakeetMinimumMemoryGiB(on: .mac) == 7.5)
+        #expect(SpeechRecommendation.parakeetMinimumMemoryGiB(on: .windows) == 5.5)
+
+        let bytes = { (gib: Double) in UInt64(gib * 1_073_741_824.0) }
+        let macSeven = HardwareInfo(
+            chip: "Apple M2", architecture: "arm64", physicalMemoryBytes: bytes(7.0),
+            hasNeuralEngine: true, osName: "macOS", osVersion: OSVersion(major: 15, minor: 4, patch: 0)
+        )
+        let macRec = SpeechRecommendation.recommend(for: macSeven, locale: .ptBR)
+        #expect(macRec.recommended == .cloudBYOK)
+        #expect(macRec.options.first { $0.option == .parakeetLocal }?.isAvailableNow == false)
+        #expect(macRec.options.first { $0.option == .parakeetLocal }?.note?.contains("8 GB") == true)
+
+        // Windows 8 GB PCs often report ~7.4 GiB (or as low as 5.5 GiB) once integrated graphics reserves memory.
+        for gib in [5.5, 6.0, 7.4] {
+            let pc = HardwareInfo(
+                chip: "Intel Core i5", architecture: "x86_64", physicalMemoryBytes: bytes(gib),
+                hasNeuralEngine: false, osName: "Windows", osVersion: OSVersion(major: 10, minor: 0, patch: 26_100)
+            )
+            let rec = SpeechRecommendation.recommend(for: pc, locale: .ptBR)
+            #expect(rec.recommended == .parakeetLocal, "Windows at \(gib) GiB should allow Parakeet")
+            #expect(rec.options.first { $0.option == .parakeetLocal }?.isAvailableNow == true)
+            #expect(rec.options.contains { $0.option == .appleSpeech } == false)
+        }
+
+        let pcLow = HardwareInfo(
+            chip: "Intel Core i3", architecture: "x86_64", physicalMemoryBytes: bytes(5.0),
+            hasNeuralEngine: false, osName: "Windows", osVersion: OSVersion(major: 10, minor: 0, patch: 26_100)
+        )
+        let pcLowPt = SpeechRecommendation.recommend(for: pcLow, locale: .ptBR)
+        #expect(pcLowPt.recommended == .cloudBYOK)
+        #expect(pcLowPt.options.first { $0.option == .parakeetLocal }?.isAvailableNow == false)
+        #expect(pcLowPt.options.first { $0.option == .parakeetLocal }?.note?.contains("6 GB") == true)
+        #expect(pcLowPt.reason.contains("6 GB"))
+
+        let pcLowEn = SpeechRecommendation.recommend(for: pcLow, locale: .en)
+        #expect(pcLowEn.recommended == .cloudBYOK)
+        #expect(pcLowEn.options.first { $0.option == .parakeetLocal }?.note?.contains("6 GB") == true)
+        #expect(pcLowEn.reason.contains("6 GB"))
+    }
+
+    @Test func windowsHardwareSummaryShowsMarketingVersionAndLeavesMacAlone() {
+        let bytes = UInt64(16 * 1_073_741_824)
+        for (build, expected) in [(26_100, "Windows 11"), (22_000, "Windows 11"), (21_999, "Windows 10"), (19_045, "Windows 10")] {
+            let pc = HardwareInfo(
+                chip: "Intel Core i5", architecture: "x86_64", physicalMemoryBytes: bytes,
+                hasNeuralEngine: false, osName: "Windows", osVersion: OSVersion(major: 10, minor: 0, patch: build)
+            )
+            let summary = SpeechRecommendation.recommend(for: pc, locale: .ptBR).hardwareSummary
+            #expect(summary == "Intel Core i5 · x86_64 · 16 GB · \(expected)", "build \(build) gave \(summary)")
+        }
+
+        let mac = HardwareInfo(
+            chip: "Apple M2", architecture: "arm64", physicalMemoryBytes: bytes,
+            hasNeuralEngine: true, osName: "macOS", osVersion: OSVersion(major: 26, minor: 1, patch: 0)
+        )
+        #expect(SpeechRecommendation.recommend(for: mac, locale: .ptBR).hardwareSummary == "Apple M2 · arm64 · 16 GB · macOS 26.1.0")
+    }
+
     @Test func measureModelDirectorySumsNestedFilesAndSkipsSymlinks() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -252,6 +312,7 @@ struct ParakeetOnboardingTests {
             secretStore: InMemorySecretStore(),
             configurationStore: ConfigurationStore(fileURL: dir.appendingPathComponent("providers.json")),
             transport: MockHTTPTransport(),
+            parakeetModelProvider: StaticParakeetModelAvailabilityProvider(state: .ready),
             parakeetModelDirectory: modelDir
         )
         #expect(await flow.currentState().selectedSpeechEngine == nil)
@@ -260,6 +321,30 @@ struct ParakeetOnboardingTests {
         #expect(rec.installedParakeetBytes == 5_000_000)
         #expect(rec.reason.contains("5 MB"))
         #expect(await flow.currentState().selectedSpeechEngine == nil)
+    }
+
+    @Test func flowDoesNotClaimOrMeasureAModelThatIsNotReady() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let modelDir = dir.appendingPathComponent("custom-parakeet", isDirectory: true)
+        try FileManager.default.createDirectory(at: modelDir, withIntermediateDirectories: true)
+        try Data(repeating: 7, count: 5_000_000).write(to: modelDir.appendingPathComponent("weights.bin"))
+
+        for state in [ParakeetModelState.notDownloaded, .downloading, .error] {
+            let flow = OnboardingFlow(
+                permissions: ParakeetPermissionsFake(),
+                hardware: FakeHardwareProfile(hardwareInfo: hardware()),
+                secretStore: InMemorySecretStore(),
+                configurationStore: ConfigurationStore(fileURL: dir.appendingPathComponent("providers.json")),
+                transport: MockHTTPTransport(),
+                parakeetModelProvider: StaticParakeetModelAvailabilityProvider(state: state),
+                parakeetModelDirectory: modelDir
+            )
+            let rec = await flow.evaluateSpeechRecommendation()
+            #expect(rec.installedParakeetBytes == nil, "\(state.rawValue)")
+            #expect(!rec.reason.contains("5 MB"), "\(state.rawValue)")
+            #expect(!rec.reason.contains("já está"), "\(state.rawValue)")
+        }
     }
 
     @Test func selectParakeetSucceedsOnlyWhenModelReady() async throws {

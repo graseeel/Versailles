@@ -1,7 +1,11 @@
 import Foundation
-import os
 import Testing
+#if canImport(VersaillesMac)
+import os
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 import VersaillesCore
 import VersaillesRuntime
 
@@ -53,8 +57,33 @@ import VersaillesRuntime
         let circumstances = MicrophoneCircumstances(lidClosed: true, defaultInputIsBuiltIn: true)
         #expect(circumstances.message(preferredLanguages: languages) == expected)
     }
+
+    @Test func windowsCausesAreNamedInPlainWordsWithoutMacTerms() {
+        let denied = MicrophoneCircumstances(lidClosed: nil, defaultInputIsBuiltIn: nil, accessDenied: true)
+        let deniedPt = denied.message(preferredLanguages: ["pt-BR"], on: .windows)
+        let deniedEn = denied.message(preferredLanguages: ["en-US"], on: .windows)
+        #expect(deniedPt.contains("Configurações") && !deniedPt.contains("Mac") && !deniedPt.contains("Ajustes"))
+        #expect(deniedEn.contains("Settings") && !deniedEn.contains("Mac"))
+        #expect(denied.logLine.hasPrefix("mic unavailable reason=accessDenied "))
+
+        let missing = MicrophoneCircumstances(lidClosed: nil, defaultInputIsBuiltIn: nil, noMicrophone: true)
+        #expect(missing.message(preferredLanguages: ["pt-BR"], on: .windows).contains("Nenhum microfone encontrado"))
+        #expect(missing.message(preferredLanguages: ["en-US"], on: .windows).contains("No microphone found"))
+        #expect(missing.logLine.hasPrefix("mic unavailable reason=noMicrophone "))
+
+        let inUse = MicrophoneCircumstances(lidClosed: nil, defaultInputIsBuiltIn: nil, deviceInUse: true)
+        #expect(inUse.message(preferredLanguages: ["pt-BR"], on: .windows).contains("modo exclusivo"))
+        #expect(inUse.message(preferredLanguages: ["en-US"], on: .windows).contains("exclusive mode"))
+        #expect(inUse.logLine.hasPrefix("mic unavailable reason=deviceInUse "))
+
+        let muted = MicrophoneCircumstances(lidClosed: nil, defaultInputIsBuiltIn: nil, muted: true)
+        #expect(muted.message(preferredLanguages: ["pt-BR"], on: .windows).contains("mudo"))
+        #expect(muted.message(preferredLanguages: ["en-US"], on: .windows).contains("muted"))
+        #expect(muted.logLine.hasPrefix("mic unavailable reason=muted "))
+    }
 }
 
+#if canImport(VersaillesMac)
 @MainActor
 @Suite(.timeLimit(.minutes(5))) struct MicrophoneFailureCauseTests {
     private let lidClosed = MicrophoneCircumstances(lidClosed: true, defaultInputIsBuiltIn: true)
@@ -184,3 +213,4 @@ private actor CauseCoordinatorFake: InvocationTurnCoordinating {
     func runTurn(transcript: Transcript) async {}
     func interrupt() async {}
 }
+#endif

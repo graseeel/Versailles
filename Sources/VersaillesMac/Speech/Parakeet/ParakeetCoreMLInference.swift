@@ -16,14 +16,6 @@ protocol ParakeetRuntime: Sendable {
     func readAhead(_ window: [Float], words: PersonalWords, progress: ParakeetProgress) async throws
 }
 
-/// What was read in an utterance. `wordMarks`: the samples where each word starts and then where the last one ends, or
-/// none when nobody says.
-struct ParakeetReading: Sendable {
-    var text: String
-    var confidence: Double?
-    var wordMarks: [Int] = []
-}
-
 extension ParakeetRuntime {
     func read(_ samples: [Float]) async throws -> ParakeetReading {
         let (text, confidence) = try await transcribe(samples)
@@ -401,7 +393,7 @@ private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
 
     func read(_ input: [Float], words: PersonalWords, progress: ParakeetProgress) async throws -> ParakeetReading {
         guard !input.isEmpty else { return ParakeetReading(text: "") }
-        let samples = input.count < 16_000 ? input + Array(repeating: 0, count: 16_000 - input.count) : input
+        let samples = ParakeetReading.filledToOneSecond(input)
         var state = try DecoderState()
         let list = list(words)
         if let carried: ParakeetCarriedState = progress.resume(by: .init(load: loadID, words: words), over: samples) {

@@ -425,7 +425,14 @@ actor FakeStepGate: StepGate {
 
 // MARK: - Fake StepExecutor
 
+extension FakeStepExecutor: ChangingText {
+    nonisolated var isChangingText: Bool { changing.value }
+    nonisolated func resultWasRead() {}
+}
+
 actor FakeStepExecutor: StepExecutor {
+    /// A text being typed over another: a turn that is cancelled then is waited for to its end.
+    nonisolated let changing = Box(false)
     private(set) var executedSteps: [ActionStep] = []
     private(set) var maxConcurrentExecutions = 0
     private(set) var currentConcurrentExecutions = 0
@@ -617,8 +624,13 @@ actor LoopFakeOverlay: Overlay {
         confirmationBehavior = behavior
     }
 
+    private var whileShowing: (@Sendable (AgentState) async -> Void)?
+    /// Runs while a state is being drawn, on the task that draws it.
+    func onShow(_ hook: @escaping @Sendable (AgentState) async -> Void) { whileShowing = hook }
+
     func show(state: AgentState, detail: String?) async {
         states.append((state, detail))
+        await whileShowing?(state)
     }
 
     func showAnswer(_ text: String, isComplete: Bool) async {
@@ -800,7 +812,8 @@ struct LoopTestHarness {
         newItemMenuProbe: (any NewItemMenuProbing)? = nil,
         recentRequest: RecentRequest = RecentRequest(),
         gateContextEnrichmentProvider: (any StepGateContextEnrichmentProvider)? = nil,
-        clipboardChanges: (@Sendable () -> Int)? = nil
+        clipboardChanges: (@Sendable () -> Int)? = nil,
+        system: HostSystem = .mac
     ) {
         let (activityStream, activityContinuation) = AsyncStream.makeStream(
             of: UserInputEvent.self,
@@ -837,6 +850,7 @@ struct LoopTestHarness {
                 clipboardChanges: clipboardChanges
             ),
             configuration: configuration,
+            system: system,
             timeSource: time.source
         )
     }
@@ -953,6 +967,10 @@ final class ManualTimeSource: @unchecked Sendable {
             cancelled?.continuation.resume(throwing: CancellationError())
         }
     }
+
+    /// Moves time forward and wakes nobody: the time has passed and what waits for it has not run yet, as on a busy
+    /// computer or one just woken. `advance(by: .zero)` then wakes it.
+    func jump(by duration: Duration) { lock.withLock { offset += duration } }
 
     /// Moves time forward and wakes everything that is due.
     func advance(by duration: Duration) {

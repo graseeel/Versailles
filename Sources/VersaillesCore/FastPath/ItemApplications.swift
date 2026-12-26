@@ -43,21 +43,51 @@ public enum ItemApplications {
     /// The kinds whose new item is an empty page of text, where the words are typed at once.
     public static let pagesOfText: Set<NewItemKind> = [.note, .document, .file]
 
-    /// The identifiers of the applications that make `kind`, in the order they are tried.
-    public static func makers(of kind: NewItemKind) -> [String] {
-        standard.filter { $0.kinds.contains(kind) }.map(\.bundleID)
+    /// The applications that make each kind on Windows, by the name of their executable file, as `KnownApplications`
+    /// names the terminals and browsers there. In the order they are tried when none is open: a document goes to Word or
+    /// to LibreOffice and only then to Notepad, a sheet to Excel or LibreOffice, a presentation to PowerPoint or
+    /// LibreOffice, and a note to Notepad: the notes application that is already open goes first (the caller looks at the
+    /// open ones before this table), and among those OneNote and Sticky Notes come before Evernote, Notion and Obsidian.
+    public static let windowsStandard: [ItemApplication] = [
+        ItemApplication("winword.exe", [.document, .file]),
+        ItemApplication("excel.exe", [.spreadsheet]),
+        ItemApplication("powerpnt.exe", [.presentation]),
+        ItemApplication("soffice.exe", [.document, .file, .spreadsheet, .presentation]),
+        ItemApplication("notepad.exe", [.note, .document, .file]),
+        ItemApplication("onenote.exe", [.note]),
+        ItemApplication("microsoft.notes.exe", [.note]),
+        ItemApplication("evernote.exe", [.note]),
+        ItemApplication("notion.exe", [.note]),
+        ItemApplication("obsidian.exe", [.note]),
+    ]
+
+    /// The table of `system`: the Mac's identifiers there, the executables of Windows here.
+    public static func table(on system: HostSystem) -> [ItemApplication] {
+        system == .windows ? windowsStandard : standard
     }
 
-    /// What `bundleID` makes, by the table; empty for an application that is not in it.
-    public static func kinds(madeBy bundleID: String?) -> Set<NewItemKind> {
+    /// The identifiers of the applications that make `kind`, in the order they are tried.
+    public static func makers(of kind: NewItemKind, on system: HostSystem = .current) -> [String] {
+        table(on: system).filter { $0.kinds.contains(kind) }.map(\.bundleID)
+    }
+
+    /// What `bundleID` makes, by the table; empty for an application that is not in it. On Windows the identifier is a
+    /// path and the row is its executable, which a path says by itself on any machine.
+    public static func kinds(madeBy bundleID: String?, on system: HostSystem = .current) -> Set<NewItemKind> {
         guard let bundleID else { return [] }
+        let lowered = bundleID.lowercased()
+        if system == .windows || lowered.contains("\\") || lowered.hasSuffix(".exe"),
+           let stem = KnownApplications.executableName(lowered, on: .windows),
+           let row = windowsStandard.first(where: { $0.bundleID == stem + ".exe" }) {
+            return row.kinds
+        }
         return standard.first { $0.bundleID.caseInsensitiveCompare(bundleID) == .orderedSame }?.kinds ?? []
     }
 
     /// Applications known to make none of these with Command-N, whatever their menu says or does not: a window, a tab or
     /// a line of commands is all they have.
     public static func makesNone(_ bundleID: String?) -> Bool {
-        bundleID == CommandGrammar.fileManagerBundleID || KnownApplications.isBrowser(bundleID)
+        KnownApplications.isFileManager(bundleID) || KnownApplications.isBrowser(bundleID)
             || KnownApplications.runsCommands(bundleID) || KnownApplications.isPasswordManager(bundleID)
     }
 
@@ -93,9 +123,12 @@ public enum ItemApplications {
 
     /// Whether the application says it makes `kind`: the table has it, or its menu names it. A menu read with no Command-N and
     /// one that did not answer both say nothing.
-    public static func says(_ kind: NewItemKind, by bundleID: String?, menuItem: String?, isMail: Bool = false) -> Bool {
-        if kinds(madeBy: bundleID).contains(kind) { return true }
-        if isMail, kind == .message, let bundleID, mailApplications.contains(bundleID.lowercased()) { return true }
+    public static func says(
+        _ kind: NewItemKind, by bundleID: String?, menuItem: String?, isMail: Bool = false, on system: HostSystem = .current
+    ) -> Bool {
+        if kinds(madeBy: bundleID, on: system).contains(kind) { return true }
+        if isMail, kind == .message, let bundleID,
+           mailApplications.contains(bundleID.lowercased()) || KnownApplications.isMailOfWindows(bundleID) { return true }
         return menuItem.map { names(kind, in: TextNormalizer.words(TextNormalizer.normalize($0))) } ?? false
     }
 
@@ -116,11 +149,13 @@ public enum ItemApplications {
     /// A title that names another thing, known here ("Nova janela") or not ("New Playlist"), is of another thing. One that
     /// names nothing ("Novo…"), or no title at all, leaves it to what the application is known for; of one nobody knows,
     /// the shortcut is tried. For the kinds of `needsSaying` this is only of an application the person pointed at.
-    public static func isMade(_ kind: NewItemKind, by bundleID: String?, menuItem: String?, isMail: Bool = false) -> Bool {
+    public static func isMade(
+        _ kind: NewItemKind, by bundleID: String?, menuItem: String?, isMail: Bool = false, on system: HostSystem = .current
+    ) -> Bool {
         guard kinds.contains(kind) || kind == .message && isMail else {
             return menuItem.map { NewItemKind.menuItemTitleMatches($0, requested: kind) } ?? true
         }
-        let known = kinds(madeBy: bundleID)
+        let known = kinds(madeBy: bundleID, on: system)
         if known.contains(kind) { return true }
         let words = menuItem.map { TextNormalizer.words(TextNormalizer.normalize($0)) } ?? []
         if names(kind, in: words) { return true }
@@ -164,9 +199,17 @@ public enum ItemApplications {
 
     /// What is made in a place said by what it keeps: "nas notas", "no bloco de notas", "in my notes". "Na nota" is the one
     /// there is. `name`: normalized.
-    public static func kind(keptIn name: String) -> NewItemKind? { places.contains(name) ? .note : nil }
+    public static func kind(keptIn name: String, on system: HostSystem = .current) -> NewItemKind? {
+        places.contains(name) || system == .windows && windowsPlaces.contains(name) ? .note : nil
+    }
 
-    private static let places: Set<String> = ["notas", "bloco de notas", "app de notas", "aplicativo de notas", "notes", "notes app"]
+    private static let places: Set<String> = [
+        "notas", "bloco de notas", "app de notas", "aplicativo de notas", "notes", "notes app",
+    ]
+
+    private static let windowsPlaces: Set<String> = [
+        "notas autoadesivas", "sticky notes",
+    ]
 
     /// Whether `text` asks for an e-mail, and not for any message.
     public static func asksForMail(_ text: String) -> Bool {

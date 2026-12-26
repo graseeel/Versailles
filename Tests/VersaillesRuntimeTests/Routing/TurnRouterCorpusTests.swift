@@ -14,7 +14,7 @@ import VersaillesTestSupport
     let cases = try RoutingFixtures.loadCorpus()
     #expect(cases.count == 262, "corpus mudou: \(cases.count) casos (esperado 262)")
 
-    let router = TurnRouterEngine() // local-only: no decision provider, no generator
+    let router = TurnRouterEngine(fastPath: FastPathEngine(system: .mac)) // local-only: no decision provider, no generator, the Mac's grammar
 
     var failures: [String] = []
     for (index, c) in cases.enumerated() {

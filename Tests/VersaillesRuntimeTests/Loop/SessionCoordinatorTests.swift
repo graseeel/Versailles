@@ -247,12 +247,53 @@ struct SessionCoordinatorTests {
 
         let executed = await executor.executedSteps.count
         #expect(executed >= 1 && executed < 10)
-        // The terminal notice now speaks from a bounded detached cleanup (L-R4-2, rodada 5):
-        // wait for it instead of requiring it to have landed before `runTurn` returned.
         let spokeLimit = await waitUntil(timeout: .seconds(2).ceilingOnCI) {
             await harness.voice.spokenTexts.contains { $0.contains(appText("limite de tempo", "time limit")) }
         }
         #expect(spokeLimit)
+        #expect(await harness.coordinator.state == .idle)
+        await harness.coordinator.stop()
+    }
+
+    /// Where a turn looks at the time by itself.
+    enum OwnLook: CaseIterable { case beforeTheAnswer, beforeAStep, afterAnAnswer }
+
+    /// A busy computer, or one just woken: the turn sees its time is up before the alarm set for it has run, and the
+    /// alarm then rings while the person is being told. The limit has one ending.
+    @Test("a limit the turn saw before its alarm is told once", arguments: OwnLook.allCases)
+    func limitSeenBeforeTheAlarm(_ look: OwnLook) async {
+        let time = ManualTimeSource()
+        let pass: @Sendable () async -> Void = {
+            await time.waitForSleepers()
+            time.jump(by: SessionCoordinatorConfiguration().turnTimeLimit + .seconds(1))
+        }
+        let step = LoopTestFixtures.step(.wait(milliseconds: 1))
+        let router = FakeTurnRouter { _, _ in
+            if look != .afterAnAnswer { await pass() }
+            if look == .beforeAStep { return .local(steps: [step]) }
+            return .planner(stream: makePlannedStream([.action(step)]))
+        }
+        let gate = FakeStepGate { _, _ in
+            if look == .afterAnAnswer { await pass() }
+            return .allow
+        }
+        // The notice lasts, so that the alarm can ring in the middle of it.
+        let voice = FakeVoiceIO(speakDelay: .seconds(5), waitClock: time.source)
+        let overlay = LoopFakeOverlay()
+        let harness = LoopTestHarness(time: time, router: router, gate: gate, voice: voice, overlay: overlay)
+        let notice = appText("Atingi o limite de tempo deste turno.", "I reached the time limit for this request.")
+
+        let turn = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("tarefa demorada")) }
+        #expect(await waitUntil { await !voice.spokenTexts.isEmpty })
+        time.advance(by: .zero)
+        time.advance(by: .seconds(5))
+        await turn.value
+        #expect(await waitUntil { await harness.observer.endCount >= 1 })
+        for _ in 0..<200 { await Task.yield() }
+
+        #expect(await voice.spokenTexts == [notice])
+        #expect(await overlay.states.filter { $0.0 == .error }.map(\.1) == [notice])
+        #expect(await harness.observer.endCount == 1)
         #expect(await harness.coordinator.state == .idle)
         await harness.coordinator.stop()
     }
@@ -767,6 +808,28 @@ struct SessionCoordinatorTests {
 
         await collector.stop()
         await harness.coordinator.stop()
+    }
+
+    @Test("A request made while the last failure is read aloud takes its words off the pill")
+    func requestOverASpokenFailure() async {
+        // The clock never moves: the failure is read until something stops it.
+        let voice = FakeVoiceIO(speakDelay: .seconds(60), waitClock: ManualTimeSource().source)
+        // Nothing was done, so the session never left its thinking.
+        let harness = LoopTestHarness(router: FakeTurnRouter { _, _ in
+            .planner(stream: makePlannedStream([.control(.cannot("Não encontrei esse botão."))]))
+        }, voice: voice)
+
+        await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("clica no botão"))
+        #expect(await waitUntil { await harness.coordinator.isReadingAloud })
+        #expect(await harness.coordinator.state == .thinking)
+        let before = await harness.overlay.states
+        #expect(before.last?.0 == .error)
+
+        await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("clica no outro"))
+        #expect(await waitUntil { await harness.overlay.states.dropFirst(before.count).contains { $0.0 == .thinking && $0.1 == nil } })
+        await harness.coordinator.stop()
+        // The voice lets go a moment after it is told to.
+        #expect(await waitUntil { await !harness.coordinator.isReadingAloud })
     }
 
     @Test("Barge-in with unrelated utterance cancels pending confirmation and runs new turn")

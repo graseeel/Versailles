@@ -16,7 +16,7 @@ struct RequestHintsTests {
 
     private static let clock = "Now it is Thursday 2026-12-24, 14:05, America/Sao_Paulo, UTC-3."
 
-    private func note(_ request: String) -> String? { RequestHints.note(for: request, now: Self.now, calendar: Self.calendar) }
+    private func note(_ request: String) -> String? { RequestHints.note(for: request, on: .mac, now: Self.now, calendar: Self.calendar) }
 
     @Test("Copying", arguments: ["copia o título", "Copie esse parágrafo.", "copia o link", "copy the headline"])
     func copying(_ request: String) { #expect(note(request)?.contains("cmd+c copies only what is selected") == true) }
@@ -139,7 +139,7 @@ struct RequestHintsTests {
     func hourOfAnotherPlace() {
         #expect(note("que horas são em Lisboa e em Nova York")?.hasSuffix("The hour of another place is Thursday 17:05 UTC plus its own offset today.") == true)
         // Already tomorrow in UTC.
-        let night = RequestHints.note(for: "what time is it in Tokyo and in Paris", now: Self.now.addingTimeInterval(9 * 3600), calendar: Self.calendar)
+        let night = RequestHints.note(for: "what time is it in Tokyo and in Paris", on: .mac, now: Self.now.addingTimeInterval(9 * 3600), calendar: Self.calendar)
         #expect(night?.contains("Thursday 2026-12-24, 23:05, America/Sao_Paulo") == true && night?.contains("is Friday 02:05 UTC") == true)
     }
 
@@ -165,7 +165,7 @@ struct RequestHintsTests {
         func clock(_ zone: String, _ kind: Calendar.Identifier = .gregorian) -> String? {
             var calendar = Calendar(identifier: kind)
             calendar.timeZone = TimeZone(identifier: zone) ?? .gmt
-            return RequestHints.note(for: "que horas são", now: Self.now, calendar: calendar)
+            return RequestHints.note(for: "que horas são", on: .mac, now: Self.now, calendar: calendar)
         }
         #expect(clock("Asia/Kolkata")?.hasPrefix("Now it is Thursday 2026-12-24, 22:35, Asia/Kolkata, UTC+5:30.") == true)
         #expect(clock("America/St_Johns")?.hasPrefix("Now it is Thursday 2026-12-24, 13:35, America/St_Johns, UTC-3:30.") == true)

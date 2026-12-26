@@ -1,12 +1,15 @@
+#if canImport(CoreAudio)
 import AudioToolbox
 import CoreAudio
+#endif
 import Foundation
 
 /// Where this Mac's sound comes out, as far as the microphone is concerned. Property reads only.
 struct SystemOutput: Equatable, Sendable {
-    var device: AudioObjectID
+    /// A number of its own for each device.
+    var device: UInt32
     /// The default microphone: the way from the loudspeaker to it is what an echo canceller learns.
-    var input: AudioObjectID?
+    var input: UInt32?
     /// In the person's ears: the microphone does not hear it.
     var isHeadphones: Bool
     /// The volume as a linear factor, 0 when muted; nil when the device does not say it in decibels.
@@ -18,6 +21,14 @@ struct SystemOutput: Equatable, Sendable {
     /// The loudspeaker of the Mac itself: nothing on the way holds the sound back.
     var isInside = false
 
+    /// Muted, or with the slider at zero. Not when it also says that it still plays there, as some USB loudspeakers do.
+    static func isSilent(isMuted: Bool, slider: Float?, decibels: Float?) -> Bool {
+        isMuted || slider == 0 && (decibels ?? -.infinity) <= -60
+    }
+}
+
+#if canImport(CoreAudio)
+extension SystemOutput {
     static func current() -> SystemOutput? {
         guard let device = device(kAudioHardwarePropertyDefaultOutputDevice) else { return nil }
         let transport = transport(of: device)
@@ -104,11 +115,6 @@ struct SystemOutput: Equatable, Sendable {
         return isSilent(isMuted: number(device, kAudioDevicePropertyMute, output, UInt32(0)) == 1,
                         slider: number(device, kAudioDevicePropertyVolumeScalar, output, Float32(0)),
                         decibels: number(device, kAudioDevicePropertyVolumeDecibels, output, Float32(0)))
-    }
-
-    /// Muted, or with the slider at zero. Not when it also says that it still plays there, as some USB loudspeakers do.
-    static func isSilent(isMuted: Bool, slider: Float?, decibels: Float?) -> Bool {
-        isMuted || slider == 0 && (decibels ?? -.infinity) <= -60
     }
 
     /// How long the default microphone says a sound takes to come out of it: the device and its stream.
@@ -243,3 +249,4 @@ final class SystemOutputWatch: @unchecked Sendable {
         listening = []
     }
 }
+#endif

@@ -101,10 +101,26 @@ public final class WakeController {
         public var recognizerRetries: [Duration]
 
         public init(
-            makeAudio: @escaping @Sendable () -> any WakeAudioSource = { WakeEngineAudioSource() },
-            makeRecognizer: @escaping @Sendable () -> any WakeRecognizer = { AppleWakeRecognizer() },
+            makeAudio: @escaping @Sendable () -> any WakeAudioSource = {
+                #if os(Windows)
+                WindowsWakeAudioSource()
+                #else
+                WakeEngineAudioSource()
+                #endif
+            },
+            makeRecognizer: @escaping @Sendable () -> any WakeRecognizer = {
+                #if os(Windows)
+                WindowsWakeRecognizer.live() ?? WindowsWakeRecognizer(provider: MissingOnDeviceSpeech())
+                #else
+                AppleWakeRecognizer()
+                #endif
+            },
             unavailability: @escaping @Sendable (String) async -> WakeUnavailability? = {
+                #if os(Windows)
+                await WindowsWakeRecognizer.unavailability(locale: $0)
+                #else
                 await AppleWakeRecognizer.unavailability(locale: $0)
+                #endif
             },
             requestMicrophoneOpened: @escaping @Sendable () async -> Void,
             assistantIsSpeaking: @escaping @Sendable () async -> Bool,
@@ -120,7 +136,11 @@ public final class WakeController {
             tail: MicrophoneTail? = nil,
             bridgeLimit: Duration = .milliseconds(700),
             download: @escaping @Sendable (String, @escaping @Sendable (Double) -> Void) async throws -> Void = {
+                #if os(Windows)
+                try await WindowsWakeRecognizer.download(locale: $0, progress: $1)
+                #else
                 try await AppleWakeRecognizer.download(locale: $0, progress: $1)
+                #endif
             },
             knownVoiceLevel: @escaping @Sendable () -> Float? = { nil },
             recognizerRetries: [Duration] = [.seconds(5), .seconds(30), .seconds(120)]
@@ -425,6 +445,7 @@ public final class WakeController {
     /// How the listening is, for a report of the person's. Reads only.
     public func report() async -> FailureReportVoice {
         let levels = await listener?.levels
+        #if canImport(CoreAudio)
         let microphone = MicrophoneInUse.current()
         var model = FailureReportVoice.AppleModel.unsupported
         if #available(macOS 26, *) { model = await AppleSpeechInventory.system.reported(ofBCP47: WakeSettings.recognizerLocale()) }
@@ -432,6 +453,11 @@ public final class WakeController {
             appleModel: model, recognizerFailures: recognizerFailures, noise: levels?.gate.floor, minimum: levels?.gate.onset,
             loudestVoice: levels?.loudestVoice, microphone: microphone?.kind, sampleRate: microphone?.sampleRate,
             channels: microphone?.channels)
+        #else
+        return FailureReportVoice(
+            appleModel: nil, recognizerFailures: recognizerFailures, noise: levels?.gate.floor, minimum: levels?.gate.onset,
+            loudestVoice: levels?.loudestVoice)
+        #endif
     }
 
     // MARK: - The speech model
@@ -1091,6 +1117,11 @@ public final class WakeController {
             if !requestRunning { rested() }
         }
     }
+
+    #if os(Windows)
+    /// Everything asked so far is done: a listener that was on its way is there, or is not coming.
+    func settled() async { await commands?.value }
+    #endif
 
     /// Waits for the commands given so far (tests).
     func settleForTesting() async {

@@ -1,5 +1,9 @@
 import Testing
+#if canImport(VersaillesMac)
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 
 @Suite("Audio: somebody near the Mac, or what was left of a song")
 struct NearbyVoiceTests {

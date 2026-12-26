@@ -13,7 +13,7 @@ struct EditingInAFieldTests {
         let field = ScreenElement(id: ElementID(rawValue: "f"), role: role, rawRole: role == .textArea ? "AXTextArea" : "AXOther", subrole: secure ? "AXSecureTextField" : nil,
                                   label: label, value: "bom dia ❤️", frame: Rect(x: 100, y: 100, width: 400, height: 60), isFocused: true, app: app)
         let state: TaintState = reasons.isEmpty ? .clean : .contaminated(since: Date(timeIntervalSince1970: 0), reasons: reasons)
-        let gate = SafetyStepGate(taintTracker: TaintTracker(initialState: state), preferencesStore: InMemoryConfirmationPreferencesStore())
+        let gate = SafetyStepGate(taintTracker: TaintTracker(initialState: state), preferencesStore: InMemoryConfirmationPreferencesStore(), system: .mac)
         return await gate.evaluate(
             step: LoopTestFixtures.step(try #require(Action(line: "press \(keys)")), origin: origin),
             context: StepGateContext(

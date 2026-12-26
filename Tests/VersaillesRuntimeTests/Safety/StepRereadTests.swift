@@ -13,7 +13,7 @@ struct StepRereadTests {
     private static func ask(_ action: Action, on screen: StepScreen, _ prepare: (FakeAccessibilityReader) -> Void = { _ in }) async -> (again: StepReread?, asked: [String]) {
         let reader = FakeAccessibilityReader()
         prepare(reader)
-        let again = await StepReread.of(action, on: screen.snapshot, with: reader)
+        let again = await StepReread.of(action, on: screen.snapshot, with: reader, of: screen.system)
         return (again, reader.elementsAskedAgain().map(\.rawValue))
     }
 
@@ -55,6 +55,25 @@ struct StepRereadTests {
         }
     }
 
+    // MARK: Whether it has a bin to go to
+
+    @Test("only a step that deletes asks whether there is a bin, and only a place with none is told")
+    func noBin() async {
+        let files = AppRef(bundleID: #"c:\windows\explorer.exe"#, name: "explorer", pid: 9)
+        let row = ScreenElement(id: Self.id("row"), role: .row, rawRole: "AXRow", label: "Contas.xlsx", isFocused: true, isSelected: true, app: files)
+        let screen = AccessibilitySnapshot(app: files, windowTitle: "Documentos", elements: [row], capturedAt: Date(timeIntervalSince1970: 0), focusedElement: row.id)
+        for (action, deletes) in [
+            (Action.pressing("forward-delete"), true), (.pressing("cmd+d"), true), (.pressing("cmd+delete"), true), (.on("row", "Excluir"), true),
+            (.pressing("f2"), false), (.pressing("cmd+c"), false), (.on("row"), false), (.typeText(text: "a", into: .focused), false),
+        ] {
+            for hasNoBin in [true, false] {
+                let reader = LiveTreeAccessibilityReader(app: files, nodes: [])
+                reader.withState { $0.hasNoBin = hasNoBin }
+                #expect(await StepReread.of(action, on: screen, with: reader, of: .windows) == (deletes && hasNoBin ? StepReread(hasNoBin: true) : nil), "\(action)")
+            }
+        }
+    }
+
     // MARK: What is selected
 
     private static func note(_ value: String? = "Era uma vez") -> StepScreen {
@@ -92,23 +111,30 @@ struct StepRereadTests {
         }
     }
 
-    @Test("the list that takes the key, for a key that deletes and nowhere in a page")
-    func items() async {
-        func list(_ focus: String, inPage: Bool = false) -> StepScreen {
-            let nodes = [StepScreen.group("list", "AXTable", [StepScreen.group("row", "AXRow", [StepScreen.group("cell", "AXCell", [])])])].map { node in
-                node.with { list in
-                    if focus == "list" { list.isFocused = true } else if focus == "row" { list.kids[0].isFocused = true } else { list.kids[0].kids[0].isFocused = true }
-                }
+    /// The files of a window, with the focus on one of the parts of the list.
+    private static func files(_ focus: String, inPage: Bool = false, on system: HostSystem) -> StepScreen {
+        let nodes = [StepScreen.group("list", "AXTable", [StepScreen.group("row", "AXRow", [StepScreen.group("cell", "AXCell", [])])])].map { node in
+            node.with { list in
+                if focus == "list" { list.isFocused = true } else if focus == "row" { list.kids[0].isFocused = true } else { list.kids[0].kids[0].isFocused = true }
             }
-            return inPage ? StepScreen.page(nodes) : StepScreen(app: StepScreen.finder, title: "Documentos", nodes: nodes)
         }
+        let screen = inPage ? StepScreen.page(nodes) : StepScreen(app: system == .mac ? StepScreen.finder : StepScreen.explorer, title: "Documentos", nodes: nodes)
+        return screen.with { $0.system = system }
+    }
+
+    @Test("the list that takes the key, for a key that deletes and nowhere in a page", arguments: HostSystem.allCases)
+    func items(_ system: HostSystem) async {
         let told: (FakeAccessibilityReader) -> Void = { $0.setSelection(.items(5, first: "convite.png"), in: Self.id("list")) }
+        func list(_ focus: String, inPage: Bool = false) -> StepScreen { Self.files(focus, inPage: inPage, on: system) }
+        // On Windows Ctrl+D deletes a file as Del does. On the Mac it copies one, and takes the place of nothing.
+        let duplicates = ["cmd+d", "ctrl+d"]
         for focus in ["list", "row", "cell"] {
-            for keys in ["cmd+delete", "delete"] {
+            for keys in ["cmd+delete", "delete", "forward-delete"] + (system == .windows ? duplicates : []) {
                 let (again, asked) = await Self.ask(.pressing(keys), on: list(focus), told)
                 #expect(again?.selectedItems == .init(count: 5, firstName: "convite.png", isNameHidden: true) && asked == ["list"], "\(focus)")
             }
-            for screen in [(list(focus), Action.pressing("return")), (list(focus), .typeText(text: "a", into: nil)), (list(focus, inPage: true), .pressing("delete"))] {
+            let others = [(list(focus), Action.pressing("return")), (list(focus), .typeText(text: "a", into: nil)), (list(focus, inPage: true), .pressing("delete"))]
+            for screen in others + duplicates.map({ (list(focus, inPage: system == .windows), .pressing($0)) }) {
                 let (again, asked) = await Self.ask(screen.1, on: screen.0, told)
                 #expect(again == nil && asked.isEmpty)
             }

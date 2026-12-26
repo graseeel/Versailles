@@ -29,6 +29,15 @@ public protocol TabSearchSurface: Sendable {
     func rows(listedWith field: TabSearchFocus, in app: AppRef) async -> [String]?
     func windowTitle(of app: AppRef) async -> String?
     func send(_ primitive: InputPrimitive) async throws
+    /// The search is over, however it ended: what it changed in the app's own list goes back to how it was.
+    func putBack(in app: AppRef) async
+    /// Returns once what the search showed has left the screen and the keys go to the window again.
+    func leaves(_ app: AppRef) async
+}
+
+public extension TabSearchSurface {
+    func putBack(in app: AppRef) async {}
+    func leaves(_ app: AppRef) async {}
 }
 
 /// How one search of the open tabs ended, for the log: counts, time and a tag, never a title or a name.
@@ -44,7 +53,7 @@ public struct TabSearchReport: Hashable, Sendable {
         case unconfirmed
         /// The list was read and no title answers to the name.
         case notFound
-        /// A close, and tabs with different titles answer alike.
+        /// Tabs with different titles answer alike: a close, or on Windows a change of tab.
         case ambiguous
         /// The search could not be used: no menu item, no field, no list, the focus gone, or a key refused.
         case noMenu, noField, noList, focusLost, inputFailed
@@ -84,6 +93,8 @@ public struct TabSearch: Sendable {
     static let listQuiet = Duration.milliseconds(60)
     /// A list that keeps what it had may not have been narrowed yet.
     static let unchangedQuiet = Duration.milliseconds(250)
+    /// On Windows, rows that do not answer to the name say that it was not: a browser that just opened takes this long at most.
+    static let wholeListLimit = Duration.milliseconds(1_500)
     static let confirmLimit = Duration.milliseconds(700)
     /// A change of tab waits this long for the title: a sleeping tab loads before it names itself.
     static let lateTitleLimit = Duration.milliseconds(2_500)
@@ -94,6 +105,7 @@ public struct TabSearch: Sendable {
     public var surface: any TabSearchSurface
     public var onReport: (@Sendable (TabSearchReport) -> Void)?
     var clock: RouterClock = .continuous
+    var system: HostSystem = .current
 
     public init(menu: any MenuCommandPressing, surface: any TabSearchSurface,
                 onReport: (@Sendable (TabSearchReport) -> Void)? = nil) {
@@ -114,11 +126,15 @@ public struct TabSearch: Sendable {
             report.end = try await search(name: name, query: query, closing: closing, in: app, only: only,
                                           field: &field, report: &report)
         } catch {
+            await putBack(in: app)
             if let field { await dismiss(field, in: app) }
+            await leaves(app)
             throw error
         }
+        await putBack(in: app)
         // Left open: nothing was chosen, the search could not be used, or Return did not take.
         if let field, report.end != .switched { await dismiss(field, in: app) }
+        await leaves(app)
         let spent = (clock.now() - started).components
         report.milliseconds = Int(spent.seconds * 1000 + spent.attoseconds / 1_000_000_000_000_000)
         onReport?(report)
@@ -172,7 +188,7 @@ public struct TabSearch: Sendable {
             if wasOpen { try await send(.press(Self.key("a", [.command]))) }
             try await send(.typeText(query))
 
-            guard let narrowed = try await settled(from: list, field: opened, in: app) else { return .focusLost }
+            guard let narrowed = try await settled(from: list, name: name, field: opened, in: app) else { return .focusLost }
             report.rows = narrowed.count
             let scored = narrowed.map { only?($0) == false ? 0 : TabStrip.score(title: $0, name: name) }
             let best = scored.max() ?? 0
@@ -180,9 +196,12 @@ public struct TabSearch: Sendable {
             let answering = narrowed.indices.filter { scored[$0] == best }
             report.matched = answering.count
             // A page that only mentions the name does not go before the one that has it.
-            let index = answering.first { Self.isTitle(narrowed[$0], of: name) } ?? first
+            let titled = answering.filter { Self.isTitle(narrowed[$0], of: name) }
+            let index = titled.first ?? first
             let chosen = narrowed[index]
-            if closing, Set(answering.map { Self.comparable(narrowed[$0]) }).count > 1 { return .ambiguous }
+            // On the Mac a change of tab takes the first; on Windows, where two that differ answer, the person says which.
+            let choices = closing || titled.isEmpty ? answering : titled
+            if closing || system == .windows, Set(choices.map { Self.comparable(narrowed[$0]) }).count > 1 { return .ambiguous }
 
             // The same title as the tab in front: Return would leave the window as it is, and nothing would confirm it.
             if let page, !Self.comparable(page).isEmpty, Self.comparable(page) == Self.comparable(chosen) { return .alreadyInFront }
@@ -194,7 +213,7 @@ public struct TabSearch: Sendable {
                 try await clock.sleep(Self.step)
             }
             guard let now = await surface.rows(listedWith: opened, in: app), await surface.isInFront(app),
-                  now.contains(chosen) else { return .focusLost }
+                  now.contains(chosen), system == .mac || now.indices.contains(index) && now[index] == chosen else { return .focusLost }
             try await send(.press(Self.key("return")))
             return try await isInFront(chosen, field: opened, closing: closing, in: app) ? .switched : .unconfirmed
         } catch is CancellationError {
@@ -208,7 +227,7 @@ public struct TabSearch: Sendable {
 
     /// The list after the name was typed: changed and quiet, or the same for long enough. Nil when the field lost
     /// the focus.
-    private func settled(from old: [String], field: TabSearchFocus, in app: AppRef) async throws -> [String]? {
+    private func settled(from old: [String], name: [String], field: TabSearchFocus, in app: AppRef) async throws -> [String]? {
         let typed = clock.now()
         var last = old
         var changed = typed
@@ -220,6 +239,8 @@ public struct TabSearch: Sendable {
                 last = rows
                 changed = now
             }
+            if system == .windows, last == old, now - typed < Self.wholeListLimit,
+               !last.allSatisfy({ TabStrip.score(title: $0, name: name) > 0 }) { continue }
             if now - changed >= (last == old ? Self.unchangedQuiet : Self.listQuiet) { return last }
             if now - typed >= Self.listLimit { return last }
         }
@@ -254,6 +275,15 @@ public struct TabSearch: Sendable {
     private func send(_ primitive: InputPrimitive) async throws {
         try Task.checkCancellation()
         try await surface.send(primitive)
+    }
+
+    /// Runs apart from the request, which may be cancelled by now.
+    private func putBack(in app: AppRef) async {
+        await Task.detached { [surface] in await surface.putBack(in: app) }.value
+    }
+
+    private func leaves(_ app: AppRef) async {
+        await Task.detached { [surface] in await surface.leaves(app) }.value
     }
 
     /// Escape, and once more for a field whose first one only empties it. Runs apart from the request, which may
@@ -376,7 +406,7 @@ extension TurnRouterEngine {
             if let site, !closing { return steps(.openURL(site)) }
             return say(SpokenMessages.tabNotFound(name: name, said: transcript.text))
         case .ambiguous:
-            return say(SpokenMessages.tabAmbiguous(name: name, said: transcript.text))
+            return say(SpokenMessages.tabAmbiguous(name: name, said: transcript.text, closing: closing))
         case .unconfirmed:
             return say(closing ? SpokenMessages.tabNotConfirmed() : SpokenMessages.tabSwitchNotConfirmed())
         case .noMenu, .noField, .noList, .focusLost, .inputFailed:

@@ -12,7 +12,7 @@ struct FastPathInstalledAppResolutionTests {
     ])
 
     @Test func openCommandUsesInstalledApplicationDisplayName() {
-        let engine = FastPathEngine(appResolver: catalog)
+        let engine = FastPathEngine(appResolver: catalog, system: .mac)
         let decision = evaluate("abre o arc", engine: engine)
         #expect(decision.route == .local)
         #expect(decision.actions == [.openApplication(name: "Arc")])
@@ -20,7 +20,7 @@ struct FastPathInstalledAppResolutionTests {
     }
 
     @Test func aliasesAndTyposResolveAgainstInstalledApplications() {
-        let engine = FastPathEngine(appResolver: catalog)
+        let engine = FastPathEngine(appResolver: catalog, system: .mac)
         #expect(evaluate("abre o chrome", engine: engine).actions == [.openApplication(name: "Google Chrome")])
         #expect(evaluate("open googel chrome", engine: engine).actions == [.openApplication(name: "Google Chrome")])
         #expect(evaluate("pode abrir a calculadora", engine: engine).actions == [.openApplication(name: "Calculadora")])
@@ -31,7 +31,7 @@ struct FastPathInstalledAppResolutionTests {
             InstalledApp(displayName: "Safari", bundleID: "com.apple.Safari", path: "/Applications/Safari.app"),
             InstalledApp(displayName: "Google Chrome", bundleID: "com.google.Chrome", path: "/Applications/Google Chrome.app"),
         ])
-        let engine = FastPathEngine(appResolver: safariCatalog)
+        let engine = FastPathEngine(appResolver: safariCatalog, system: .mac)
         #expect(evaluate("abre com.apple.Safari", engine: engine).actions == [.openApplication(name: "Safari")])
         #expect(evaluate("abre o chyrome", engine: engine).actions == [.openApplication(name: "Google Chrome")])
     }
@@ -40,7 +40,7 @@ struct FastPathInstalledAppResolutionTests {
         let catalog = InstalledAppsCatalog(initialApps: [
             InstalledApp(displayName: "Mail", bundleID: "test.other.mail", path: "/Applications/Mail.app"),
         ])
-        let engine = FastPathEngine(appResolver: catalog)
+        let engine = FastPathEngine(appResolver: catalog, system: .mac)
         // The alias is known but its app is not installed: not the legacy "Mail", and not a click either.
         let decision = evaluate("abre o correio", engine: engine)
         #expect(decision.actions.isEmpty)
@@ -52,7 +52,7 @@ struct FastPathInstalledAppResolutionTests {
             InstalledApp(displayName: "1Password", bundleID: "com.example.password", path: "/Applications/1Password.app"),
             InstalledApp(displayName: "Installer", bundleID: "com.example.pkg", path: "/Applications/Installer.app"),
         ])
-        let engine = FastPathEngine(appResolver: catalog)
+        let engine = FastPathEngine(appResolver: catalog, system: .mac)
         for command in ["abre o 1password", "abre o installer"] {
             let decision = evaluate(command, engine: engine)
             let action = try #require(decision.actions.first)
@@ -64,7 +64,7 @@ struct FastPathInstalledAppResolutionTests {
     }
 
     @Test func unknownApplicationIsSaidNotFound() {
-        let engine = FastPathEngine(appResolver: catalog)
+        let engine = FastPathEngine(appResolver: catalog, system: .mac)
         let decision = evaluate("abre o aplicativo inexistente", engine: engine)
         #expect(decision.route == .local)
         #expect(decision.actions.isEmpty)
@@ -78,7 +78,7 @@ struct FastPathInstalledAppResolutionTests {
     }
 
     @Test func otherLocalCommandsDoNotUseTheCatalog() throws {
-        let engine = FastPathEngine(appResolver: catalog)
+        let engine = FastPathEngine(appResolver: catalog, system: .mac)
         let decision = evaluate("fecha a aba", engine: engine)
         #expect(decision.route == .local)
         #expect(decision.actions.count == 1)

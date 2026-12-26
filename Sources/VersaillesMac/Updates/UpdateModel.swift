@@ -1,4 +1,3 @@
-import AppKit
 import Foundation
 import Observation
 import VersaillesRuntime
@@ -11,7 +10,7 @@ public final class UpdateModel {
         case downloading(AppVersionNumber)
         /// Published, and brought when there is a network and battery for it.
         case waiting(AppVersionNumber)
-        /// Checked and on this Mac.
+        /// Checked and on this computer.
         case ready(AppVersionNumber)
         /// Only by hand, from the page: this copy cannot replace itself, or something about the new one did not check.
         case available(AppVersionNumber)
@@ -19,15 +18,25 @@ public final class UpdateModel {
 
     /// The work outside the screen.
     struct Work: Sendable {
+        static let unavailable = Work(
+            offer: { nil },
+            bring: { _ in throw UpdateRefusal.unreadable },
+            ready: { nil },
+            discard: {},
+            refused: { nil },
+            install: { _, _ in throw UpdateRefusal.unreadable },
+            follow: { false },
+            confirm: { nil })
+
         var offer: @Sendable () async throws -> UpdateOffer?
         /// Downloads and checks; afterwards `ready` gives its version.
         var bring: @Sendable (UpdateOffer) async throws -> Void
-        var ready: @Sendable () async -> AppVersionNumber?
-        var discard: @Sendable () async -> Void
+        var ready: @Sendable () async throws -> AppVersionNumber?
+        var discard: @Sendable () async throws -> Void
         var refused: @Sendable () -> AppVersionNumber?
-        var install: @Sendable (AppVersionNumber) async throws -> Void
+        var install: @Sendable (AppVersionNumber, Bool) async throws -> Void
         /// Opens the new version once this one leaves.
-        var follow: @Sendable () -> Bool
+        var follow: @Sendable () throws -> Bool
         /// The new version is open: forgets the old one. Gives the version it came to, once.
         var confirm: @Sendable () async -> AppVersionNumber?
         var hasPower: @Sendable () -> Bool = { true }
@@ -39,6 +48,8 @@ public final class UpdateModel {
     public private(set) var automatic: Bool
     public private(set) var lastCheck: Date?
     public private(set) var updatedTo: AppVersionNumber?
+    /// Why the last brought (or put-in) version did not get in, in one word: the page says it in a sentence.
+    public private(set) var lastRefusal: UpdateRefusal?
 
     public let current: AppVersionNumber?
     /// Whether the app may leave now: no request, no question and no listening going on.
@@ -46,10 +57,14 @@ public final class UpdateModel {
     /// Shows a short notice if the person is not in the middle of something; false when it did not.
     @ObservationIgnored public var announce: (String) -> Bool = { _ in false }
     @ObservationIgnored public var changed: () -> Void = {}
-    @ObservationIgnored var leave: () -> Void = { AppReopening.quit() }
-    @ObservationIgnored var openPage: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    @ObservationIgnored public var leave: () -> Void = { UpdateHost.leave() }
+    @ObservationIgnored var openPage: (URL) -> Void = { UpdateHost.open($0) }
 
+    #if os(Windows)
+    public let canReplace: Bool
+    #else
     private let canReplace: Bool
+    #endif
     private let settings: UpdateSettings
     private let work: Work
     private let now: () -> Date
@@ -58,7 +73,7 @@ public final class UpdateModel {
     @ObservationIgnored private var started = false
     @ObservationIgnored private var restarting = false
     @ObservationIgnored private var systemIsLeaving = false
-    @ObservationIgnored private var powerOff: (any NSObjectProtocol)?
+    @ObservationIgnored private var powerOff: AnyObject?
 
     init(current: AppVersionNumber?, canReplace: Bool, settings: UpdateSettings, work: Work,
          now: @escaping () -> Date = Date.init) {
@@ -74,10 +89,7 @@ public final class UpdateModel {
     public func start() {
         guard !started else { return }
         started = true
-        powerOff = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.systemIsLeaving = true }
-            }
+        powerOff = UpdateHost.whenTheSystemLeaves { [weak self] in self?.closedFromOutside() }
         // It did not open here and the old one came back: said right away, without looking again.
         if let current, let refused = work.refused(), refused > current { set(.available(refused)) }
         Task { [work] in
@@ -105,20 +117,26 @@ public final class UpdateModel {
 
     // MARK: Looking
 
-    func checkIfDue() async {
+    public func checkIfDue() async {
         guard automatic else { return }
-        if case .ready = phase { tellOnce() } else if phase == .idle, canReplace, let ready = await work.ready() { found(ready) }
+        do {
+            if case .ready = phase { tellOnce() }
+            else if phase == .idle, canReplace, let ready = try await work.ready() { found(ready) }
+        } catch let refusal as UpdateRefusal {
+            lastRefusal = refusal
+            if let current { set(.available(current)) }
+        } catch { log("not read", error) }
         guard automatic, settings.isDue(at: now()) || isWaiting else { return }
         await look(asked: false)
     }
 
     /// The person asked: looks now, also with the automatic updates off.
     public func check() {
-        guard current != nil else { return openPage(AppVersion.releases ?? UpdateSource.gitHub.feed) }
+        guard current != nil else { return openPage(UpdateSource.releases) }
         Task { await look(asked: true) }
     }
 
-    func look(asked: Bool) async {
+    public func look(asked: Bool) async {
         guard checking == nil, let current else { return }
         let before = phase
         let task = Task { await self.look(asked: asked, current: current, before: before) }
@@ -137,12 +155,20 @@ public final class UpdateModel {
         lastCheck = settings.lastCheck
         guard let offer, offer.version > current else {
             // Also when a version already brought was taken back.
-            await work.discard()
+            do { try await work.discard() } catch { log("not discarded", error) }
             return set(.upToDate)
         }
         let version = offer.version
         guard canReplace, offer.image != nil, work.refused() != version else { return set(.available(version), told: true) }
-        if await work.ready() == version { return found(version) }
+        do {
+            if try await work.ready() == version { return found(version) }
+        } catch let refusal as UpdateRefusal {
+            lastRefusal = refusal
+            return set(.available(version), told: true)
+        } catch {
+            log("not read", error)
+            return set(.available(version), told: true)
+        }
         guard work.hasPower() else { return set(.waiting(version)) }
         set(.downloading(version))
         do {
@@ -150,13 +176,17 @@ public final class UpdateModel {
             found(version)
         } catch UpdateTransferError.networkNotForThis {
             set(.waiting(version))
+        } catch let refusal as UpdateRefusal {
+            lastRefusal = refusal
+            log("not brought", refusal)
+            set(Task.isCancelled ? .idle : .available(version), told: !Task.isCancelled)
         } catch {
             log("not brought", error)
             set(Task.isCancelled ? .idle : .available(version), told: !Task.isCancelled)
         }
     }
 
-    /// Only which error: its text may have a path of this Mac.
+    /// Only which error: its text may have a path of this computer.
     private func log(_ what: String, _ error: any Error) {
         let error = error as NSError
         ShortcutTrace.log("update \(what): \(error.domain) \(error.code)", category: "update")
@@ -168,6 +198,10 @@ public final class UpdateModel {
 
     private func set(_ next: Phase, told: Bool = false) {
         phase = next
+        switch next {
+        case .ready, .upToDate: lastRefusal = nil
+        default: break
+        }
         // Asked for the version that was ready, not for whatever comes later.
         switch next {
         case .checking, .ready: break
@@ -208,6 +242,9 @@ public final class UpdateModel {
         tellOnce()
     }
 
+    /// It was not the person who asked for the app to leave: nothing is put in now.
+    public func closedFromOutside() { systemIsLeaving = true }
+
     /// Whether leaving the app now first puts the new version in.
     public var installsOnLeaving: Bool {
         guard case .ready = phase else { return false }
@@ -220,14 +257,23 @@ public final class UpdateModel {
         let opensAgain = restarting
         restarting = false
         do {
-            try await work.install(version)
+            try await work.install(version, opensAgain)
+        } catch let refusal as UpdateRefusal {
+            lastRefusal = refusal
+            log("not installed", refusal)
+            set(.available(version))
+            return !opensAgain
         } catch {
             log("not installed", error)
             set(.available(version))
             return !opensAgain
         }
         // Installed all the same: without it, the person opens the new version by hand.
-        if opensAgain, !work.follow() { ShortcutTrace.log("update installed; could not open it", category: "update") }
+        if opensAgain {
+            do {
+                if try !work.follow() { ShortcutTrace.log("update installed; could not open it", category: "update") }
+            } catch { ShortcutTrace.log("update installed; could not open it", category: "update") }
+        }
         return true
     }
 
@@ -241,68 +287,5 @@ public final class UpdateModel {
         settings.updatedTo = nil
         updatedTo = nil
         changed()
-    }
-}
-
-extension UpdateModel {
-    /// The one of the app. `arguments` may bring a feed of this Mac, to try an update before publishing it.
-    public static func live(arguments: [String] = CommandLine.arguments) -> UpdateModel {
-        var source: UpdateSource? = .gitHub
-        if let index = arguments.firstIndex(of: "--update-feed") {
-            source = arguments.indices.contains(index + 1) ? UpdateSource(localFeed: arguments[index + 1]) : nil
-        }
-        let app = Bundle.main.bundleURL
-        let identity = AppIdentity.running()
-        let current = source == nil ? nil : AppVersionNumber(AppVersion.current)
-        return UpdateModel(
-            current: current, canReplace: identity?.team != nil && UpdateInstaller.canReplace(app), settings: UpdateSettings(),
-            work: .live(app: app, current: current, identity: identity, source: source ?? .gitHub, folder: .standard))
-    }
-}
-
-extension UpdateModel.Work {
-    static func live(app: URL, current: AppVersionNumber?, identity: AppIdentity?, source: UpdateSource,
-                     folder: UpdateFolder) -> Self {
-        let transfer = UpdateTransfer(source: source)
-        let signature = identity.map(AppSignature.init)
-        let installer = signature.flatMap { signature in
-            current.map { UpdateInstaller(folder: folder, signature: signature, current: $0) }
-        }
-        return Self(
-            offer: { try await transfer.offer() },
-            bring: { offer in
-                guard let installer, let signature, let image = offer.image else { throw UpdateRefusal.unreadable }
-                folder.clean()
-                let temporary = try folder.temporary()
-                defer { UpdateFolder.remove(temporary) }
-                let file = temporary.appending(path: "image.dmg")
-                try await transfer.download(image, to: file)
-                try await detached {
-                    try signature.checkImage(file)
-                    try installer.prepare(file, version: offer.version)
-                }
-            },
-            ready: { try? await detached { installer?.readyVersion() } },
-            discard: { try? await detached { folder.discardReady() } },
-            refused: { folder.refused },
-            install: { version in
-                guard let installer, let current else { throw UpdateRefusal.unreadable }
-                try await detached(.userInitiated) { try installer.install(version, over: app, from: current) }
-            },
-            follow: { folder.exchange.map(UpdateHandoff.startFollowing) ?? false },
-            confirm: {
-                try? await detached { () -> AppVersionNumber? in
-                    guard let exchange = folder.exchange, let installer, exchange.to == current?.description else { return nil }
-                    installer.confirm(exchange)
-                    return current
-                }
-            },
-            hasPower: { UpdatePower.isEnough() })
-    }
-
-    /// Files and signatures, away from the main thread.
-    private static func detached<T: Sendable>(_ priority: TaskPriority = .background,
-                                              _ work: @escaping @Sendable () throws -> T) async throws -> T {
-        try await Task.detached(priority: priority, operation: work).value
     }
 }

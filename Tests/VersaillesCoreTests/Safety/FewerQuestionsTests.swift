@@ -28,6 +28,7 @@ private enum Room {
         step mark: (inout ActionStep) -> Void = { _ in }, target change: (inout TargetContext) -> Void = { _ in }
     ) -> SafetyVerdictKind {
         var target = TargetContext(app: app, element: element, isWebPage: page), step = ActionStep(id: UUID(), action: action, origin: origin)
+        target.system = .mac
         change(&target)
         mark(&step)
         return SafetyGate().evaluate(

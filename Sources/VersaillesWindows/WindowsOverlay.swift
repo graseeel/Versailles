@@ -891,13 +891,14 @@ enum WindowsOverlayGeometry {
 /// The visible cursor that travels to each point before the real mouse acts,
 /// drawn by the native pointer-guide window (`mode` 1=moving, 2=clicking,
 /// 3=typing). Never receives input itself.
-public final class WindowsPointerGuide: PointerGuide, @unchecked Sendable {
-    private let lock = NSLock()
+public actor WindowsPointerGuide: PointerGuide {
     private let host: WindowsUIHost?
     private let readCursor: @Sendable () -> Point?
     private let isReducedMotion: @Sendable () -> Bool
     private let onUpdate: (@Sendable (Double, Double, Int) -> Void)?
     private var current: Point?
+    private var trip = 0
+    private var typing = false
 
     public init(host: WindowsUIHost? = nil) {
         self.host = host
@@ -927,44 +928,50 @@ public final class WindowsPointerGuide: PointerGuide, @unchecked Sendable {
     }
 
     public func travel(to point: Point) async {
-        let origin = lock.withLock { current } ?? readCursor() ?? point
-        if isReducedMotion() {
-            emit(x: point.x, y: point.y, mode: 1)
-            lock.withLock { current = point }
-            return
+        guard !Task.isCancelled else { return }
+        trip += 1
+        let active = trip
+        typing = false
+        let origin = current ?? readCursor() ?? point
+        if !isReducedMotion() {
+            let distance = hypot(point.x - origin.x, point.y - origin.y)
+            let steps = max(1, Self.milliseconds(PointerTravel.duration(distance: distance)) / 16)
+            for step in 1...steps {
+                guard active == trip, !Task.isCancelled else { return }
+                let t = Double(step) / Double(steps)
+                draw(at: Point(x: origin.x + (point.x - origin.x) * t,
+                               y: origin.y + (point.y - origin.y) * t))
+                do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+            }
         }
-        let distance = hypot(point.x - origin.x, point.y - origin.y)
-        let totalMilliseconds = Self.milliseconds(PointerTravel.duration(distance: distance))
-        let steps = max(1, totalMilliseconds / 16)
-        for step in 1...steps {
-            let t = Double(step) / Double(steps)
-            emit(
-                x: origin.x + (point.x - origin.x) * t,
-                y: origin.y + (point.y - origin.y) * t,
-                mode: 1
-            )
-            try? await Task.sleep(nanoseconds: 16_000_000)
-        }
-        emit(x: point.x, y: point.y, mode: 1)
-        lock.withLock { current = point }
+        guard active == trip, !Task.isCancelled else { return }
+        draw(at: point)
+    }
+
+    private func draw(at point: Point) {
+        current = point
+        emit(x: point.x, y: point.y, mode: typing ? 3 : 1)
     }
 
     public func click() async {
-        guard let point = lock.withLock({ current }) else { return }
-        emit(x: point.x, y: point.y, mode: 2)
+        guard !Task.isCancelled, !typing, let current else { return }
+        emit(x: current.x, y: current.y, mode: 2)
     }
 
     public func beginTyping(near point: Point?) async {
-        if let point {
+        if current == nil, let point {
             await travel(to: point)
         }
-        guard let current = lock.withLock({ current }) else { return }
+        guard !Task.isCancelled, let current else { return }
+        typing = true
         emit(x: current.x, y: current.y, mode: 3)
     }
 
     public func finish() async {
+        trip += 1
+        current = nil
+        typing = false
         emit(x: 0, y: 0, mode: 0)
-        lock.withLock { current = nil }
     }
 
     private static func milliseconds(_ duration: Duration) -> Int {

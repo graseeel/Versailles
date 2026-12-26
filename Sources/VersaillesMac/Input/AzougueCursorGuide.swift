@@ -19,6 +19,7 @@ public final class AzougueCursorGuide: PointerGuide {
     public init() {}
 
     public func travel(to point: Point) async {
+        guard !Task.isCancelled else { return }
         let target = CGPoint(x: point.x, y: point.y)
         let start = position ?? Self.realCursorLocation()
         if position == nil { cursor.show(at: start) }
@@ -32,7 +33,7 @@ public final class AzougueCursorGuide: PointerGuide {
     }
 
     public func click() async {
-        guard position != nil else { return }
+        guard !Task.isCancelled, position != nil else { return }
         cursor.click()
     }
 

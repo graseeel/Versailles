@@ -90,6 +90,31 @@ struct WindowsReportSettingsTests {
         #expect(await log.isEnabled == false)
     }
 
+    @Test func aLineRightAfterTurningOffDoesNotBringTheTraceBack() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let suite = LockedBox<UserDefaults?>(nil)
+        let trace = TraceLogFile(directoryURL: directory, isEnabled: { suite.get()?.bool(forKey: FailureLogStore.defaultsKey) ?? false })
+        let bench = try Bench(languages: ["pt-BR"]) { outside in
+            outside.removeTraceLogs = {
+                trace.removeAllFiles()
+                trace.append("uma linha logo depois de apagar")
+                trace.flush()
+            }
+        }
+        defer { bench.end() }
+        suite.set(bench.defaults)
+        let active = directory.appendingPathComponent(TraceLogFile.activeFilename)
+
+        await bench.take("privacy.log\t1")
+        trace.append("com a opcao ligada")
+        trace.flush()
+        #expect(FileManager.default.fileExists(atPath: active.path))
+        await bench.take("privacy.log\t0")
+        #expect(!bench.defaults.bool(forKey: FailureLogStore.defaultsKey))
+        #expect(!FileManager.default.fileExists(atPath: active.path))
+    }
+
     @Test func settingsLoadFailureIsRecordedWithSameAreaAndCodeAsMac() async throws {
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

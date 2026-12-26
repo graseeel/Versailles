@@ -55,10 +55,11 @@ extension WindowsSettings {
                 if let log: FailureLogStore = outside.failureLog {
                     try await log.setEnabled(value)
                 }
+                // Off before it is erased: a line written in between would bring the file back.
+                defaults.set(value, forKey: FailureLogStore.defaultsKey)
                 if !value {
                     await outside.removeTraceLogs()
                 }
-                defaults.set(value, forKey: FailureLogStore.defaultsKey)
                 privacy.logEnabled = value
             } else {
                 if let log: FailureLogStore = outside.failureLog {

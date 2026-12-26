@@ -59,7 +59,7 @@ scripts/package-app.sh                         # signed .app under ~/.versailles
 ## Before you hand it over
 
 - Run `scripts/check-portable.sh` and `scripts/test.sh`. Report what failed.
-- Screen changes need an image. One subject per pull request. Say which AI tool wrote it.
+- Screen changes need an image. One subject per pull request. No AI co-author or footer in commits.
 - A new feature needs an issue and a "go ahead" first.
 - The person opens the issue and the pull request, not you.
 

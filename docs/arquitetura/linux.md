@@ -18,6 +18,29 @@ A leitura da tela é por AT-SPI, o barramento dos leitores de tela, falado diret
 
 `sharedWithMac`, no `Package.swift`, lista os arquivos do Mac que compilam aqui como estão, e `sharedTests` os testes deles que rodam aqui também.
 
+Para usar mais um arquivo do Mac ou do Windows sem mudar o `Package.swift`, basta um link simbólico dele em `Sources/VersaillesLinux/Shared`. O teste dele entra igual, em `Tests/VersaillesLinuxTests/Shared`, quando importa também o `VersaillesLinux` (veja o começo de `CleanSpeechTests`). Continua a existir um arquivo só: quem muda a regra no Mac muda aqui também.
+
+## Quem liga o quê na sessão
+
+`WindowsSessionAssembly` só monta, começa e encerra a sessão. Cada parte liga o que é dela em um arquivo próprio, com o que guarda entre uma sessão e outra:
+
+| Arquivo | O que liga |
+|---|---|
+| `LinuxVoiceSession` | Quem ouve e quem fala, a conversa aberta e o que a pessoa faz com a voz, a barra e o atalho (`heard`) |
+| `LinuxWake` | A chamada pelo nome |
+| `LinuxHoldToTalk`, `LinuxInvocation`, `LinuxLiveSpeech` | Segurar o atalho para falar, para que serve a barra aberta e as palavras enquanto a pessoa fala. Ainda vazios |
+| `LinuxSpeech` | Por que a voz falhou, nas palavras da pessoa. Nada ainda: a sessão usa as dela |
+| `LinuxAgentTest` | O teste do microfone |
+| `LinuxPresence` | Se a pessoa está no computador (`confirmPresent`). Ainda vazio: só o aviso de bloqueio da extensão conta |
+| `LinuxScreenSession` | A leitura da tela, os programas instalados e abertos e quem executa cada passo |
+| `LinuxMenuCommand`, `LinuxItems`, `LinuxMedia` | Menus e tela cheia, item novo, e o que está tocando |
+| `LinuxTabSearch` | A busca de abas. Ainda não encontra nenhuma e não está ligada |
+| `LinuxProviderSession` | Os serviços escolhidos, ou nenhum |
+
+A extensão conta o que a pessoa fez em um `WindowsUIAction`. A pergunta aberta responde primeiro (`WindowsOverlay.handleAction`), depois a voz (`heard`), e o app fica com Ajustes e “Sair”. Um caso novo não obriga a mudar os outros. `.shortcut(fase, at:)` leva as teclas do atalho como se movem, no relógio do `MicrophoneTail`; por enquanto a extensão só manda `.hotkeyPressed`.
+
+**Só no computador.** Quem escolheu isso tem `fastPathOnlyUserChoice` no `onboarding.json`, ao lado do `providers.json`. A sessão então nasce sem serviço nenhum: ninguém decide, escreve, ouve nem fala fora daqui, nem adianta nada. Um `onboarding.json` que não dá para ler vale como “sim”. `LocalOnlySessionTests` monta a sessão do app com todos os serviços configurados e conta o que tentou sair.
+
 ## Segurança
 
 - A extensão só atende programas de `/usr/lib/versailles`, conferidos pelo processo de quem chama (`/proc/<pid>/exe`). Limite conhecido: um programa da mesma pessoa que injete código nesse processo passa por ele.

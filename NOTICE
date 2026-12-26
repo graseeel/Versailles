@@ -64,3 +64,12 @@ Sounds used only by the tests (Tests/Fixtures/NameSound)
 The first 1.5 s of six sentences spoken by Piper synthetic voices whose datasets
 are dedicated to the public domain with CC0: faber, cadu and jeff (Brazilian
 Portuguese) and joe (American English).
+
+Loudness curves used only by the tests (Tests/VersaillesRuntimeTests/Voice/SpeechLevels.swift)
+How loud some recordings are every 20 ms, as numbers. They contain no sound.
+Licensed CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/):
+  FLEURS, by Google (https://huggingface.co/datasets/google/fleurs): five people
+  reading a sentence, one of them mixed with the two sounds below
+  "Ventilationfan", by Work With Sounds / Technical Museum of Slovenia
+  (https://commons.wikimedia.org/wiki/File:WWS_Ventilationfan.ogg)
+Dedicated to the public domain with CC0: "This is not a rock song", by Monplaisir.

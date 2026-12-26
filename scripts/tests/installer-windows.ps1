@@ -2,7 +2,7 @@
 # silence. It changes what is installed for whoever runs it, so it refuses to start where there is a Versailles already.
 #
 #   powershell -File scripts\tests\installer-windows.ps1 -Prepare    packs three versions from the build made for the tests
-#   powershell -File scripts\tests\installer-windows.ps1             about two minutes; keep the hands off the mouse
+#   powershell -File scripts\tests\installer-windows.ps1             under four minutes; keep the hands off the mouse
 #   powershell -File scripts\tests\installer-windows.ps1 -Refusals   only the computers it refuses: installs and deletes nothing
 [CmdletBinding()]
 param(
@@ -128,7 +128,7 @@ function Take-Picture([string]$name) {
 
 function Get-App { Get-Process Versailles -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe } }
 function Test-IsOpen { [Win]::Exists("VersaillesTray") }
-function Get-Version { (Get-Content "$App\version.txt").Trim() }
+function Get-Version { "$(Get-Content "$App\version.txt" -ErrorAction SilentlyContinue)".Trim() }
 function Get-OnTheScreen { (@("VersaillesInvocationBar", "VersaillesSettingsWindow") | Where-Object { [Win]::Shown($_).Count }) -join " " }
 function Test-IsInFront([string]$kind) { $window = [Win]::Shown($kind) | Select-Object -First 1; $window -and [Win]::IsFront($window) }
 function Wait-ForTheApp { [bool](Wait-For { Test-IsOpen }) }
@@ -313,9 +313,15 @@ try {
     if (-not $openssl) { $openssl = Get-Command "C:\Program Files\Git\usr\bin\openssl.exe" -ErrorAction SilentlyContinue }
     if (-not $openssl) { throw "openssl is needed to sign a test version, and was not found." }
     $key = Join-Path $feedDir "test.pem"
-    & $openssl.Source ecparam -name prime256v1 -genkey -noout -out $key
+    # It tells what it does where Windows PowerShell looks for errors.
+    function Invoke-OpenSsl {
+        $ErrorActionPreference = "Continue"
+        & $openssl.Source @args 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "openssl $($args[0]) failed ($LASTEXITCODE)." }
+    }
+    Invoke-OpenSsl ecparam -name prime256v1 -genkey -noout -out $key
     $pubDer = Join-Path $feedDir "pub.der"
-    & $openssl.Source ec -in $key -pubout -outform DER -out $pubDer
+    Invoke-OpenSsl ec -in $key -pubout -outform DER -out $pubDer
     $pubBytes = [IO.File]::ReadAllBytes($pubDer)
     $xy = ($pubBytes[($pubBytes.Length-64)..($pubBytes.Length-1)] | ForEach-Object { $_.ToString("x2") }) -join ""
     $pubFile = Join-Path $feedDir "public.hex"
@@ -327,7 +333,7 @@ try {
         Set-Content $shaFile "$digest  $name" -Encoding ascii
         $sig = Join-Path $feedDir "$name.sha256.sig"
         if ($BadSig) { Set-Content $sig "not-a-signature" -Encoding ascii }
-        else { & $openssl.Source dgst -sha256 -sign $key -out $sig $shaFile }
+        else { Invoke-OpenSsl dgst -sha256 -sign $key -out $sig $shaFile }
         $size = (Get-Item (Join-Path $feedDir $name)).Length
         $json = @"
 {"tag_name":"v$version","assets":[
@@ -354,19 +360,19 @@ try {
     function Test-Ready([string]$version) {
         Test-Path (Join-Path $updateRoot "ready\Versailles-Setup-$version.exe")
     }
-    $ready = Join-Path $updateRoot "ready\Versailles-Setup-0.0.4.exe"
-    Check "brings the signed installer" ((Wait-For { Test-Path $ready } 90))
+    # The old one follows the installer from its copy, up to the end.
+    function Test-IsUpdating { [bool](Get-Process Versailles, "Versailles-Setup-*" -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$updateRoot*" }) }
+    Check "brings the signed installer" ((Wait-For { Test-Ready "0.0.4" } 90))
     $before = Get-Version
     Close-App
     Check "closed from outside, the version stays" ((Get-Version) -eq $before)
     Start-Process $Exe -ArgumentList @("--quiet", "--update-feed", $feed, "--update-key", $pubFile, "--update-quit-when-ready")
-    Check "Sair puts the new version in" ((Wait-For { (Get-Version) -eq "0.0.4" } 90) -and (Wait-ForTheApp))
+    Check "Sair puts the new version in, and it stays closed" ((Wait-For { (Get-Version) -eq "0.0.4" -and -not (Get-App) -and -not (Test-IsUpdating) } 90) -and -not (Wait-For { Get-App } 1.5))
 
     Say "-- a file that was changed, a wrong signature, an older version, a download cut, a version that does not open"
     $feed = Write-Feed "0.0.5" (Join-Path $Folder "Versailles-Setup-0.0.5.exe") (Sha256 (Join-Path $Folder "Versailles-Setup-0.0.5.exe"))
     $tampered = Join-Path $feedDir "Versailles-Setup-0.0.5.exe"
     $bytes = [IO.File]::ReadAllBytes($tampered); $bytes[0] = $bytes[0] -bxor 0xff; [IO.File]::WriteAllBytes($tampered, $bytes)
-    Close-App
     Start-Process $Exe -ArgumentList @("--quiet", "--update-feed", $feed, "--update-key", $pubFile)
     Start-Sleep 8
     Check "a changed file is not kept" (-not (Test-Ready "0.0.5"))
@@ -382,7 +388,7 @@ try {
     $feed = Write-Feed "0.0.3" (Join-Path $Folder "Versailles-Setup-0.0.3.exe") (Sha256 (Join-Path $Folder "Versailles-Setup-0.0.3.exe"))
     Start-Process $Exe -ArgumentList @("--quiet", "--update-feed", $feed, "--update-key", $pubFile)
     Start-Sleep 8
-    Check "an older version is not offered as ready" ((Get-Version) -eq "0.0.4")
+    Check "an older version is not offered as ready" ((Get-Version) -eq "0.0.4" -and -not (Test-Ready "0.0.3"))
     Close-App
 
     # A download cut in the middle: the file never becomes ready.
@@ -395,17 +401,25 @@ try {
     Check "a download cut in the middle is not kept" (-not (Test-Ready "0.0.5"))
     Close-App
 
-    Say "-- a later version still goes in the same way"
+    Say "-- a later version still goes in, and restarted by the person the app comes back by itself"
     $feed = Write-Feed "0.0.5" (Join-Path $Folder "Versailles-Setup-0.0.5.exe") (Sha256 (Join-Path $Folder "Versailles-Setup-0.0.5.exe"))
-    Start-Process $Exe -ArgumentList @("--quiet", "--update-feed", $feed, "--update-key", $pubFile, "--update-quit-when-ready")
-    Check "0.0.5 goes in and opens" ((Wait-For { (Get-Version) -eq "0.0.5" } 90) -and (Wait-ForTheApp))
+    Start-Process $Exe -ArgumentList @("--quiet", "--update-feed", $feed, "--update-key", $pubFile, "--update-restart-when-ready")
+    [void](Wait-ForTheApp)
+    [void](Wait-For { -not (Test-IsOpen) } 90); $start = $clock.Elapsed.TotalSeconds
+    Check "0.0.5 goes in and opens" ((Wait-For { (Get-Version) -eq "0.0.5" -and (Test-IsOpen) } 90))
+    Say ("       {0:n1} s from closed to open" -f ($clock.Elapsed.TotalSeconds - $start))
+    [void](Wait-For { -not (Test-IsUpdating) } 30)
     Close-App
 
     Say "-- a signed installer whose app is broken on purpose brings the old one back"
     $broken = Join-Path $Folder "Versailles-Setup-0.0.6.exe"
     $feed = Write-Feed "0.0.6" $broken (Sha256 $broken)
-    Start-Process $Exe -ArgumentList @("--quiet", "--update-feed", $feed, "--update-key", $pubFile, "--update-quit-when-ready")
-    Check "the broken version goes back to 0.0.5 and opens" ((Wait-For { (Get-Version) -eq "0.0.5" } 120) -and (Wait-ForTheApp))
+    Start-Process $Exe -ArgumentList @("--quiet", "--update-feed", $feed, "--update-key", $pubFile, "--update-restart-when-ready")
+    Check "the broken version goes in" ((Wait-For { (Get-Version) -eq "0.0.6" } 90))
+    $start = $clock.Elapsed.TotalSeconds
+    Check "it goes back to 0.0.5 and opens" ((Wait-For { (Test-Path "$Exe") -and (Get-Version) -eq "0.0.5" -and (Test-IsOpen) } 120))
+    Say ("       {0:n1} s from the broken one to the old one open" -f ($clock.Elapsed.TotalSeconds - $start))
+    [void](Wait-For { -not (Test-IsUpdating) } 30)
     Check "the broken version is not offered as ready again" (-not (Test-Ready "0.0.6"))
     Close-App
     Start-Process $Exe -ArgumentList @("--quiet", "--update-feed", $feed, "--update-key", $pubFile)

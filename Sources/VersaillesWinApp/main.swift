@@ -236,11 +236,9 @@ Task {
         if CommandLine.arguments.contains("--update-feed") {
             Task {
                 await updates.look(asked: true)
-                if CommandLine.arguments.contains("--update-quit-when-ready"),
-                   CommandLine.arguments.contains("--update-feed"),
-                   case .ready = updates.phase {
-                    await leaveByPerson()
-                }
+                guard case .ready = updates.phase else { return }
+                if CommandLine.arguments.contains("--update-quit-when-ready") { await leaveByPerson() }
+                if CommandLine.arguments.contains("--update-restart-when-ready") { updates.restart() }
             }
         }
         #endif

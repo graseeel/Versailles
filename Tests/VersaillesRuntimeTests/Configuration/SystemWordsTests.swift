@@ -39,7 +39,7 @@ struct SystemWordsTests {
             SpokenMessages.stoppedHalfway(preferredLanguages: languages, on: .windows),
             SpokenMessages.stoppedHalfway(isSpoken: true, preferredLanguages: languages, on: .windows),
         ]
-        let problems: [SpokenMessages.DecisionProblem] = [.notConfigured, .localMode, .timedOut, .rateLimited, .refusedKey, .failed]
+        let problems: [SpokenMessages.DecisionProblem] = [.notConfigured, .unreadableKey(.keychainUnavailable(code: 1312)), .localMode, .timedOut, .rateLimited, .refusedKey, .failed]
             + OpenCodeRefusal.allCases.map(SpokenMessages.DecisionProblem.openCode)
         said += problems.map { SpokenMessages.decisionUnavailable($0, preferredLanguages: languages, on: .windows) }
         said += OpenCodeRefusal.allCases.map { SpokenMessages.openCodeRefusal($0, preferredLanguages: languages, on: .windows) }
@@ -183,6 +183,8 @@ struct SystemWordsTests {
         let en = SpokenMessages.localModeOnly(preferredLanguages: ["en-US"], on: .windows)
         #expect(pt == "O modo local só faz comandos simples. Desligue-o em Configurações › Provedores.")
         #expect(en == "Local mode only runs simple commands. Turn it off in Settings › Providers.")
+        #expect(SpokenMessages.localModeOnly(preferredLanguages: ["pt-BR"], on: .linux) == pt)
+        #expect(SpokenMessages.localModeOnly(preferredLanguages: ["en-US"], on: .linux) == en)
         #expect(SpokenMessages.localModeOnly(preferredLanguages: ["pt-BR"], on: .mac)
             == "O modo local só faz comandos simples. Desligue-o em Ajustes › Provedores › Decisão.")
         #expect(SpokenMessages.localModeOnly(preferredLanguages: ["en-US"], on: .mac)

@@ -51,7 +51,7 @@ private actor HandsThatOnlyCount: StepExecutor {
         assembly.voiceModels = bench.voice
         assembly.test = .init(observer: EditorInFront(), executor: hands)
         await assembly.setSilentMode(true)
-        let registry = await assembly.buildRegistry()
+        let registry = await assembly.buildRegistry().registry
         #expect(await registry.speechToTextProvider() == nil || !isLocal, "what is said stays here")
         #expect(await registry.textToSpeechProvider() == nil || !isLocal, "and what is answered")
         await assembly.start()

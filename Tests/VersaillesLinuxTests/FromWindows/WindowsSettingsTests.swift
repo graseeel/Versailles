@@ -853,7 +853,7 @@ private extension SettingsLine {
         defer { bench.end() }
         await bench.settings.show(welcome: false)
         await bench.take("provider.model\toutro", "provider.key\tchave-inventada", "provider.save\t")
-        #expect(await bench.status == .status(.bad, "O \(keeper) não guardou a chave, e nada foi alterado."))
+        #expect(await bench.status == .status(.bad, "O \(keeper) não guardou a chave, e nada foi alterado. Salve de novo e, se ele pedir uma senha, digite-a."))
         #expect(try bench.store.load().providers == before)
         #expect(!bench.asked.take().contains("session"))
     }
@@ -910,7 +910,7 @@ private extension SettingsLine {
         await bench.take(change)
         provider.answer.yield(true)
         await test?.value
-        #expect(!shown.take().contains { $0.contains("unciona") })
+        #expect(!shown.take().contains { $0.contains("Funciona") })
         #expect(await bench.settings.test == nil)
     }
 }

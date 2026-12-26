@@ -35,11 +35,15 @@ Para usar mais um arquivo do Mac ou do Windows sem mudar o `Package.swift`, bast
 | `LinuxScreenSession` | A leitura da tela, os programas instalados e abertos e quem executa cada passo |
 | `LinuxMenuCommand`, `LinuxItems`, `LinuxMedia` | Menus e tela cheia, item novo, e o que está tocando |
 | `LinuxTabSearch` | A busca de abas. Ainda não encontra nenhuma e não está ligada |
-| `LinuxProviderSession` | Os serviços escolhidos, ou nenhum |
+| `LinuxProviderSession` | Os serviços escolhidos, ou nenhum, e o motivo quando ninguém decide |
 
 A extensão conta o que a pessoa fez em um `WindowsUIAction`. A pergunta aberta responde primeiro (`WindowsOverlay.handleAction`), depois a voz (`heard`), e o app fica com Ajustes e “Sair”. Um caso novo não obriga a mudar os outros. `.shortcut(fase, at:)` leva as teclas do atalho como se movem, no relógio do `MicrophoneTail`; por enquanto a extensão só manda `.hotkeyPressed`.
 
-**Só no computador.** Quem escolheu isso tem `fastPathOnlyUserChoice` no `onboarding.json`, ao lado do `providers.json`. A sessão então nasce sem serviço nenhum: ninguém decide, escreve, ouve nem fala fora daqui, nem adianta nada. Um `onboarding.json` que não dá para ler vale como “sim”. `LocalOnlySessionTests` monta a sessão do app com todos os serviços configurados e conta o que tentou sair.
+**Só no computador.** Quem escolheu isso tem `fastPathOnlyUserChoice` no `onboarding.json`, ao lado do `providers.json`. A sessão então nasce sem serviço nenhum: ninguém decide, escreve, ouve nem fala fora daqui, nem adianta nada. Um `onboarding.json` que não dá para ler vale como “sim”. A escolha fica em Configurações › Provedores, e guardar uma chave que decide a desliga, como no Mac. `LocalOnlySessionTests` monta a sessão do app com todos os serviços configurados e conta o que tentou sair.
+
+**Quem decide vem primeiro.** Um modelo de texto só é oferecido quando há um de decisão que funciona (`models(in:)`), como no Mac: sem ele, nenhum pedido sai, e a pessoa lê o que falta.
+
+**O chaveiro fechado não é chave que falta.** A `libsecret` responde “nada” nos dois casos, então `versailles_secret_read` pergunta de novo se há uma guardada. A recusa vira um `SecretAccessProblem`, que a pessoa ouve (`DecisionProblem.unreadableKey`), e nada é salvo por cima do que não deu para ler. Fechar a pergunta do chaveiro também não dá erro: por isso `setSecret` lê a chave de volta antes de dizer que guardou.
 
 ## Segurança
 
@@ -101,5 +105,5 @@ Um teste do `VersaillesRuntimeTests` que grava um ajuste e o lê em seguida pode
   - segurar o atalho para falar, com os pedidos feitos enquanto a pessoa ainda fala, e segurá-lo para responder a uma pergunta;
   - na conversa aberta, mandar ao modelo as palavras que podem ser para ele (`mayGoOn`). Aqui elas são ignoradas;
   - vários provedores em ordem, com o seguinte no lugar de um que falha, e a entrada com a conta do ChatGPT;
-  - nos Ajustes: “Usar só o modo local”, o teste de chamar pelo nome, “Reduzir ruído”, atualizações e “Relatar um problema”. Os dois últimos dependem de uma versão publicada.
+  - nos Ajustes: o teste de chamar pelo nome, “Reduzir ruído”, atualizações e “Relatar um problema”. Os dois últimos dependem de uma versão publicada.
 - Outras versões do GNOME, KDE e outras distribuições.

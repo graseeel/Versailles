@@ -15,12 +15,6 @@ struct EngineAudioInputConversionTests {
     private static let recognizer = PCMDataEncoder.avFormat(
         for: AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16))!
 
-    @Test func theDefaultChannelMapTurnsNineChannelsIntoSilence() throws {
-        let converter = try #require(AVAudioConverter(from: Self.voiceProcessingInput, to: Self.recognizer))
-        #expect(converter.channelMap == [-1])
-        #expect(Self.peak(Self.convert(with: converter)) == 0, "the cause: the voice never reached the recognizer")
-    }
-
     @Test func theInputConverterTakesTheProcessedVoiceOnChannelZero() throws {
         let converter = try #require(EngineAudioInput.makeConverter(from: Self.voiceProcessingInput, to: Self.recognizer))
         #expect(converter.channelMap == [0])

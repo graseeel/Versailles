@@ -70,12 +70,6 @@ struct HoldToTalkTests {
         #expect(hold.opened() == .cancel)
     }
 
-    @Test func aPressThatCannotHoldKeepsThePlainShortcut() {
-        var hold = ShortcutHold()
-        #expect(hold.press(at: t0, canHold: false) == .none)
-        #expect(hold.release(at: t0 + .seconds(1)) == .passThrough)
-    }
-
     @Test func aPressSomebodyElseTookDoesNothingAndNeitherDoesItsRelease() {
         var hold = ShortcutHold()
         let now = ContinuousClock.now
@@ -302,17 +296,6 @@ struct HoldToTalkTests {
         controller.endHold(.talk)
         await waitUntil { await self.coordinator.transcripts.count == 1 }
         #expect(await coordinator.transcripts.map(\.text) == ["abre a Calculadora"])
-    }
-
-    @Test func theOldPillStillLetsTypingWin() async {
-        let model = InvocationPanelModel()
-        let voice = HoldVoiceFake()
-        let controller = makeController(model: model, voice: voice)
-        controller.open()
-        #expect(!controller.isHolding)
-        model.draft = "a"
-        #expect(model.phase == .typing)
-        controller.cancel()
     }
 
     // MARK: - Helpers

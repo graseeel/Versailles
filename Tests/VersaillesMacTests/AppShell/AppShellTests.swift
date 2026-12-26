@@ -65,9 +65,11 @@ private struct Fixture {
     func assembly(tree: AccessibilitySnapshot = snapshot, screen: FakeScreenSource = FakeScreenSource(),
                   observer: (any Observer)? = nil,
                   enrichment: any StepGateContextEnrichmentProvider = SessionGateEnrichment(readClipboard: { nil }),
-                  playing: Bool = false) -> SessionAssembly {
-        SessionAssembly(screen: screen, accessibility: FakeAccessibilityReader(snapshots: [tree]),
-            input: input, applications: apps, microphone: microphone, speakers: FakeAudioOutput(), overlay: overlay,
+                  playing: Bool = false, showsWhatOpens: Bool = false) -> SessionAssembly {
+        let reader = FakeAccessibilityReader(snapshots: [tree])
+        return SessionAssembly(screen: screen, accessibility: reader,
+            input: input, applications: showsWhatOpens ? LaunchingApplications(base: apps, screen: reader) : apps,
+            microphone: microphone, speakers: FakeAudioOutput(), overlay: overlay,
             observer: observer, gateEnrichment: enrichment, confirmationPreferences: InMemoryConfirmationPreferencesStore(),
             mediaPlayback: FakeMediaPlayback(playing: playing))
     }
@@ -203,7 +205,7 @@ struct AppShellTests {
     @Test func localTurnUsesGateExecutorJournalAndOverlayWithoutMicrophone() async throws {
         let fixture = try Fixture()
         defer { fixture.clean() }
-        let assembly = fixture.assembly()
+        let assembly = fixture.assembly(showsWhatOpens: true)
         let services = RoutingServices(registry: ProviderRegistry())
         let session = try assembly.makeSession(router: await services.makeRouter(),
             speech: FakeSpeechToText(), synthesis: FakeTextToSpeech(), silent: true, events: EventBus())

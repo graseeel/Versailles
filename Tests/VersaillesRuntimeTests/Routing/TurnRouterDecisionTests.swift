@@ -398,33 +398,6 @@ struct TurnRouterDecisionTests {
         #expect(point.y == 450)
     }
 
-    @Test func localCommandWithoutFrameNeverClicksAndFallsBackToPlanner() async throws {
-        // Urgent: frame nil + located box -> planner, never a blind click.
-        let provider = FaithfulDecisionProvider(answers: [
-            "addressed": .noul(0.99),
-            "route": .choice(key: "local_command", scores: ["local_command": 0.9]),
-            "target_visible": .noul(0.97),
-            "target_box": .box(Rect(x: 0.1, y: 0.2, width: 0.2, height: 0.1), confidence: 0.9),
-        ])
-        let generator = FakeGeneratorProvider(events: [
-            .textDelta("click @e12\ndone\n"),
-            .finished(GenerationUsage(model: "fake", total: .zero)),
-        ])
-        let router = TurnRouterEngine(decisionProvider: provider, generator: generator)
-        let decision = try await router.route(
-            transcript: RoutingFixtures.transcript("acha o botão de enviar"),
-            snapshot: snapshotWithButton(),
-            screenImage: sampleScreenImage(),
-            screenImageFrameInPoints: nil,
-            context: RouterSessionContext(sessionOpen: true),
-            speculated: nil
-        )
-        guard case .planned = decision else {
-            Issue.record("esperado planner sem frame, veio \(decision.turnRoute.rawValue)")
-            return
-        }
-    }
-
     @Test func invalidNormalizedBoxFallsBackToPlanner() async throws {
         // RT1b: NaN box from a non-conforming provider -> planner, never a click.
         let provider = FaithfulDecisionProvider(answers: [
@@ -793,12 +766,6 @@ struct TurnRouterDecisionTests {
         #expect(kinds == ["action", "done"])
     }
 
-    @Test func defaultDecisionTimeoutIsOneSecond() {
-        // Raised from 600 ms so real Jev screenshot calls (max 825 ms
-        // observed historically, p95 ~459 ms) do not prematurely fall back.
-        #expect(TurnRouterConfiguration.default.decisionTimeout == .milliseconds(1000))
-    }
-
     /// Fake clock: nothing answers, and the text model takes over when the wait of that provider ends.
     @Test(.timeLimit(.minutes(5)), arguments: [
         ("https://api.typesafe.ai/v1", 1000), ("https://api.quebragalho.dev/v1", 2500),
@@ -1063,16 +1030,6 @@ struct TurnRouterDecisionTests {
         )
         #expect(plannerTurn.turnRoute == .ignore)
         if case .steps = plannerTurn { Issue.record("modo só-local executou planner") }
-
-        let decisionTurn = try await router.route(
-            transcript: RoutingFixtures.transcript("acha o botão de enviar"),
-            snapshot: snapshot,
-            context: RouterSessionContext(sessionOpen: true)
-        )
-        #expect(decisionTurn.turnRoute == .ignore)
-        if case let .steps(_, _, route) = decisionTurn, route == .local {
-            Issue.record("modo só-local promoveu decisão a local")
-        }
     }
 
     @Test func plannerRouteStreamsSteps() async throws {

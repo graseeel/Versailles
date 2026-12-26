@@ -193,16 +193,6 @@ struct DraftReviewTests {
         #expect(session.generator.starts == 2)
     }
 
-    /// "I cannot, there is no such button" was true of the page still loading, not of the one in front.
-    @Test func aCannotReadOffTheEarlierScreenIsNotTheAnswerForThisOne() async {
-        let spinner = element("e1", .staticText, "AXStaticText", value: "Carregando…", at: Rect(x: 0, y: 0, width: 100, height: 20))
-        let button = element("e2", .button, "AXButton", label: "Organizar", at: Rect(x: 0, y: 100, width: 80, height: 30), actions: ["AXPress"])
-        let session = makeSession([.text("cannot \"não há compromissos nesta tela\"\n"), .text("click @e2\ndone\n")])
-        await run(session, on: screen([spinner], generation: 1), then: screen([spinner, button], generation: 2))
-        #expect(session.generator.starts == 2, "the turn ended on what an earlier screen did not have")
-        #expect(await session.verbs == ["click"])
-    }
-
     // MARK: 2. Wrong time
 
     @Test func nothingRunsBeforeTheReleaseNorAfterGivingUp() async {

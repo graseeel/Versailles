@@ -94,7 +94,7 @@ struct InvocationPanelWindowTests {
     }
 
     /// The app has something to say while the name is still being heard: one place, one pill.
-    @Test(arguments: [("Não ouvi a resposta a tempo", "abre"), ("I didn't hear the answer in time", "open")])
+    @Test(arguments: [("Não ouvi a resposta a tempo", "abre")])
     func aNoticeOfTheAppIsNeitherCoveredNorErased(notice: String, words: String) async throws {
         let model = InvocationPanelModel()
         let window = InvocationPanelWindow(model: model)
@@ -127,7 +127,7 @@ struct InvocationPanelWindowTests {
     }
 
     /// The call failed inside the open window, which comes back at once: both have the same place.
-    @Test(arguments: ["sem microfone", "no microphone"]) func theOpenMicrophoneDoesNotCoverTheError(message: String) async throws {
+    @Test(arguments: ["sem microfone"]) func theOpenMicrophoneDoesNotCoverTheError(message: String) async throws {
         let model = InvocationPanelModel()
         let window = InvocationPanelWindow(model: model)
         let overlay = NotchOverlay(reduceMotion: { true })

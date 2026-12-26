@@ -35,9 +35,11 @@ import VersaillesTestSupport
             defaults: defaults,
             parakeetManager: ParakeetModelManager(modelDirectory: directory.appendingPathComponent("parakeet")),
             runDemo: { _ in .succeeded }, onMute: { _ in })
-        // A tap that is never opened, and whose "asked" is of this test only.
+        // A tap that is never opened, and whose "asked" is of this test only. It says it stopped at once: otherwise
+        // asking waits 30 s for a sound that never comes.
         model.systemAudio = SystemAudioTapPermission(
-            defaults: defaults, isSupported: true, open: { _, _ in .init(close: {}) })
+            defaults: defaults, isSupported: true,
+            open: { _, onStop in onStop("no sound in a test"); return .init(close: {}) })
         try await body(model, defaults)
     }
 

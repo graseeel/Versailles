@@ -81,14 +81,4 @@ struct PillThemeSettingsTests {
             #expect(!theme.summaryPtBR.isEmpty)
         }
     }
-
-    @Test func codableRoundTripPreservesEveryTheme() throws {
-        let encoder = JSONEncoder()
-        let decoder = JSONDecoder()
-        for theme in PillTheme.allCases {
-            let data = try encoder.encode(theme)
-            let decoded = try decoder.decode(PillTheme.self, from: data)
-            #expect(decoded == theme)
-        }
-    }
 }

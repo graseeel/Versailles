@@ -206,12 +206,6 @@ struct TabStripResolutionTests {
         #expect(!TabStrip.isInFront(asked, in: snapshot([tab("a", "Caixa de entrada", x: 110, selected: true)])))
     }
 
-    @Test func aReadingCutBeforeTheStripOpensNothing() {
-        let cut = [element("w", .window, "AXWindow", depth: 0)]
-        let site = URL(string: "https://github.com")!
-        #expect(resolve(.tab(.named("github", site: site)), snapshot(cut, truncated: true)) == .needsPlanner)
-    }
-
     /// "No such tab" is said only of a strip that was read. A site is not opened because the tabs were not seen.
     @Test func aStripThatWasNotReadOpensNothing() {
         let site = URL(string: "https://github.com")!

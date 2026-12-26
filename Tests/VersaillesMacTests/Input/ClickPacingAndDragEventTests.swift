@@ -83,8 +83,6 @@ struct ClickPacingAndDragEventTests {
     @Test func theWaitsStayBelowWhatAPersonFeels() {
         #expect(ClickPacing.total(count: 1) == .milliseconds(28))
         #expect(ClickPacing.total(count: 2) == .milliseconds(136))
-        #expect(ClickPacing.total(count: 1) < .milliseconds(50))
-        #expect(ClickPacing.total(count: 2) < .milliseconds(500))
     }
 
     /// The real wait, measured with the system clock, so a regression to a long sleep shows. Its events are

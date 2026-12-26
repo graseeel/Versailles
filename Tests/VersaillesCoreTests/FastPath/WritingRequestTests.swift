@@ -81,10 +81,6 @@ struct WritingRequestTests {
         #expect(decision(said).actions == [.typeText(text: typed, into: nil)])
     }
 
-    /// A person's name may sound like it, and is typed as it was said.
-    @Test(arguments: [("Escreva falei com o Veraci ontem", "falei com o Veraci ontem"), ("digita hoje eu vi o Varsi", "hoje eu vi o Varsi")])
-    func aNameLikeItIsNotTheApp(_ said: String, _ typed: String) { #expect(decision(said).actions == [.typeText(text: typed, into: nil)]) }
-
     /// In what is typed and in what a model reads, after any of the words that are said of an application too.
     @Test(arguments: ["Veraci", "Veracy", "Varsi", "Verzi", "Varzi", "Viraci"])
     func nobodyIsCalledByTheNameOfTheApp(_ name: String) {

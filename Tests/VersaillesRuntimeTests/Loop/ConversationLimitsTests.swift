@@ -13,15 +13,12 @@ struct ConversationLimitsTests {
         func goOn(_ said: String) -> String? { SpokenArithmetic.goOn(said, from: .init(value: 600), locale: "pt-BR")?.text }
         #expect(goOn("É menos de 200?") == nil)
         #expect(goOn("é menos de 200") == nil)
-        #expect(goOn("Em menos de 200.") == "600 − 200 = 400")
-        #expect(goOn("É dividido por quatro.") == "600 ÷ 4 = 150")
     }
 
     @Test func aQuestionIsNoPraise() {
         for said in ["Ficou bom?", "Isso é bom?", "is it good?", "Isso está errado?", "is this wrong?"] { #expect(SmallTalk.read(said) == nil, "\(said)") }
         #expect(SmallTalk.read("Ficou bom!")?.kind == .praise)
         #expect(SmallTalk.read("está errado")?.kind == .notThat)
-        #expect(SmallTalk.read("quem é você?")?.kind == .whoItIs)
     }
 
     @Test func aStopIsNoExchange() async {

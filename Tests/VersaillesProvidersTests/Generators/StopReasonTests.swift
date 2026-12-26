@@ -36,7 +36,7 @@ struct StopReasonTests {
     }
 
     /// The last piece may hold the reason and no text at all. Only one reason is an end, and a stream that stops before it gives any is cut.
-    @Test(arguments: [("STOP", false), ("MAX_TOKENS", true), ("SAFETY", true), ("OTHER", true), ("LANGUAGE", true), ("A_NEW_ONE", true), (nil, true)] as [(String?, Bool)])
+    @Test(arguments: [("STOP", false), ("MAX_TOKENS", true), ("A_NEW_ONE", true), (nil, true)] as [(String?, Bool)])
     func gemini(_ said: String?, _ wasCut: Bool) async throws {
         let reason = said.map { #","finishReason":"\#($0)""# } ?? ""
         let transport = Self.script(

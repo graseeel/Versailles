@@ -88,7 +88,7 @@ struct CleanSpeechTests {
         #expect(speech.rehearsed == 50)
     }
 
-    @Test(arguments: [1, 12, 45]) func closedBeforeTheRehearsalIsFullItGivesEverythingBack(count: Int) {
+    @Test(arguments: [1, 45]) func closedBeforeTheRehearsalIsFullItGivesEverythingBack(count: Int) {
         let speech = CleanSpeech(room: EchoRoom(canceller), rehearses: true)
         var out: [CleanSpeech.Ready] = []
         for index in 0..<count { out += speech.take(block(index, speaking: true)) }

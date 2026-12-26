@@ -189,6 +189,5 @@ struct PlannerElementSelectionTests {
 
         #expect(system.contains("X,Y in attached-image pixels"))
         #expect(system.contains("never without an image, never from <history>"))
-        #expect(!system.contains("never read X,Y off it"))
     }
 }

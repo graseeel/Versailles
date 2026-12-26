@@ -5,22 +5,6 @@ import VersaillesCore
 import VersaillesProviders
 import VersaillesTestSupport
 
-/// A text model that must never be asked in these tests.
-private struct ForbiddenGenerator: GeneratorProvider {
-    let id = ProviderID(rawValue: "forbidden")
-    let kind = ProviderKind.generator
-    let displayName = "Forbidden"
-    let capabilities: Set<Capability> = [.textInput, .textGeneration, .streamingOutput]
-
-    func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error> {
-        AsyncThrowingStream { continuation in
-            continuation.yield(.textDelta("done\n"))
-            continuation.yield(.finished(GenerationUsage(model: "forbidden", total: .zero)))
-            continuation.finish()
-        }
-    }
-}
-
 @Suite("JevOnly: through the real router")
 struct JevOnlyRoutingTests {
     private static let request = "Abre o Ardia e pesquisa no YouTube lo-fi e clica no primeiro vídeo"
@@ -116,11 +100,15 @@ struct JevOnlyRoutingTests {
 
     @Test func aConnectedTextModelIsNeverBypassed() async throws {
         let jev = JevOnlyFixtures.jev(picks: "lofi hip hop radio")
-        let router = engine(jev: jev, generator: ForbiddenGenerator(), jevOnly: true)
+        let generator = FakeGeneratorProvider(events: [
+            .textDelta("done\n"), .finished(GenerationUsage(model: "fake", total: .zero)),
+        ])
+        let router = engine(jev: jev, generator: generator, jevOnly: true)
         let transcript = JevOnlyFixtures.transcript(Self.request)
         let context = RoutingContext(snapshot: JevOnlyFixtures.resultsPage(), iteration: 1, sessionOpen: true)
         let stream = try #require(try await router.continuePlanner(transcript: transcript, context: context))
         _ = try await collect(stream)
+        #expect(generator.recordedRequests().count == 1)
         #expect(await jev.recordedRequests().isEmpty, "with a text model the old path runs, the Jev-only loop stays out")
     }
 

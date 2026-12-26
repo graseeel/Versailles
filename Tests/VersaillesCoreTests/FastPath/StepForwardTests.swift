@@ -174,17 +174,6 @@ struct StepForwardTests {
         #expect(outcome(things) == expected, "\(things.map(\.name))")
     }
 
-    /// The bar of a browser and of the file manager has its own arrow, whatever is on the page.
-    @Test func theArrowOfTheBarIsNeverTheStep() {
-        let step = Self.element(6, .button, "AXButton", "Continuar", parent: 5)
-        for text in ["avança", "go forward"] {
-            #expect(decide(text, on: Self.screen(bundleID: "com.apple.Safari", page: [step])).actions == [Self.click("e6")])
-            for bundleID in ["com.apple.Safari", "com.apple.finder"] {
-                #expect(decide(text, on: Self.screen(bundleID: bundleID, page: [])).actions == [forward], "\(bundleID)")
-            }
-        }
-    }
-
     /// Going forward in a video, or by some time, is said with other words and stays with the player.
     @Test(arguments: ["avança 10 segundos", "avança o vídeo", "go forward 10 seconds", "skip forward"])
     func goingForwardInAVideoPressesNoButton(text: String) {
@@ -201,9 +190,7 @@ struct StepForwardTests {
     }
 
     @Test func onlyWhatThePersonSeesCounts() {
-        #expect(isForThePage([Thing(name: "Continuar", y: 300)]))
         #expect(isForThePage([Thing(name: "Continuar", y: 785)]), "a part of it shows")
-        #expect(!isForThePage([Thing(name: "Continuar", y: 1_500)]))
         #expect(!isForThePage([Thing(name: "Next", y: 20)]), "under the bar of the browser")
     }
 

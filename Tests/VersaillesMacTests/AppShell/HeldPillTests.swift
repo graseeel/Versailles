@@ -178,7 +178,7 @@ struct HeldPillTests {
             router: await RoutingServices(registry: ProviderRegistry(), applications: catalog).makeRouter(),
             gate: SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()), executor: ActionExecutor(
                 input: FakeInputDriver(), applications: apps,
-                accessibility: FakeAccessibilityReader(), applicationResolver: catalog),
+                accessibility: FakeAccessibilityReader(), applicationResolver: catalog, clock: RecordingClock()),
             observer: ScreenObserver(accessibilityReader: FakeAccessibilityReader(snapshots: [
                 AccessibilitySnapshot(app: AppRef(bundleID: "com.apple.Notes", name: "Notas", pid: 1),
                                       elements: [], capturedAt: Date())

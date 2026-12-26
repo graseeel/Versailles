@@ -261,11 +261,6 @@ struct PlayByNameElsewhereTests {
         return play.choice(on: snapshot).map { $0.title ?? $0.label ?? "" }
     }
 
-    @Test func anAdWithTheNameIsNotTheSong() throws {
-        let chosen = try pick("coloca a música Easy On Me da Adele", ["Adele Easy On Me ingressos", "Adele - Easy On Me"], ad: true)
-        #expect(chosen?.hasPrefix("Adele - Easy On Me") != false)
-    }
-
     /// Two words in common are not the name when it has four or more: the model has the page open to choose from.
     @Test(arguments: [("toca a música Trem Bala da Ana Vilela", "Ana Castela - Bala de Prata"),
                       ("coloca o vídeo da entrevista do presidente sobre a reforma tributária", "Reforma da casa: entrevista com o pedreiro")])

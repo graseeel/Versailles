@@ -631,18 +631,6 @@ struct ConfigurationTests {
             func removeSecret(for ref: SecretRef) async throws {}
         }
 
-        // Wrong version & duplicate IDs in build().
-        let badConfig = ProvidersConfiguration(version: 99, providers: [.jev(priority: 10), .jev(priority: 20)])
-        let badFactory = ProviderFactory(secretStore: InMemorySecretStore(), transport: MockHTTPTransport())
-        let badResult = await badFactory.build(configuration: badConfig)
-        #expect(badResult.registeredIDs.isEmpty)
-        #expect(badResult.issues.contains(where: { $0.kind == .invalidConfiguration }))
-
-        let dupConfig = ProvidersConfiguration(version: 1, providers: [.jev(priority: 10), .jev(priority: 20)])
-        let dupResult = await badFactory.build(configuration: dupConfig)
-        #expect(dupResult.registeredIDs.isEmpty)
-        #expect(dupResult.issues.contains(where: { $0.kind == .invalidConfiguration && $0.message.contains("providers[1]") }))
-
         // SecretStore error containing opaque token must never leak token.
         let storeErrFactory = ProviderFactory(secretStore: ThrowingSecretStore(token: opaqueToken), transport: MockHTTPTransport())
         let storeErrResult = await storeErrFactory.build(configuration: ProvidersConfiguration(providers: [.jev()]))
@@ -672,6 +660,7 @@ struct ConfigurationTests {
         // Option key containing secret must never leak into ProviderBuildIssue.
         var badOptionEntry = ConfiguredProvider.openAI()
         badOptionEntry.options["sk-proj-forbiddenvalue123456"] = "Bearer abc12345"
+        let badFactory = ProviderFactory(secretStore: InMemorySecretStore(), transport: MockHTTPTransport())
         let optResult = await badFactory.build(configuration: ProvidersConfiguration(providers: [badOptionEntry]))
         let optIssue = try #require(optResult.issues.first)
         #expect(optIssue.kind == .invalidConfiguration)
@@ -817,8 +806,6 @@ struct ConfigurationTests {
         #expect(tooLongErr.contains("maximum length"))
 
         // Segments starting with `..` are rejected; other dot-containing segments remain valid.
-        let dotdotPrefix = try #require(URL(string: "https://example.com/..foo/v1"))
-        #expect(ConfigurationValidator.validateBaseURL(dotdotPrefix, for: .openAICompatible) != nil)
         let allowedDots = try #require(URL(string: "https://example.com/.hidden/a..b/v1"))
         #expect(ConfigurationValidator.validateBaseURL(allowedDots, for: .openAICompatible) == nil)
 

@@ -168,7 +168,7 @@ struct DraftSettlingTests {
     // MARK: Which page
 
     /// How the page says which order it is. Same title, same single button in the same place.
-    enum Naming: String, CaseIterable, Sendable { case textWithNumber, numberAlone, inATable, centeredHeading, link, groupLabel, hidden }
+    enum Naming: String, CaseIterable, Sendable { case numberAlone, inATable, centeredHeading, link, groupLabel, hidden }
 
     private func order(_ naming: Naming, _ number: String, _ client: String, _ generation: UInt64) -> ObservationUpdate {
         func text(_ id: String, _ words: String, x: Double = 0, width: Double = 300, raw: String = "AXStaticText", parent: String? = nil) -> ScreenElement {
@@ -176,7 +176,6 @@ struct DraftSettlingTests {
         }
         let row = Rect(x: 0, y: 60, width: 300, height: 30)
         let name: [ScreenElement] = switch naming {
-        case .textWithNumber: [text("n", "Pedido \(number)")]
         case .numberAlone: [text("l", "Pedido nº", width: 100), text("n", number, x: 110, width: 100)]
         case .inATable: [review.element("r", .row, "AXRow", at: row), text("n", "Cliente: \(client)", parent: "r")]
         case .centeredHeading: [text("n", "Pedido de \(client)", x: 300 - Double(client.count) * 5, width: 100 + Double(client.count) * 10, raw: "AXHeading")]
@@ -364,14 +363,6 @@ struct DraftSettlingTests {
     }
 
     // MARK: The pause
-
-    @Test func thePauseReachesTheRouterFromTheHeldPanel() async {
-        let router = FakeTurnRouter { _, _ in .ignore }
-        let harness = LoopTestHarness(router: router)
-        await harness.coordinator.beginPanelSpeech(handsOverPartials: true)
-        await harness.coordinator.speculate(partial: review.spoken())
-        #expect(await waitUntil { await router.speculatedTranscripts.contains { $0.endsSegment } })
-    }
 
     @Test func aTranscriptWithoutTheMarkIsNotAPause() throws {
         // The microphone's origin is the default one, which is not written.

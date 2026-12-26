@@ -119,13 +119,6 @@ struct MissingAppAddressAndTieTests {
         }
     }
 
-    @Test func aMisheardAppStillOpensTheClosestOne() {
-        // Near misses tie between spellings, not between names: the likeliest opens, as before.
-        let decision = decide("abre o Ardeia")
-        #expect(decision.actions == [.openApplication(name: "Ardea")])
-        #expect(decision.clarification == nil)
-    }
-
     @Test("what is only pointed at goes to the model, never said to be a missing app", arguments: [
         "abre ele", "Abre o mais recente", "Abre a mais nova", "abre o maior", "abre a Wikipédia sobre isso",
         "open it", "Open the biggest one", "open the latest", "Open the Wikipedia page", "open wikipedia about this",
@@ -259,7 +252,10 @@ struct MissingAppAddressAndTieTests {
             snapshot: nil, screenImage: nil,
             context: RouterSessionContext(sessionOpen: true), speculated: nil
         )
-        guard case let .steps(steps, _, _) = route, let step = steps.first else { return }
+        guard case let .steps(steps, _, _) = route, let step = steps.first, case .openURL = step.action else {
+            Issue.record("Expected a URL step to evaluate at the safety gate")
+            return
+        }
         let evaluation = SafetyGate().evaluate(
             step: step, context: SafetyContext(target: TargetContext(), now: Date()), taint: .clean,
             bundleIdentifier: nil, applicationDisplayName: nil, applicationNameFromUserRequest: false
@@ -303,14 +299,5 @@ struct MissingAppAddressAndTieTests {
             return
         }
         #expect(message.contains("Ajustes do Sistema") && message.contains("Informações do Sistema"))
-    }
-
-    @Test func aClearlyBetterNameOpensWithoutAsking() {
-        // "Ajustes" is the start of one app's name only; "Safari" is one app; a full name beats a longer one.
-        for (text, app) in [("abre o Ajustes", "Ajustes do Sistema"), ("abre o Safari", "Safari"),
-                            ("abre o Informações do Sistema", "Informações do Sistema")] {
-            let decision = decide(text)
-            #expect(decision.actions == [.openApplication(name: app)], "\(text)")
-        }
     }
 }

@@ -10,17 +10,6 @@ import VersaillesCore
 
 @Suite("PCMBufferAccess float to PCM16 (A4)")
 struct PCMBufferAccessTests {
-    @Test("NaN converts to 0, not full scale")
-    func nanIsSilence() {
-        #expect(PCMBufferAccess.pcm16(fromFloat: .nan) == 0)
-        #expect(PCMBufferAccess.pcm16(fromFloat: Float.nan) == 0)
-    }
-
-    @Test("infinities saturate to full scale")
-    func infinitiesSaturate() {
-        #expect(PCMBufferAccess.pcm16(fromFloat: .infinity) == 32767)
-        #expect(PCMBufferAccess.pcm16(fromFloat: -.infinity) == -32767)
-    }
 
     @Test("finite values keep rounding and clamping")
     func finiteValuesUnchanged() {

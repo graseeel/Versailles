@@ -51,7 +51,9 @@ struct SameNameApplicationLaunchTests {
             input: FakeInputDriver(),
             applications: WorkspaceApplicationController(searchRoots: [app.folder]),
             accessibility: FakeAccessibilityReader(),
-            applicationResolver: catalog
+            applicationResolver: catalog,
+            // The reader is a fake with no window to find: looking for one takes no real time.
+            clock: RecordingClock()
         )
         let result = await executor.executeStep(step)
         #expect(result.outcome == .success, "\(result.outcome)")

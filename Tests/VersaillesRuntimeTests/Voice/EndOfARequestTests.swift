@@ -21,15 +21,27 @@ struct EndOfARequestTests {
         (0..<26).filter { $0 % 12 != 11 }.map { (level, 500 + $0 * 250, 680 + $0 * 250) }
     }
 
+    private static let length = 7_000
+    /// The noise of every run, from -1 to 1: always the same, so it is made once for the hundreds of runs.
+    private static let hiss: [Float] = {
+        var state: UInt64 = 0x9E37_79B9_7F4A_7C15
+        return (0..<length * rate / 1_000).map { _ in
+            state ^= state << 13; state ^= state >> 7; state ^= state << 17
+            return Float(state >> 40) / Float(1 << 24) * 2 - 1
+        }
+    }()
+
     /// Uniform noise at each level, in chunks of `step` ms.
     private static func chunks(noise: Float, _ sounds: [Sound], step: Int) -> some Sequence<(at: Int, chunk: AudioChunk)> {
-        var state: UInt64 = 0x9E37_79B9_7F4A_7C15
-        return (0..<7_000 / step).lazy.map { index in
-            let data = (0..<rate * step / 1_000).map { sample -> Int16 in
-                state ^= state << 13; state ^= state >> 7; state ^= state << 17
-                let ms = index * step + sample * 1_000 / rate
-                let level = sounds.last { ms >= $0.from && ms < $0.to }.map { max($0.level, noise) } ?? noise
-                return Int16((Float(state >> 40) / Float(1 << 24) * 2 - 1) * level * Float(3).squareRoot() * 32_767)
+        // The level of each ms, looked for once and not at every sample. Where two sounds meet, the last one is heard.
+        var levels = [Float](repeating: noise, count: length)
+        for sound in sounds {
+            for ms in max(sound.from, 0)..<max(min(sound.to, length), sound.from, 0) { levels[ms] = max(sound.level, noise) }
+        }
+        let loudness = Float(3).squareRoot(), perMs = rate / 1_000
+        return (0..<length / step).lazy.map { index in
+            let data = (index * step * perMs..<(index + 1) * step * perMs).map { sample -> Int16 in
+                Int16(hiss[sample] * levels[sample / perMs] * loudness * 32_767)
             }.withUnsafeBytes { Data($0) }
             let at = (index + 1) * step
             return (at, AudioChunk(format: AudioFormat(sampleRate: Double(rate), channelCount: 1, encoding: .pcmInt16), data: data,

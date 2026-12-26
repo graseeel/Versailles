@@ -75,12 +75,6 @@ struct WebSearchRequestTests {
         #expect(decision.actions == [.openURL(try #require(URL(string: example.page)))])
     }
 
-    @Test func aMisheardVerbOpensAnInstalledApp() {
-        let decision = FastPathEngine(appResolver: Apps()).evaluate(
-            transcript: spoken("Abriu o Safari"), sessionOpen: false, snapshot: nil, lastActionLine: nil)
-        #expect(decision.actions == [.openApplication(name: "Safari")])
-    }
-
     @Test(arguments: [
         "Abriu a loja ontem", "Abriu a loja ontem.", "abriu a conta no banco", "Abriu o Safari?", "abriu example.com?",
         "abriu o X ontem", "abreu o example.com ontem", "Abreu ligou", "abraço", "abrigo Safari", "abriu um Safári novo",

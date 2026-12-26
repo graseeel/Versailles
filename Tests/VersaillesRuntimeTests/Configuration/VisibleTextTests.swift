@@ -193,9 +193,14 @@ private struct SourceLiterals {
 
     private init(_ source: String) { characters = Array(source) }
 
+    /// Asked several times at every character of the sources: it builds no array.
     private func starts(_ text: String) -> Bool {
-        let wanted = Array(text)
-        return index + wanted.count <= characters.count && Array(characters[index..<index + wanted.count]) == wanted
+        var at = index
+        for wanted in text {
+            guard at < characters.count, characters[at] == wanted else { return false }
+            at += 1
+        }
+        return true
     }
 
     private mutating func advance(_ count: Int = 1) {
@@ -244,6 +249,8 @@ private struct SourceLiterals {
     private var isLocalized: Bool {
         if calls.contains(where: { Self.localizers.contains($0.name) }) { return true }
         let tail = String(before.suffix(120)).trimmingCharacters(in: .whitespacesAndNewlines)
+        // Both patterns end in one of these, and compiling them for every literal is what was slow.
+        guard tail.hasSuffix("?") || tail.hasSuffix(":") else { return false }
         return tail.range(of: #"(\bpt|\bportuguese|\.ptBR|(isPortuguese|portuguese)\([^)]*\))\s*\?$"#, options: .regularExpression) != nil
             || tail.range(of: #"\benglish\s*\?\s*""\s*:$"#, options: .regularExpression) != nil
     }

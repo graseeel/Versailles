@@ -19,7 +19,6 @@ struct InstalledAppsCatalogTests {
         #expect(!vocabulary.isEmpty)
         #expect(vocabulary.names(for: .onDeviceRecognizer) == ["Arc", "Google Chrome"])
         #expect(vocabulary.names(for: .cloudRecognizer) == nil)
-        #expect(!conformsToCodable(vocabulary))
         #expect(!conformsToEncodable(vocabulary))
         #expect(!conformsToDecodable(vocabulary))
         let description = String(describing: vocabulary)
@@ -66,17 +65,11 @@ struct InstalledAppsCatalogTests {
     @Test(.timeLimit(.minutes(5))) func doesNotPublishUnchangedSnapshot() async {
         let catalog = InstalledAppsCatalog(initialApps: [chrome])
         let stream = catalog.updates()
-        let received = Task {
-            var count = 0
-            for await _ in stream {
-                count += 1
-                if count == 2 { break }
-            }
-            return count
-        }
         catalog.replaceApps([chrome])
         catalog.replaceApps([arc])
-        #expect(await received.value == 2)
+        var iterator = stream.makeAsyncIterator()
+        #expect(await iterator.next() == [chrome])
+        #expect(await iterator.next() == [arc])
     }
 
     @Test(.timeLimit(.minutes(5))) func concurrentReplacementsPublishLatestSnapshotLast() async {
@@ -105,10 +98,6 @@ struct InstalledAppsCatalogTests {
         #expect(await received.value == [final])
         #expect(catalog.snapshot() == [final])
     }
-}
-
-private func conformsToCodable<T>(_ value: T) -> Bool {
-    value is any Codable
 }
 
 private func conformsToEncodable<T>(_ value: T) -> Bool {

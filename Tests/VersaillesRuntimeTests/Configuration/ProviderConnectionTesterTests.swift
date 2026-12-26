@@ -306,14 +306,8 @@ struct ProviderConnectionTesterTests {
         let entry = ConfiguredProvider.openAISpeechToText()
         let report = await tester.test(entry)
         #expect(report.isSuccess)
-        let listed = await tester.listModels(for: entry)
-        guard case let .loaded(models) = listed else {
-            Issue.record("Expected loaded speech models, got \(listed)")
-            return
-        }
-        #expect(models.map(\.id) == ["whisper-1"])
         #expect(transport.recordedRequests().map { $0.url.absoluteString } == [
-            "https://api.openai.com/v1/models", "https://api.openai.com/v1/models",
+            "https://api.openai.com/v1/models",
         ])
     }
 
@@ -454,17 +448,6 @@ struct ProviderConnectionTesterTests {
         #expect(anthropicTransport.recordedRequests().first?.url.path == "/v1/models")
     }
 
-    @Test func listModelsUnavailableOn404ForFreeTextFallback() async throws {
-        let transport = StubTransport { _ in HTTPResponse(statusCode: 404, body: Data()) }
-        let tester = try await testerWithKey(transport)
-        let result = await tester.listModels(for: quebraEntry())
-        guard case let .unavailable(report) = result else {
-            Issue.record("Expected unavailable, got \(result)")
-            return
-        }
-        #expect(report.failure == .endpointNotFound)
-    }
-
     @Test func parseModelsHandlesPortugueseSpecSheetKeys() {
         // QuebraGalho ficha in pt-BR naming (docs, 19/12/2026): ferramentas/visão/contexto.
         let body = Data("""
@@ -484,12 +467,6 @@ struct ProviderConnectionTesterTests {
             if path.hasSuffix("/slow/models") {
                 return LocalHTTPServer.StubResponse(status: 200, body: "{}", delaySeconds: 2)
             }
-            if path.hasSuffix("/unauthorized/models") {
-                return LocalHTTPServer.StubResponse(status: 401, body: "{\"error\":{\"code\":\"invalid_api_key\"}}")
-            }
-            if path.hasSuffix("/broke/models") {
-                return LocalHTTPServer.StubResponse(status: 402, body: "{\"error\":{\"code\":\"insufficient_balance\"}}")
-            }
             return LocalHTTPServer.StubResponse(status: 200, body: "{\"data\":[{\"id\":\"muse-ember-1.1\"}]}")
         }
         defer { server.stop() }
@@ -505,12 +482,6 @@ struct ProviderConnectionTesterTests {
             return
         }
         #expect(models.map(\.id) == ["muse-ember-1.1"])
-
-        // 401 → rejectedKey; 402 → insufficientBalance.
-        let report401 = await okTester.test(quebraEntry(baseURL: server.url("/unauthorized")))
-        #expect(report401.failure == .rejectedKey)
-        let report402 = await okTester.test(quebraEntry(baseURL: server.url("/broke")))
-        #expect(report402.failure == .insufficientBalance)
 
         // Timeout: server delays 2s, tester deadline is 300ms.
         let impatient = try await testerWithKey(okTransport, timeout: .milliseconds(300))

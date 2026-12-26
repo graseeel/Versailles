@@ -120,7 +120,7 @@ struct PlayAgainLoopTests {
         #expect(await session.sound.plays)
     }
 
-    @Test("one that the bar itself makes play is not paused", arguments: plays)
+    @Test("one that the bar itself makes play is not paused", arguments: ["toca essa música de novo", "play from 1:30"])
     func playsByItself(_ text: String) async {
         let session = Watching(startsOnTheBar: true)
         await expect(session, ["bar"], text)

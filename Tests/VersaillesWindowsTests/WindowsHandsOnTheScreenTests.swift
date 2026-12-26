@@ -101,7 +101,11 @@ final class TouchedWindow: @unchecked Sendable {
         heard.filter { $0.message == UINT(WM_MOUSEMOVE) && $0.wide & WPARAM(MK_LBUTTON) != 0 }
             .map { Point(x: Double($0.long & 0xFFFF), y: Double($0.long >> 16 & 0xFFFF)) }
     }
-    var text: String { windowTitle(field!) }
+    var text: String {
+        var units = [WCHAR](repeating: 0, count: Int(GetWindowTextLengthW(field)) + 1)
+        let count = GetWindowTextW(field, &units, Int32(units.count))
+        return String(decoding: units.prefix(Int(count)), as: UTF16.self)
+    }
 
     /// It is there in a few milliseconds, and in seconds on a computer that builds something else meanwhile.
     func settles(_ isDone: () -> Bool) async -> Bool {

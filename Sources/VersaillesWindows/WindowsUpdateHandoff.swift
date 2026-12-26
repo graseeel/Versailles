@@ -214,7 +214,15 @@ public enum WindowsUpdateHandoff {
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return false }
+        // A damaged executable can otherwise keep the rollback waiting for a dialog.
+        // Only this thread launches it. Other threads may be starting unrelated programs.
+        do {
+            var previous: DWORD = 0
+            let mode = GetThreadErrorMode() | DWORD(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX)
+            guard SetThreadErrorMode(mode, &previous) else { return false }
+            defer { SetThreadErrorMode(previous, nil) }
+            try process.run()
+        } catch { return false }
         if wait { process.waitUntilExit(); return process.terminationStatus == 0 }
         return true
     }

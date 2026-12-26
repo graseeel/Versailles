@@ -28,6 +28,12 @@ and nvidia/parakeet-tdt-0.6b-v3. Licensed CC-BY-4.0:
 https://creativecommons.org/licenses/by/4.0/
 Attribution: FluidInference / Moondream / NVIDIA.
 
+Speech models on Windows (not distributed in this repository; downloaded when the person asks)
+Parakeet TDT 0.6B v3 by NVIDIA (nvidia/parakeet-tdt-0.6b-v3), converted by the sherpa-onnx project, and
+Fluid Speech Pro by FluidVoice (FluidVoice-Labs/fluid-speech-pro-onnx), built on it. Both licensed CC-BY-4.0:
+https://creativecommons.org/licenses/by/4.0/
+They run in sherpa-onnx (https://github.com/k2-fsa/sherpa-onnx, Apache License 2.0) with ONNX Runtime (MIT License).
+
 Sotto (https://github.com/evertjr/Sotto), Copyright (c) 2026 Evert Junior,
 was studied as an integration reference under the MIT License. No source
 code was copied.

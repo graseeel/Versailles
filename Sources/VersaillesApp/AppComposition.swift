@@ -1388,27 +1388,10 @@ final class AppComposition {
         return success && !stopping
     }
 
-    private static let factories = PlatformProviderFactories(
-        makeJev: { entry, key, transport in
-            var config = JevDecisionProvider.Configuration(id: entry.id, model: entry.model, apiKey: key)
-            config.displayName = entry.displayName ?? config.displayName
-            config.baseURL = entry.baseURL ?? config.baseURL
-            config.timeout = entry.limits?.timeoutDuration ?? config.timeout
-            config.limits.maxQuestions = entry.limits?.maxQuestions ?? config.limits.maxQuestions
-            config.limits.contextTokens = entry.limits?.contextTokens ?? config.limits.contextTokens
-            config.capabilities.formIntersection(entry.capabilities)
-            return JevDecisionProvider(configuration: config, transport: transport)
-        },
-        makeGeminiDecision: { entry, key, transport in
-            var config = GeminiDecisionProvider.Configuration(id: entry.id, model: entry.model, apiKey: key)
-            config.displayName = entry.displayName ?? config.displayName
-            config.baseURL = entry.baseURL ?? config.baseURL
-            config.timeout = entry.limits?.timeoutDuration ?? config.timeout
-            config.limits.maxQuestions = entry.limits?.maxQuestions ?? config.limits.maxQuestions
-            config.limits.contextTokens = entry.limits?.contextTokens ?? config.limits.contextTokens
-            config.capabilities.formIntersection(entry.capabilities)
-            return GeminiDecisionProvider(configuration: config, transport: transport)
-        },
-        makeAppleSpeech: { AppleSpeechProvider(id: $0.id) },
-        makeAppleTextToSpeech: { AppleTextToSpeechProvider(id: $0.id) })
+    private static let factories: PlatformProviderFactories = {
+        var factories = PlatformProviderFactories.decisions
+        factories.makeAppleSpeech = { AppleSpeechProvider(id: $0.id) }
+        factories.makeAppleTextToSpeech = { AppleTextToSpeechProvider(id: $0.id) }
+        return factories
+    }()
 }

@@ -202,14 +202,12 @@ struct SessionCoordinatorR6Tests {
         }
         let harness = makeR6Coordinator(router: router, observer: observer, voice: voice, gate: gate)
 
-        // Turn 1 expires by the watchdog (120 ms); its detached cleanup starts
+        // Turn 1 expires by the watchdog (120 ms); its teardown and its notice start
         // concurrently: the teardown parks on its latch and the speak parks on
         // OURS — both entered, neither recorded/effective yet.
         let turn = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("devagar")) }
         #expect(await gateLatch.waitUntilEntered())
         await harness.time.expireWatchdog()
-        await turn.value
-        #expect(await harness.coordinator.state == .idle)
         #expect(await observer.teardownLatch.waitUntilEntered())
         #expect(await speakParkLatch.waitUntilEntered())
         let speaksAtBarrier = await voice.spokenTexts.count
@@ -219,6 +217,8 @@ struct SessionCoordinatorR6Tests {
         // bump + task cancellation must fence the parked cleanup so it can
         // never record a speak into turn 2, even after every port is released.
         _ = await harness.coordinator.beginListening()
+        // The turn that was saying it is over, though its voice never answered the cut.
+        await turn.value
         #expect(await harness.coordinator.state == .listening)
 
         await observer.teardownLatch.open()

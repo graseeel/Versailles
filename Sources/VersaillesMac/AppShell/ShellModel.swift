@@ -86,13 +86,7 @@ public final class ShellModel {
         }
     }
 
-    static let presets = ProvidersConfiguration.defaults.providers + [
-        ConfiguredProvider.openAISpeechToText(enabled: true), .openAITextToSpeech(enabled: true)
-    ]
-
-    var remainingPresets: [ConfiguredProvider] {
-        Self.presets.filter { entry in !configuration.providers.contains { $0.id == entry.id } }
-    }
+    var remainingPresets: [ConfiguredProvider] { configuration.remainingPresets() }
 
     public init(permissions: any PermissionsProvider, hardware: any HardwareProfileProvider,
                 secrets: any SecretStore, transport: any HTTPTransport,
@@ -598,7 +592,7 @@ public final class ShellModel {
     /// Saves entries that share one key, together.
     func save(_ entries: [ConfiguredProvider], key: Secret?) async throws {
         var proposed = configuration
-        for entry in try await fitted(entries, key: key) {
+        for entry in try await editing.fitted(entries, key: key) {
             if let index = proposed.providers.firstIndex(where: { $0.id == entry.id && $0.effectiveKind == entry.effectiveKind }) {
                 proposed.providers[index] = entry
             } else {

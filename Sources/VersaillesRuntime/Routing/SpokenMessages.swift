@@ -11,6 +11,17 @@ public enum SpokenMessages: Sendable {
         preferredLanguages.first?.lowercased().hasPrefix("pt") ?? false
     }
 
+    /// "Ajustes › Provedores", by what each system calls the app's settings. In English they are "Settings" on both.
+    private static func providersPage(_ system: HostSystem) -> String { "\(SystemNames.on(system).settings) › Provedores" }
+
+    /// The keys that take the last change back, as they are written and as they are said.
+    private static func undoKeys(_ system: HostSystem, isSpoken: Bool = false) -> String {
+        switch system {
+        case .mac: isSpoken ? "Command Z" : "⌘Z"
+        case .windows: isSpoken ? "Control Z" : "Ctrl+Z"
+        }
+    }
+
     /// The approved element changed, or something else came over it, before the click: nothing was done.
     public static func targetChanged(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         isPortuguese(preferredLanguages)
@@ -139,37 +150,42 @@ public enum SpokenMessages: Sendable {
     }
 
     /// A request with several steps, or text to write, and no text model to plan it.
-    public static func needsTextModel(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        appText("Para esse pedido eu preciso de um modelo de texto (ChatGPT, Claude ou Gemini). Conecte um em Ajustes › Provedores.",
+    public static func needsTextModel(preferredLanguages: [String] = Locale.preferredLanguages, on system: HostSystem = .current) -> String {
+        appText("Para esse pedido eu preciso de um modelo de texto (ChatGPT, Claude ou Gemini). Conecte um em \(providersPage(system)).",
                 "For this request I need a text model (ChatGPT, Claude or Gemini). Connect one in Settings › Providers.",
                 preferredLanguages: preferredLanguages)
     }
 
     /// "Me conta uma piada", with no text model connected.
-    public static func talkNeedsTextModel(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        appText("Para conversar eu preciso de um modelo de texto: conecte um em Ajustes › Provedores.",
+    public static func talkNeedsTextModel(preferredLanguages: [String] = Locale.preferredLanguages, on system: HostSystem = .current) -> String {
+        appText("Para conversar eu preciso de um modelo de texto: conecte um em \(providersPage(system)).",
                 "To chat I need a text model: connect one in Settings › Providers.",
                 preferredLanguages: preferredLanguages)
     }
 
     /// A search or a page was opened locally, and finishing needs a text model that is not connected.
-    public static func openedButNeedsTextModel(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        appText("Abri a busca, mas para terminar preciso de um modelo de texto (ChatGPT, Claude ou Gemini). Clique no que quiser ou conecte um em Ajustes › Provedores.",
+    public static func openedButNeedsTextModel(preferredLanguages: [String] = Locale.preferredLanguages, on system: HostSystem = .current) -> String {
+        appText("Abri a busca, mas para terminar preciso de um modelo de texto (ChatGPT, Claude ou Gemini). Clique no que quiser ou conecte um em \(providersPage(system)).",
                 "I opened the search, but to finish I need a text model (ChatGPT, Claude or Gemini). Click the one you want, or connect one in Settings › Providers.",
                 preferredLanguages: preferredLanguages)
     }
 
     /// Nothing is assembled without a decision model, so this is what is missing whatever text model is connected.
-    public static func needsDecisionKey(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        appText("Falta a chave de decisão. Adicione uma do Jev, Gemini, OpenCode ou QuebraGalho em Ajustes › Provedores.",
+    public static func needsDecisionKey(preferredLanguages: [String] = Locale.preferredLanguages, on system: HostSystem = .current) -> String {
+        appText("Falta a chave de decisão. Adicione uma do Jev, Gemini, OpenCode ou QuebraGalho em \(providersPage(system)).",
                 "The decision key is missing. Add one from Jev, Gemini, OpenCode, or QuebraGalho in Settings › Providers.",
                 preferredLanguages: preferredLanguages)
     }
 
-    public static func localModeOnly(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        appText("O modo local só faz comandos simples. Desligue-o em Ajustes › Provedores › Decisão.",
-                "Local mode only runs simple commands. Turn it off in Settings › Providers › Decision.",
-                preferredLanguages: preferredLanguages)
+    public static func localModeOnly(preferredLanguages: [String] = Locale.preferredLanguages, on system: HostSystem = .current) -> String {
+        if system == .windows {
+            return appText("O modo local só faz comandos simples. Desligue-o em \(providersPage(system)).",
+                           "Local mode only runs simple commands. Turn it off in Settings › Providers.",
+                           preferredLanguages: preferredLanguages)
+        }
+        return appText("O modo local só faz comandos simples. Desligue-o em \(providersPage(system)) › Decisão.",
+                       "Local mode only runs simple commands. Turn it off in Settings › Providers › Decision.",
+                       preferredLanguages: preferredLanguages)
     }
 
     /// The first step of a compound request ran; the rest needs a text model that is not connected.
@@ -178,7 +194,8 @@ public enum SpokenMessages: Sendable {
         firstStep: Action,
         remainder: String?,
         missingDecision: DecisionProblem? = nil,
-        preferredLanguages: [String] = Locale.preferredLanguages
+        preferredLanguages: [String] = Locale.preferredLanguages,
+        on system: HostSystem = .current
     ) -> String {
         let portuguese = isPortuguese(preferredLanguages)
         let done: String
@@ -188,25 +205,26 @@ public enum SpokenMessages: Sendable {
             done = portuguese ? "Fiz o primeiro passo." : "I did the first step."
         }
         if let missingDecision {
-            return "\(done) " + decisionUnavailable(missingDecision, preferredLanguages: preferredLanguages)
+            return "\(done) " + decisionUnavailable(missingDecision, preferredLanguages: preferredLanguages, on: system)
         }
         let rest = remainder.map { " (“\(shortened($0, maxCharacters: 80))”)" } ?? ""
         return portuguese
-            ? "\(done) Para fazer o resto\(rest), conecte um modelo de texto (ChatGPT, Claude ou Gemini) em Ajustes › Provedores."
+            ? "\(done) Para fazer o resto\(rest), conecte um modelo de texto (ChatGPT, Claude ou Gemini) em \(providersPage(system))."
             : "\(done) To do the rest\(rest), connect a text model (ChatGPT, Claude or Gemini) in Settings › Providers."
     }
 
     /// The decision model gave no answer and no text model can take over.
     public static func decisionUnavailable(
         _ problem: DecisionProblem,
-        preferredLanguages: [String] = Locale.preferredLanguages
+        preferredLanguages: [String] = Locale.preferredLanguages,
+        on system: HostSystem = .current
     ) -> String {
         let portuguese = isPortuguese(preferredLanguages)
         switch problem {
         case .notConfigured:
-            return needsDecisionKey(preferredLanguages: preferredLanguages)
+            return needsDecisionKey(preferredLanguages: preferredLanguages, on: system)
         case .localMode:
-            return localModeOnly(preferredLanguages: preferredLanguages)
+            return localModeOnly(preferredLanguages: preferredLanguages, on: system)
         case .timedOut:
             return portuguese
                 ? "O modelo de decisão demorou demais para responder. Tente de novo; com um modelo de texto conectado, eu teria outro caminho."
@@ -217,13 +235,13 @@ public enum SpokenMessages: Sendable {
                 : "The decision model hit its usage limit. Wait a minute and try again; if it keeps happening, today's limit may be used up."
         case .refusedKey:
             return portuguese
-                ? "O modelo de decisão recusou a chave. Confira a chave em Ajustes › Provedores."
+                ? "O modelo de decisão recusou a chave. Confira a chave em \(providersPage(system))."
                 : "The decision model refused the key. Check the key in Settings › Providers."
         case let .openCode(refusal):
-            return openCodeRefusal(refusal, preferredLanguages: preferredLanguages)
+            return openCodeRefusal(refusal, preferredLanguages: preferredLanguages, on: system)
         case .failed:
             return portuguese
-                ? "O modelo de decisão não respondeu. Confira a conexão e a chave em Ajustes › Provedores."
+                ? "O modelo de decisão não respondeu. Confira a conexão e a chave em \(providersPage(system))."
                 : "The decision model did not answer. Check the connection and the key in Settings › Providers."
         }
     }
@@ -265,6 +283,22 @@ public enum SpokenMessages: Sendable {
             : "The question timed out and nothing was done. Ask again."
     }
 
+    /// The microphone opened for a request, and nobody spoke.
+    public static func heardNoRequest(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Não ouvi nenhum pedido. Segure o atalho e fale de novo."
+            : "I didn't hear a request. Hold the shortcut and speak again."
+    }
+
+    /// Somebody spoke, and no words came of it.
+    public static func requestNotUnderstood(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Não entendi o pedido. Tente de novo." : "I didn't understand the request. Try again."
+    }
+
+    /// Neither the end of the speech nor its words came in ``InvocationConfiguration/speechLimit``.
+    public static func transcriptionSilent(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "A transcrição não respondeu. Tente de novo." : "Transcription didn't respond. Try again."
+    }
+
     /// The shortcut was held to answer and the microphone did not open.
     public static func answerUnheard(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         isPortuguese(preferredLanguages) ? "O microfone não abriu; clique no botão" : "The microphone did not open; click the button"
@@ -276,17 +310,19 @@ public enum SpokenMessages: Sendable {
         isPortuguese(preferredLanguages) ? "Não achei isso na tela." : "I couldn't find that on the screen."
     }
 
-    public static func plannerGaveNoAction(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+    public static func plannerGaveNoAction(preferredLanguages: [String] = Locale.preferredLanguages, on system: HostSystem = .current) -> String {
         isPortuguese(preferredLanguages)
-            ? "O modelo de texto respondeu sem nenhuma ação que eu possa fazer. Tente de novo ou escolha um modelo maior em Ajustes › Provedores."
+            ? "O modelo de texto respondeu sem nenhuma ação que eu possa fazer. Tente de novo ou escolha um modelo maior em \(providersPage(system))."
             : "The text model answered without any action I can take. Try again or pick a larger model in Settings › Providers."
     }
 
     /// The first answer was `done` and nothing was done: the request was not understood, with the words that were heard, so
     /// a mishearing shows itself.
-    public static func requestNotUnderstood(heard: String, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+    public static func requestNotUnderstood(
+        heard: String, preferredLanguages: [String] = Locale.preferredLanguages, on system: HostSystem = .current
+    ) -> String {
         let shown = shortened(heard.trimmingCharacters(in: .whitespacesAndNewlines), maxCharacters: 60)
-        guard !shown.isEmpty else { return notARequest(.nothingHeard, preferredLanguages: preferredLanguages) }
+        guard !shown.isEmpty else { return notARequest(.nothingHeard, preferredLanguages: preferredLanguages, on: system) }
         return isPortuguese(preferredLanguages)
             ? "Não entendi o pedido “\(shown)”. Não fiz nada."
             : "I didn't understand the request “\(shown)”. I did nothing."
@@ -294,19 +330,19 @@ public enum SpokenMessages: Sendable {
 
     /// OpenCode answered, and what is missing is in the person's account.
     public static func openCodeRefusal(
-        _ refusal: OpenCodeRefusal, preferredLanguages: [String] = Locale.preferredLanguages
+        _ refusal: OpenCodeRefusal, preferredLanguages: [String] = Locale.preferredLanguages, on system: HostSystem = .current
     ) -> String {
         switch refusal {
         case .noBalance:
-            appText("O OpenCode está sem saldo da API. Adicione crédito em opencode.ai/console ou, se você assina o Go, escolha “Plano Go” em Ajustes › Provedores.",
+            appText("O OpenCode está sem saldo da API. Adicione crédito em opencode.ai/console ou, se você assina o Go, escolha “Plano Go” em \(providersPage(system)).",
                     "OpenCode has no API balance. Add credit at opencode.ai/console or, if you subscribe to Go, choose “Go Plan” in Settings › Providers.",
                     preferredLanguages: preferredLanguages)
         case .goLimit:
-            appText("O plano Go do OpenCode chegou ao limite de uso. Espere ele renovar ou escolha “Saldo da API” em Ajustes › Provedores.",
+            appText("O plano Go do OpenCode chegou ao limite de uso. Espere ele renovar ou escolha “Saldo da API” em \(providersPage(system)).",
                     "The OpenCode Go plan reached its usage limit. Wait for it to renew or choose “API Balance” in Settings › Providers.",
                     preferredLanguages: preferredLanguages)
         case .modelOff:
-            appText("Este modelo está desligado na sua conta do OpenCode. Ligue-o em opencode.ai/console, na página do Go, ou escolha outro em Ajustes › Provedores.",
+            appText("Este modelo está desligado na sua conta do OpenCode. Ligue-o em opencode.ai/console, na página do Go, ou escolha outro em \(providersPage(system)).",
                     "This model is turned off in your OpenCode account. Turn it on at opencode.ai/console, on the Go page, or choose another in Settings › Providers.",
                     preferredLanguages: preferredLanguages)
         }
@@ -316,7 +352,8 @@ public enum SpokenMessages: Sendable {
     /// (the caller keeps its own wording). Never quotes the server's message: it can echo anything.
     public static func textModelFailure(
         _ error: Error,
-        preferredLanguages: [String] = Locale.preferredLanguages
+        preferredLanguages: [String] = Locale.preferredLanguages,
+        on system: HostSystem = .current
     ) -> String? {
         let pt = isPortuguese(preferredLanguages)
         if let timedOut = error as? TextModelTimedOut {
@@ -324,16 +361,16 @@ public enum SpokenMessages: Sendable {
             switch timedOut.phase {
             case .firstText:
                 return pt
-                    ? "O modelo de texto demorou demais para responder (\(timedOut.providerName), mais de \(seconds) s). Tente de novo ou escolha um modelo mais rápido em Ajustes › Provedores."
+                    ? "O modelo de texto demorou demais para responder (\(timedOut.providerName), mais de \(seconds) s). Tente de novo ou escolha um modelo mais rápido em \(providersPage(system))."
                     : "The text model took too long to answer (\(timedOut.providerName), over \(seconds) s). Try again or pick a faster model in Settings › Providers."
             case .stalled:
                 return pt
-                    ? "O modelo de texto parou de responder no meio do plano (\(timedOut.providerName)). Tente de novo ou escolha outro modelo em Ajustes › Provedores."
+                    ? "O modelo de texto parou de responder no meio do plano (\(timedOut.providerName)). Tente de novo ou escolha outro modelo em \(providersPage(system))."
                     : "The text model stopped answering halfway through the plan (\(timedOut.providerName)). Try again or pick another model in Settings › Providers."
             }
         }
         if let error = error as? ClaudeCodeError {
-            return error.message(preferredLanguages: preferredLanguages)
+            return error.message(preferredLanguages: preferredLanguages, on: system)
         }
         if error is DirectTextCut {
             return pt
@@ -341,17 +378,17 @@ public enum SpokenMessages: Sendable {
                 : "The new text stopped before its end, and nothing was changed. Try again."
         }
         if let refusal = OpenCodeRefusal(error) {
-            return openCodeRefusal(refusal, preferredLanguages: preferredLanguages)
+            return openCodeRefusal(refusal, preferredLanguages: preferredLanguages, on: system)
         }
         guard let error = error as? VersaillesError else { return nil }
         switch error {
         case .timeout:
             return pt
-                ? "O modelo de texto demorou demais para responder. Tente de novo ou escolha um modelo mais rápido em Ajustes › Provedores."
+                ? "O modelo de texto demorou demais para responder. Tente de novo ou escolha um modelo mais rápido em \(providersPage(system))."
                 : "The text model took too long to answer. Try again or pick a faster model in Settings › Providers."
         case .http(401, _), .http(403, _):
             return pt
-                ? "O modelo de texto recusou a chave. Confira a chave em Ajustes › Provedores."
+                ? "O modelo de texto recusou a chave. Confira a chave em \(providersPage(system))."
                 : "The text model refused the key. Check the key in Settings › Providers."
         case .http(402, _):
             return pt
@@ -359,37 +396,37 @@ public enum SpokenMessages: Sendable {
                 : "The text model refused the request for lack of credits or plan. Check your provider account."
         case .http(404, _):
             return pt
-                ? "O modelo de texto escolhido não existe para essa chave. Confira o nome do modelo em Ajustes › Provedores."
+                ? "O modelo de texto escolhido não existe para essa chave. Confira o nome do modelo em \(providersPage(system))."
                 : "The chosen text model does not exist for this key. Check the model name in Settings › Providers."
         case .http(429, _):
             return pt
                 ? "O modelo de texto atingiu o limite. Espere um minuto; se continuar, tente amanhã ou use outro modelo."
                 : "The text model hit its limit. Wait a minute; if it keeps happening, try tomorrow or use another model."
         case let .http(status, _) where (500...599).contains(status):
-            return modelDown(pt)
+            return modelDown(pt, system)
         case .providerUnavailable:
-            return modelDown(pt)
+            return modelDown(pt, system)
         case .network:
             return pt
                 ? "Não consegui falar com o modelo de texto. Confira sua conexão com a internet."
                 : "I could not reach the text model. Check your internet connection."
         case .decoding:
             return pt
-                ? "O modelo de texto mandou uma resposta que não consegui ler. Tente de novo ou escolha outro modelo em Ajustes › Provedores."
+                ? "O modelo de texto mandou uma resposta que não consegui ler. Tente de novo ou escolha outro modelo em \(providersPage(system))."
                 : "The text model sent an answer I could not read. Try again or pick another model in Settings › Providers."
         case .invalidInput:
             // The plan parser gives up on an answer made of lines that are not actions.
             return pt
-                ? "O modelo de texto respondeu num formato que não sei seguir. Tente de novo ou escolha outro modelo em Ajustes › Provedores."
+                ? "O modelo de texto respondeu num formato que não sei seguir. Tente de novo ou escolha outro modelo em \(providersPage(system))."
                 : "The text model answered in a format I cannot follow. Try again or pick another model in Settings › Providers."
         case .http, .cancelled, .unsupported, .missingCapability, .permissionDenied, .system, .elementNotFound:
             return nil
         }
     }
 
-    private static func modelDown(_ portuguese: Bool) -> String {
+    private static func modelDown(_ portuguese: Bool, _ system: HostSystem) -> String {
         portuguese
-            ? "O modelo de texto está fora do ar agora (o serviço respondeu com erro). Tente de novo ou escolha outro modelo em Ajustes › Provedores."
+            ? "O modelo de texto está fora do ar agora (o serviço respondeu com erro). Tente de novo ou escolha outro modelo em \(providersPage(system))."
             : "The text model is down right now (the service answered with an error). Try again or pick another model in Settings › Providers."
     }
 
@@ -406,22 +443,23 @@ public enum SpokenMessages: Sendable {
     /// The pill's answer when the request was set aside without any action: never silence.
     public static func notARequest(
         _ reason: NotARequestReason,
-        preferredLanguages: [String] = Locale.preferredLanguages
+        preferredLanguages: [String] = Locale.preferredLanguages,
+        on system: HostSystem = .current
     ) -> String {
-        let pt = isPortuguese(preferredLanguages)
+        let pt = isPortuguese(preferredLanguages), names = SystemNames.on(system)
         switch reason {
         case .nothingHeard:
             return pt
-                ? "Não ouvi um pedido. Segure o atalho e diga o que fazer, por exemplo: “abre o Notas”."
-                : "I did not hear a request. Hold the shortcut and say what to do, for example: “open Notes”."
+                ? "Não ouvi um pedido. Segure o atalho e diga o que fazer, por exemplo: “abre o \(names.notes)”."
+                : "I did not hear a request. Hold the shortcut and say what to do, for example: “open \(names.englishNotes)”."
         case .incomplete:
             return pt
-                ? "O pedido ficou pela metade. Diga de novo, inteiro, por exemplo: “abre o Notas”."
-                : "The request was cut short. Say it again in full, for example: “open Notes”."
+                ? "O pedido ficou pela metade. Diga de novo, inteiro, por exemplo: “abre o \(names.notes)”."
+                : "The request was cut short. Say it again in full, for example: “open \(names.englishNotes)”."
         case .notACommand:
             return pt
-                ? "Não entendi isso como um pedido. Comece pelo que fazer, por exemplo: “abre o Notas e escreve…”."
-                : "I did not take that as a request. Start with what to do, for example: “open Notes and write…”."
+                ? "Não entendi isso como um pedido. Comece pelo que fazer, por exemplo: “abre o \(names.notes) e escreve…”."
+                : "I did not take that as a request. Start with what to do, for example: “open \(names.englishNotes) and write…”."
         }
     }
 
@@ -474,10 +512,11 @@ public enum SpokenMessages: Sendable {
     }
 
     /// The Return meant for a field of a bar would have fallen in the text.
-    static func returnNotSent(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        isPortuguese(preferredLanguages)
-            ? "Não apertei Return: o cursor já tinha voltado para o texto, e ele seria apagado."
-            : "I didn't press Return: the cursor was already back in the text, which would have been erased."
+    static func returnNotSent(preferredLanguages: [String] = Locale.preferredLanguages, on system: HostSystem = .current) -> String {
+        let key = SystemNames.on(system).returnKey
+        return isPortuguese(preferredLanguages)
+            ? "Não apertei \(key): o cursor já tinha voltado para o texto, e ele seria apagado."
+            : "I didn't press \(key): the cursor was already back in the text, which would have been erased."
     }
 
     /// The new version is the text there is: there was nothing to correct, or the part they named is not in it.
@@ -493,8 +532,10 @@ public enum SpokenMessages: Sendable {
     }
 
     /// The screen changed while a text was typed over, so half of the new one is there. `isSpoken`: a voice does not read the sign of the key.
-    static func stoppedHalfway(isSpoken: Bool = false, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        let undo = isSpoken ? "Command Z" : "⌘Z"
+    static func stoppedHalfway(
+        isSpoken: Bool = false, preferredLanguages: [String] = Locale.preferredLanguages, on system: HostSystem = .current
+    ) -> String {
+        let undo = undoKeys(system, isSpoken: isSpoken)
         return isPortuguese(preferredLanguages)
             ? "Parei no meio da troca. \(undo) traz o texto de antes."
             : "I stopped halfway through. \(undo) brings the old text back."
@@ -620,11 +661,11 @@ public enum SpokenMessages: Sendable {
 
     /// A close by name that tabs with different titles answer to: none is closed.
     public static func tabAmbiguous(
-        name: String, said: String, preferredLanguages: [String] = Locale.preferredLanguages
+        name: String, said: String, closing: Bool = true, preferredLanguages: [String] = Locale.preferredLanguages
     ) -> String {
         isPortuguese(preferredLanguages)
-            ? "Há mais de uma aba \(asSaid(name, in: said)); não fechei nenhuma."
-            : "More than one tab matches \(shortened(name, maxCharacters: 60)); I closed none."
+            ? "Há mais de uma aba \(asSaid(name, in: said)); \(closing ? "não fechei nenhuma" : "diga o título dela")."
+            : "More than one tab matches \(shortened(name, maxCharacters: 60)); \(closing ? "I closed none" : "say its title")."
     }
 
     /// Asked to close something by a name that neither the page in front, nor another tab of its window, nor an open app has.
@@ -675,10 +716,19 @@ public enum SpokenMessages: Sendable {
     }
 
     /// A window asked to one side of the screen, where neither the application nor this macOS has the command.
-    static func windowNotPlaced(_ half: WindowHalf, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        isPortuguese(preferredLanguages)
-            ? "Não deu pra pôr a janela na \(half == .left ? "esquerda" : "direita"): este app ou esta versão do macOS não tem esse comando no menu Janela."
-            : "I couldn't put the window on the \(half == .left ? "left" : "right"): this app or this version of macOS has no such command in the Window menu."
+    static func windowNotPlaced(
+        _ half: WindowHalf, preferredLanguages: [String] = Locale.preferredLanguages, on system: HostSystem = .current
+    ) -> String {
+        let pt = isPortuguese(preferredLanguages)
+        let side = half == .left ? (pt ? "esquerda" : "left") : (pt ? "direita" : "right")
+        return switch system {
+        case .mac:
+            pt ? "Não deu pra pôr a janela na \(side): este app ou esta versão do macOS não tem esse comando no menu Janela."
+                : "I couldn't put the window on the \(side): this app or this version of macOS has no such command in the Window menu."
+        // There it is not a command of a menu, so nothing is said about why.
+        case .windows:
+            pt ? "Não deu pra pôr a janela na \(side)." : "I couldn't put the window on the \(side)."
+        }
     }
 
     // MARK: - One item, deleted
@@ -689,7 +739,7 @@ public enum SpokenMessages: Sendable {
     /// voice is heard by whoever is near.
     static func itemDeleted(
         _ kind: AskedDeletion.Kind?, name: String?, messages: Int? = nil, place: String?, canUndo: Bool = false, isForGood: Bool = false, isSpoken: Bool = false,
-        preferredLanguages: [String] = Locale.preferredLanguages
+        preferredLanguages: [String] = Locale.preferredLanguages, on system: HostSystem = .current
     ) -> String {
         let pt = isPortuguese(preferredLanguages), noun = (kind ?? .item).portuguese
         if isForGood || isSpoken {
@@ -697,7 +747,7 @@ public enum SpokenMessages: Sendable {
             return pt ? "Apaguei \(isForGood ? "para sempre " : "")\(what)." : "Deleted \(what)\(isForGood ? what.contains(", ") && messages != nil && !isSpoken ? ", forever" : " forever" : "")."
         }
         let kept = place.map { pt ? " \(noun.hasPrefix("a ") ? "Ela" : "Ele") está em “\($0)”." : " It is in “\($0)”." }
-            ?? (canUndo ? pt ? " ⌘Z traz de volta." : " ⌘Z brings it back." : "")
+            ?? (canUndo ? pt ? " \(undoKeys(system)) traz de volta." : " \(undoKeys(system)) brings it back." : "")
         return (pt ? "Apaguei " : "Deleted ") + itemDeleted(kind, name: name, messages: messages, isSpoken: false, portuguese: pt) + "." + kept
     }
 
@@ -715,9 +765,9 @@ public enum SpokenMessages: Sendable {
     }
 
     /// The application asks something of its own before it deletes.
-    static func itemAskedAboutByItsApplication(_ app: String, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        isPortuguese(preferredLanguages) ? "O app \(app) pediu uma confirmação: responda na janela dele."
-            : "\(app) is asking you to confirm: answer in its window."
+    static func itemAskedAboutByItsApplication(_ app: AppRef, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "O app \(app.shownName(english: false)) pediu uma confirmação: responda na janela dele."
+            : "\(app.shownName(english: true)) is asking you to confirm: answer in its window."
     }
 
     /// Not called by a name that holds something private.

@@ -1,7 +1,11 @@
 import Foundation
 import Testing
 import VersaillesCore
+#if canImport(VersaillesMac)
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 
 @Suite("When the words were heard")
 struct UtteranceClockTests {
@@ -39,6 +43,7 @@ struct UtteranceClockTests {
         #expect(finals.map(\.wordTimes) == [[1_880_000_000, 2_980_000_000, 3_000_000_000], [6_880_000_000, 6_980_000_000, 7_000_000_000]])
     }
 
+#if canImport(AVFoundation)
     /// The ranges are the ones the transcriber gave for voices whose pauses were known: `said` is where the voice began.
     @Test("a word of Apple starts where it was said, not where the pause before it did", arguments: [
         (" confirmar", 1.32, 3.60, 2.85), (" confirmar", 1.92, 3.48, 2.68), (" presença", 1.74, 3.36, 2.65), (" no", 3.36, 4.68, 4.29),
@@ -77,6 +82,7 @@ struct UtteranceClockTests {
         words.reset()
         #expect(words.wordMarks.isEmpty)
     }
+#endif
 
     @Test func theTimesAreNeverWrittenDown() throws {
         var words = Transcript(id: UUID(), text: "abre", isFinal: true, locale: "pt-BR", startedAt: .distantPast, updatedAt: .distantPast,

@@ -419,6 +419,7 @@ public struct ActionExecutor: Sendable {
     public let eventBus: EventBus?
     public let configuration: ActionExecutorConfiguration
     private let applicationResolver: (any FastPathApplicationResolving)?
+    private let system: HostSystem
     private let textInserter: (any TextInserter)?
     private let pointerGuide: (any PointerGuide)?
     private let clock: any Clock<Duration>
@@ -442,6 +443,7 @@ public struct ActionExecutor: Sendable {
     ///     keys are sent.
     ///   - style: the person's "Como escrever" and "Onde agir" choices; read once at the start of every step.
     ///   - logSink: where a drag given up halfway is noted ("drag cancelled"). Without one nothing is logged.
+    ///   - system: the one whose names `open` understands.
     public init(
         input: any InputDriver,
         applications: any ApplicationController,
@@ -456,8 +458,10 @@ public struct ActionExecutor: Sendable {
         typingPacing: TypingPacing = TypingPacing(),
         menuCommand: (any MenuCommandPressing)? = nil,
         style: @escaping @Sendable () -> ActionStyle = { ActionStyle.load() },
-        logSink: (any LogSink)? = nil
+        logSink: (any LogSink)? = nil,
+        system: HostSystem = .current
     ) {
+        self.system = system
         self.input = input
         self.applications = applications
         self.accessibility = accessibility
@@ -630,7 +634,7 @@ public struct ActionExecutor: Sendable {
         }
 
         do {
-            try step.action.validate()
+            try step.action.validate(on: system)
         } catch {
             return await finish(
                 step: step,
@@ -855,8 +859,11 @@ public struct ActionExecutor: Sendable {
 
     /// The identity to open for `name`: the installed application the catalog knows by it, else the running
     /// application whose bundle identifier it is (a system app the catalog does not list is still there to be
-    /// brought forward). Anything else is refused: a name is never handed to the system to guess.
+    /// brought forward). Anything else is refused: a name is never handed to the system to guess. The folders that Windows knows by a name of
+    /// its own ("shell:Downloads") are in no catalog, and only the ones of the table are opened; so are the pages of its Settings.
     private func applicationIdentifier(for name: String) async throws -> String {
+        if system == .windows, FastPathConfig.windowsSystemFolders.values.contains(name) { return name }
+        if system == .windows, let page = FastPathConfig.windowsSettingsPage(named: name) { return page }
         guard let applicationResolver else { return name }
         if let resolved = applicationResolver.resolveExactApplication(named: name) { return resolved.bundleID }
         let running = try await applications.runningApplications()
@@ -1116,7 +1123,23 @@ public struct ActionExecutor: Sendable {
                     try await confirmWritten(asked, into: written, before: field.value, typed: true))
             }
 
-        case let .press(combo) where combo.targetsFrontApplication:
+        // No key does it on Windows: the application is told apart by its windows, and none has to come to the front first.
+        case let .press(combo) where combo.windowsCommand?.isDoneWithoutKeys == true:
+            guard let command = combo.windowsCommand, let app = approvedApplication ?? approvedTarget?.app else {
+                throw TargetResolutionError.noApprovedApplication
+            }
+            try Task.checkCancellation()
+            await tracker.use(.accessibility)
+            do {
+                try await applications.perform(command, in: app)
+            } catch let error where !(error is CancellationError) {
+                guard let half = WindowHalf(combo) else { throw error }
+                throw TargetResolutionError.noWindowCommand(half)
+            }
+            await tracker.markEffectApplied()
+
+        // One that deletes an item goes only to that item, whatever the key: on Windows it may be Ctrl+D.
+        case let .press(combo) where combo.targetsFrontApplication && deletedItem == nil:
             guard let app = approvedApplication ?? approvedTarget?.app else {
                 throw TargetResolutionError.noApprovedApplication
             }
@@ -1128,6 +1151,7 @@ public struct ActionExecutor: Sendable {
                 await tracker.markEffectApplied()
                 return
             }
+            await focusPageBeforePageEnd(combo, in: app)
             let key = await asThisMacTakesIt(combo, in: app)
             try Task.checkCancellation()
             await tracker.use(.keys)
@@ -1136,12 +1160,15 @@ public struct ActionExecutor: Sendable {
 
         case let .press(combo):
             // The gate judged the control that has the focus: a key that acts on it goes to that one only.
-            let acts = Self.actsOnFocus(combo)
+            let acts = Self.actsOnFocus(combo) || deletedItem != nil
             let focused = try await confirmFocus(approvedTarget, sameElement: acts, forKey: true)
             try Task.checkCancellation()
             // Keystrokes go to whichever application is in front, not to the one that owns the element.
             try await bringTargetToFront(approvedTarget)
             _ = try await awaitFocus(focused, sameElement: acts, forKey: true)
+            if let app = approvedApplication ?? approvedTarget?.app {
+                await focusPageBeforePageEnd(combo, in: app, focused: approvedTarget)
+            }
             // The wait for the focus can take long enough for another application to come forward, or another item to be chosen.
             if let deletedItem { try await requireSame(deletedItem) }
             try await requireFront(approvedTarget)
@@ -1920,8 +1947,18 @@ public struct ActionExecutor: Sendable {
             return Self.selectionAttribute
         }
 
+        // A mouse click needs the element on a screen: bring it into view first, and click where it then is,
+        // never at the centre of a frame the window cuts off.
+        var target = element
+        if target.actions.contains("AXScrollToVisible"), let frame = target.frame {
+            let screens = await input.pointerSurroundings().screens
+            if !screens.isEmpty, !screens.contains(where: { $0.contains(frame.center) }) {
+                try? await accessibility.perform("AXScrollToVisible", on: target.id)
+                if let live = try? await accessibility.pin(target) { target = live }
+            }
+        }
         try await clickWithTheMouse(
-            element, approvedID: approvedID, button: button, count: count, reason: mouseReason, context: context)
+            target, approvedID: approvedID, button: button, count: count, reason: mouseReason, context: context)
         return nil
     }
 
@@ -2074,9 +2111,10 @@ public struct ActionExecutor: Sendable {
     /// element there is no proof of where the keys would land, so nothing is sent.
     ///
     /// The field that took the place of the approved one (`ReplacedField`) is returned instead of it. `forKey`: a key acts
-    /// on the field instead of writing in it, so it follows only from one search field to another.
+    /// on the field instead of writing in it, so it follows only from one search field to another. `justTyped`: a key of this same text went
+    /// to `target` a moment ago, so a display may already show it.
     private func confirmFocus(
-        _ target: ScreenElement?, sameElement: Bool = false, forKey: Bool = false
+        _ target: ScreenElement?, sameElement: Bool = false, forKey: Bool = false, justTyped: Bool = false
     ) async throws -> ScreenElement {
         guard let target else { throw TargetResolutionError.noFocusedElement }
         var why: any Error = TargetResolutionError.focusMoved(target.id)
@@ -2085,6 +2123,8 @@ public struct ActionExecutor: Sendable {
             if await takesKeys(live, sameElement: sameElement) { return live }
         } catch let error as ApprovedElementError {
             why = error
+            if justTyped, case .changed(_, attribute: "title") = error, let app = target.app, await isFrontmost(app),
+               let display = await focusedNow(in: app), ElementIdentity.isDisplay(target, nowShowing: display) { return display }
         }
         if Self.isGone(why), FieldFinder.isTextField(target) {
             // Another field may be on its way.
@@ -2123,6 +2163,23 @@ public struct ActionExecutor: Sendable {
             if why is ApprovedElementError, !Self.isGone(why) || !FieldFinder.isTextField(live) { throw why }
         }
         throw why
+    }
+
+    /// A page end goes to the page: with the focus on a browser button, the key presses nothing there.
+    private func focusPageBeforePageEnd(_ combo: KeyCombo, in app: AppRef, focused known: ScreenElement? = nil) async {
+        guard system == .windows else { return }
+        let isPageEnd = combo.key == "home" || combo.key == "end"
+            || (combo.key == "up" || combo.key == "down") && combo.modifiers == [.command]
+        guard isPageEnd else { return }
+        let focused: ScreenElement?
+        if let known { focused = known } else { focused = try? await accessibility.focusedElementNow(in: app) }
+        guard focused?.role == .button,
+              let snapshot = try? await accessibility.snapshot(AccessibilityQuery(
+                  app: app, maxElements: 500, maxDepth: 32, interactiveOnly: false, includeOffscreen: false, maxShownInPage: 1500)),
+              let page = snapshot.elements.first(where: { $0.rawRole == "AXWebArea" })
+                  ?? snapshot.elements.first(where: { $0.role == .scrollArea })
+        else { return }
+        try? await accessibility.perform("AXFocus", on: page.id)
     }
 
     private static func isGone(_ error: any Error) -> Bool {
@@ -2179,12 +2236,17 @@ public struct ActionExecutor: Sendable {
     /// sheet, a list and a page take the others as they come, a shell goes to its marks with the arrows and the file manager opens what is
     /// selected. In a box with nothing in it the arrow may be for the last message sent. With no answer about the focus, nobody knows which it is.
     private func asThisMacTakesIt(_ combo: KeyCombo, in app: AppRef) async -> KeyCombo {
+        #if os(Windows)
+        // Control with Home or End is the way there, and with Shift the arrows would select a paragraph instead.
+        return combo
+        #else
         guard let arrow = ["home": "up", "end": "down"][combo.key], !combo.modifiers.isDisjoint(with: [.command, .control]),
               !combo.modifiers.contains(.option), !KnownApplications.isTerminal(app.bundleID), app.bundleID?.lowercased() != "com.apple.finder",
               let focused = await focusedNow(in: app), focused.role != .comboBox, Self.takesText(focused),
               focused.value?.contains(where: { !$0.isWhitespace }) == true, !Self.isOfACell(focused) else { return combo }
         return (try? KeyCombo(
             key: Self.movesWithHomeAndEnd(app) ? combo.key : arrow, modifiers: combo.modifiers.subtracting([.control]).union([.command]))) ?? combo
+        #endif
     }
 
     /// Whether a box is where a cell of a sheet is written, called by its place: "B12", "Célula AA7".
@@ -2589,7 +2651,8 @@ public struct ActionExecutor: Sendable {
                 logSink?.log(.info, category: "ActionExecutor", "written text not read back element=\(field.id.rawValue)")
                 return nil
             }
-            guard case let .read(value, isFocused) = reading else { return nil }
+            guard case let .read(answer, isFocused) = reading else { return nil }
+            let value = typed && WrittenTextCheck.tellsNothing(field, now: answer) ? nil : answer
             let lost: Bool
             if let value {
                 lost = WrittenTextCheck.isLost(written: text, before: before, now: value)
@@ -2722,7 +2785,7 @@ public struct ActionExecutor: Sendable {
                 if index > 0 {
                     if let interval { try await clock.sleep(for: interval) }
                     // Checked against its previous state, so a field that grows with the text stays the same one.
-                    focused = try await confirmFocus(focused, sameElement: sameElement)
+                    focused = try await confirmFocus(focused, sameElement: sameElement, justTyped: true)
                 }
                 try await requireFront(context.approvedTarget)
                 try Task.checkCancellation()

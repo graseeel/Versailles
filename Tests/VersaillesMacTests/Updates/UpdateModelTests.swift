@@ -1,14 +1,22 @@
+#if canImport(AppKit)
 import AppKit
-import Foundation
 import SwiftUI
+#endif
+import Foundation
+#if canImport(os)
 import os
+#endif
 import Testing
 import VersaillesCore
 import VersaillesPlatform
 import VersaillesProviders
 import VersaillesRuntime
 import VersaillesTestSupport
+#if canImport(VersaillesMac)
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 
 @MainActor
 struct UpdateModelTests {
@@ -24,6 +32,7 @@ struct UpdateModelTests {
             var power = true
             var log: [String] = []
             var updated: AppVersionNumber?
+            var opensAgain: Bool?
         }
 
         let state = OSAllocatedUnfairLock(initialState: State())
@@ -40,7 +49,13 @@ struct UpdateModelTests {
                 ready: { self.state.withLock { $0.ready } },
                 discard: { self.state.withLock { $0.ready = nil } },
                 refused: { self.state.withLock { $0.refused } },
-                install: { _ in log("install"); try self.state.withLock { if $0.installFails { throw URLError(.unknown) } } },
+                install: { _, opensAgain in
+                    log("install")
+                    try self.state.withLock {
+                        $0.opensAgain = opensAgain
+                        if $0.installFails { throw URLError(.unknown) }
+                    }
+                },
                 follow: { log("follow"); return true },
                 confirm: { self.state.withLock { $0.updated } },
                 hasPower: { self.state.withLock { $0.power } })
@@ -71,6 +86,7 @@ struct UpdateModelTests {
         #expect(model.installsOnLeaving)
         #expect(await model.install())
         #expect(bench.log == ["look", "bring", "install"], "it does not open again by itself")
+        #expect(bench.state.withLock { $0.opensAgain } == false)
     }
 
     @Test func offMeansNoRequestAtAll() async throws {
@@ -136,7 +152,7 @@ struct UpdateModelTests {
         unversioned.openPage = { page = $0 }
         unversioned.start()
         unversioned.check()
-        #expect(page == AppVersion.releases && !unversioned.schedule.isRunning)
+        #expect(page == UpdateSource.releases && !unversioned.schedule.isRunning)
     }
 
     @Test func aVersionThatDidNotOpenIsSaidOnTheNextStart() {
@@ -197,6 +213,7 @@ struct UpdateModelTests {
         #expect(left == 1 && model.installsOnLeaving)
         #expect(await model.install())
         #expect(bench.log.suffix(2) == ["install", "follow"])
+        #expect(bench.state.withLock { $0.opensAgain } == true)
     }
 
     /// Asked for one version, it does not restart by itself hours later for the next.
@@ -234,6 +251,7 @@ struct UpdateModelTests {
         #expect(left == 1 && !model.restartsWhenFree)
     }
 
+    #if canImport(AppKit)
     /// Quitting waits for an answer that comes on the main queue: called from one of its turns, it would wait forever.
     ///
     /// Another test may be turning the run loop inside a turn of that queue, and then the queue is held by it, not by `quit`.
@@ -253,6 +271,7 @@ struct UpdateModelTests {
         }
         #expect(answered)
     }
+    #endif
 
     @Test func aRestartThatCannotBeDoneKeepsTheAppOpen() async throws {
         let offer = try offer()
@@ -309,6 +328,26 @@ struct UpdateModelTests {
         #expect(UpdateModel.live(arguments: ["Versailles", "--update-feed"]).current == nil)
     }
 
+    #if canImport(AppKit)
+    @Test func localFeedFlagWorksInDebugAndRelease() {
+        #expect(UpdateModel.source(for: ["Versailles"]) == .gitHub)
+        let local = UpdateModel.source(for: ["Versailles", "--update-feed", "/tmp/feed.json"])
+        #expect(local?.isLocal == true && local?.feed == URL(fileURLWithPath: "/tmp/feed.json"))
+        #expect(UpdateModel.source(for: ["Versailles", "--update-feed", "https://example.com/feed.json"]) == nil)
+        #expect(UpdateModel.source(for: ["Versailles", "--update-feed"]) == nil)
+    }
+    #endif
+
+    @Test func closedFromOutsideDoesNotInstall() async throws {
+        let offer = try offer()
+        bench.state.withLock { $0.offer = offer }
+        let model = model()
+        await model.look(asked: true)
+        #expect(model.installsOnLeaving)
+        model.closedFromOutside()
+        #expect(!model.installsOnLeaving)
+    }
+
     @Test func littleBatteryIsNotEnough() {
         func source(_ state: String, _ left: Int) -> [String: Any] {
             ["Power Source State": state, "Current Capacity": left, "Max Capacity": 100]
@@ -317,6 +356,7 @@ struct UpdateModelTests {
         #expect(UpdatePower.isEnough([source("Battery Power", 60)]) && !UpdatePower.isEnough([source("Battery Power", 12)]))
     }
 
+    #if canImport(AppKit)
     @Test func aNoticeGivesWayToARequest() async throws {
         let overlay = NotchOverlay(reduceMotion: { true })
         #expect(overlay.showNotice("New version", "Versailles 0.2.2 is ready"))
@@ -330,6 +370,7 @@ struct UpdateModelTests {
         #expect(overlay.isPresenting, "only a notice gives way")
         await overlay.hide()
     }
+    #endif
 
     @Test func theWordsAreShortInBothLanguages() {
         for (language, piece) in [("pt-BR", "Reiniciar e atualizar"), ("en-US", "Restart and Update")] {
@@ -341,8 +382,31 @@ struct UpdateModelTests {
         }
     }
 
+    @Test func thePillNoticeNamesTheMenuEachSystemHas() throws {
+        let version = try #require(AppVersionNumber("0.3.0"))
+        let windowsPt = UpdateText(preferredLanguages: ["pt-BR"])
+        #expect(windowsPt.notice(.ready(version), on: .windows)
+            == "Versailles 0.3.0 está pronto. Atualize pelo menu do ícone perto do relógio")
+        #expect(windowsPt.notice(.available(version), on: .windows)
+            == "Versailles 0.3.0 disponível. Veja no menu do ícone perto do relógio")
+        #expect(UpdateText(preferredLanguages: ["en-US"]).notice(.ready(version), on: .windows)
+            == "Versailles 0.3.0 is ready. Update from the icon menu near the clock")
+        #expect(UpdateText(preferredLanguages: ["en-US"]).notice(.available(version), on: .windows)
+            == "Versailles 0.3.0 is available. See the icon menu near the clock")
+        #expect(windowsPt.notice(.idle, on: .windows).isEmpty)
+        #expect(windowsPt.notice(.ready(version), on: .mac)
+            == "Versailles 0.3.0 está pronto. Atualize pelo menu")
+        #expect(windowsPt.notice(.available(version), on: .mac)
+            == "Versailles 0.3.0 disponível. Veja no menu")
+        #expect(UpdateText(preferredLanguages: ["en-US"]).notice(.ready(version), on: .mac)
+            == "Versailles 0.3.0 is ready. Update from the menu")
+        #expect(UpdateText(preferredLanguages: ["en-US"]).notice(.available(version), on: .mac)
+            == "Versailles 0.3.0 is available. See the menu")
+    }
+
     // MARK: Pictures
 
+    #if canImport(AppKit)
     /// Draws the page and the notice to `VERSAILLES_UPDATE_SNAPSHOTS`. Off otherwise.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VERSAILLES_UPDATE_SNAPSHOTS"] != nil))
     func pictures() async throws {
@@ -426,4 +490,5 @@ struct UpdateModelTests {
                            size: CGSize(width: width + 96, height: 148))
         }
     }
+    #endif
 }

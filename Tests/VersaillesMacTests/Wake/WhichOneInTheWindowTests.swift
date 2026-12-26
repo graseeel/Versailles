@@ -2,7 +2,11 @@ import Foundation
 import Testing
 import VersaillesCore
 @testable import VersaillesRuntime
+#if canImport(VersaillesMac)
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 
 /// "O do Caio" is talk, but for the seconds after "Which one: …?".
 @Suite("Answering which one in the open window")

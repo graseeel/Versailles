@@ -5,6 +5,7 @@ import FoundationNetworking
 import Testing
 @testable import VersaillesProviders
 import VersaillesCore
+import VersaillesTestServer
 import VersaillesTestSupport
 
 @Test func mockHTTPTransportMatchesURLAndBodyAndRecordsRequests() async throws {
@@ -44,6 +45,31 @@ import VersaillesTestSupport
 
     #expect(chunks == ["data: one\n", "data: two\n"])
     #expect(transport.recordedRequests().count == 1)
+}
+
+@Test func mockHTTPTransportStreamEndsAsRedactedHTTPErrorForNon2xx() async throws {
+    let url = URL(string: "https://example.com/unavailable")!
+    let transport = MockHTTPTransport(routes: [
+        MockHTTPRoute(url: url, response: HTTPResponse(
+            statusCode: 503,
+            body: Data("api_key=urlsessionsecretvalue123".utf8)
+        )),
+    ])
+    var caught: VersaillesError?
+
+    do {
+        for try await _ in transport.stream(HTTPRequest(url: url)) {}
+    } catch let error as VersaillesError {
+        caught = error
+    }
+
+    guard case let .http(status, bodyPreview) = caught else {
+        Issue.record("Expected redacted HTTP error, got \(String(describing: caught))")
+        return
+    }
+    #expect(status == 503)
+    #expect(!bodyPreview.contains("urlsessionsecretvalue123"))
+    #expect(bodyPreview.contains("api_key=<redacted>"))
 }
 
 @Test func mockHTTPTransportThrowsWhenNoRouteMatches() async {

@@ -12,6 +12,21 @@ As opções e os códigos de saída estão no cabeçalho de [`scripts/verify-app
 
 Direto no app, uma gravação WAV ocupa o lugar do microfone (`--agent-test-audio`), sem som e sem abrir microfone. Com `--agent-test-audio-mode wake`, ela toca uma vez, em tempo real, para a escuta do nome e para a do pedido, e pode trazer vários pedidos separados por uns 4 s de silêncio (comece com 1 s). O nome ligado, a janela aberta e a voz (`--agent-test-voice apple|parakeet`) valem só nessa execução. O `result.json` diz, por fala, o que foi ouvido, se a pílula abriu, as ações e o motivo quando nada aconteceu. Com a tela bloqueada ou apagada o app não escuta o nome, e o relatório diz isso.
 
+### No Windows
+
+O `VersaillesWinApp.exe` aceita as mesmas opções e as mesmas variáveis, com caminhos como `C:\testes\fala.wav`, e sai com os mesmos códigos (73: não havia onde escrever o relatório). Rode na área de trabalho: sem ela não há capturas, e o resultado sai como `error`. Feche antes o Versailles que estiver aberto.
+
+```bat
+set VERSAILLES_AGENT_TEST=1
+set VERSAILLES_AGENT_TEST_PROVIDER=C:\testes\roteiro.json
+VersaillesWinApp.exe --agent-test-audio C:\testes\fala.wav --agent-test-report C:\testes\relatorio
+```
+
+- **Sem modelo de voz no computador**, o roteiro diz as palavras de cada frase, em ordem: `{"version": 1, "hears": ["que horas são"]}`. O microfone, a pausa que fecha a frase, a conversa aberta e o resto são os do app. Sem `hears`, quem ouve é a voz das configurações, ou a do computador com `--agent-test-voice parakeet`.
+- **`hold` e `open`** fazem hoje o mesmo: o app do Windows ainda não usa a soltura do atalho, e a frase termina na pausa. O relatório não traz `release`.
+- **`wake`** ainda não existe no Windows, e o relatório diz isso.
+- As palavras ouvidas ficam só no `result.json`; o `log.txt` traz a hora e o tamanho.
+
 ## Por que é assim
 
 - **Sem porta nem socket.** O modo só liga com `VERSAILLES_AGENT_TEST=1` mais os argumentos `--agent-test-command` e `--agent-test-report`. É uma execução única pelo mesmo caminho do "Digitar comando…".

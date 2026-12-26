@@ -78,6 +78,7 @@ struct SoundKey: Equatable, Sendable {
     }
 }
 
+#if canImport(CoreML)
 /// `PersonalWords` as the model needs them: how each one sounds and the pieces that write it.
 struct ParakeetWordList: Sendable {
     struct Entry: Sendable {
@@ -294,3 +295,4 @@ final class ParakeetBranch<State> {
         return end > floor ? end : -.infinity
     }
 }
+#endif

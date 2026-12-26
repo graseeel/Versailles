@@ -4,13 +4,16 @@ import VersaillesCore
 /// `press cmd+=`, `press cmd+shift+:`, `press esc`: the key by its symbol, or by a name that is not the one of the grammar. It is
 /// turned into the grammar's own before anything judges it, so one shortcut has one name for the safety gate and the history.
 enum KeyByAnotherName {
-    static func press(in line: String) -> Action? {
+    static func press(in line: String, on system: HostSystem = .current) -> Action? {
         guard line.lowercased().hasPrefix("press ") else { return nil }
         var written = line.dropFirst(6).trimmingCharacters(in: .whitespaces).lowercased()
         if written.count > 2, written.hasPrefix("\""), written.hasSuffix("\"") { written = String(written.dropFirst().dropLast()) }
         var parts = written.split(separator: "+", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
         // `cmd++`: the last one is the key.
         if parts.count > 1, parts.suffix(2) == ["", ""] { parts.replaceSubrange((parts.count - 2)..., with: ["plus"]) }
+        if system == .windows, parts.count == 1, let command = WindowsCommand(rawValue: parts[0].replacingOccurrences(of: "[ _]+", with: "-", options: .regularExpression)) {
+            return .press(KeyCombo(command))
+        }
         guard let name = parts.popLast(), let key = named(name) else { return nil }
         if key.sign == .plus, parts.contains(where: ["cmd", "command", "ctrl", "control"].contains) {
             // The shortcut told as ⌘+ is the one of ⌘=, with no shift: that is the key the sign is on.

@@ -18,7 +18,7 @@ public enum ApplicationOpenFailure: Sendable {
 
     /// The pill sentence for a failed `.openApplication` step, or nil when `reason` is about something else.
     public static func userMessage(
-        appName: String, reason: String, preferredLanguages languages: [String] = Locale.preferredLanguages
+        appName: String, reason: String, preferredLanguages languages: [String] = Locale.preferredLanguages, on system: HostSystem = .current
     ) -> String? {
         let name = appName.trimmingCharacters(in: .whitespacesAndNewlines)
         if reason.hasPrefix(notFoundPrefix) || reason.hasPrefix(unresolvedPrefix) {
@@ -27,12 +27,10 @@ public enum ApplicationOpenFailure: Sendable {
                 : localizedText("Não achei o app \(name).", "I couldn't find the app \(name).", languages)
         }
         if reason.hasPrefix(launchFailedPrefix) {
+            let os = SystemNames.on(system).system
             return name.isEmpty
-                ? localizedText(
-                    "Achei esse app, mas o macOS não deixou abrir.", "I found that app, but macOS didn't let it open.", languages)
-                : localizedText(
-                    "Achei o app \(name), mas o macOS não deixou abrir.",
-                    "I found the app \(name), but macOS didn't let it open.", languages)
+                ? localizedText("Achei esse app, mas o \(os) não deixou abrir.", "I found that app, but \(os) didn't let it open.", languages)
+                : localizedText("Achei o app \(name), mas o \(os) não deixou abrir.", "I found the app \(name), but \(os) didn't let it open.", languages)
         }
         return nil
     }

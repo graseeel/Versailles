@@ -587,7 +587,7 @@ struct ProviderBadge: View {
         if entry.type == .claudeCodeSubscription {
             let pt = SpokenMessages.isPortuguese()
             guard entry.enabled else { return pt ? "Desativado" : "Disabled" }
-            return ClaudeCodeLabels.status(model.claudeState, portuguese: pt)
+            return ClaudeCodeLabels.status(model.claudeState)
         }
         guard entry.enabled else { return appText("Desativado", "Disabled") }
         let subscription = entry.type == .chatGPTSubscription
@@ -954,7 +954,7 @@ final class ProviderDraft {
         model.perform { [self] in
             var saved = entry
             if let secret, asksPlan {
-                let entries = await model.following(secret, in: entry)
+                let entries = await model.editing.following(secret, in: entry)
                 saved = entries[0]
                 self.entry = saved
                 do { try await model.save(entries, key: secret) } catch let error as UnsuitableModel {

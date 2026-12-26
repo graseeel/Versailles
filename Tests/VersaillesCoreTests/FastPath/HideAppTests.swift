@@ -16,11 +16,11 @@ private struct Running: FastPathApplicationResolving {
 /// "Esconde o Safari" brought the app to the front and left it there.
 @Suite("Hiding an app")
 struct HideAppTests {
-    private func decide(_ text: String, resolver: Running = Running()) -> FastPathDecision {
+    private func decide(_ text: String, resolver: Running = Running(), on system: HostSystem = .current) -> FastPathDecision {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         let transcript = Transcript(id: UUID(), text: text, isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now,
                                     providerID: FastPathEngine.typedProviderID)
-        return FastPathEngine(appResolver: resolver).evaluate(transcript: transcript, sessionOpen: true, snapshot: nil, lastActionLine: nil)
+        return FastPathEngine(appResolver: resolver, system: system).evaluate(transcript: transcript, sessionOpen: true, snapshot: nil, lastActionLine: nil)
     }
 
     @Test(arguments: [
@@ -28,8 +28,9 @@ struct HideAppTests {
         ("hide the Safari app", "Safari"), ("esconde o app Notas", "Notas"), ("hide Notes", "Notes"),
     ])
     func thatAppComesToTheFrontAndIsHidden(text: String, app: String) throws {
-        let hide = Action.press(try KeyCombo(key: "h", modifiers: [.command]))
-        #expect(decide(text).actions == [.openApplication(name: app), hide], "\(text)")
+        #expect(decide(text, on: .mac).actions == [.openApplication(name: app), .press(try KeyCombo(key: "h", modifiers: [.command]))], "\(text)")
+        // Ctrl+H is the history of a browser: no key goes out there.
+        #expect(decide(text, on: .windows).actions == [.openApplication(name: app), .press(KeyCombo(.hideApp))], "\(text)")
     }
 
     @Test(arguments: [
@@ -37,9 +38,11 @@ struct HideAppTests {
         "esconde o Safari e abre as notas", "esconde",
     ])
     func whatIsOnTheScreenIsNotAnApp(text: String) {
-        let decision = decide(text)
-        #expect(decision.actions.isEmpty, "\(text)")
-        #expect(decision.route != .local || decision.clarification == nil, "\(text)")
+        for system in HostSystem.allCases {
+            let decision = decide(text, on: system)
+            #expect(decision.actions.isEmpty, "\(text)")
+            #expect(decision.route != .local || decision.clarification == nil, "\(text)")
+        }
     }
 
     @Test func anAppThatIsNotRunningIsNotOpenedToBeHidden() {

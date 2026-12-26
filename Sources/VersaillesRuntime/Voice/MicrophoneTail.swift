@@ -196,15 +196,15 @@ public final class MicrophoneTail: @unchecked Sendable {
     public var gaveTheCall: Bool { withState { $0.gaveTheCall } }
 
     /// The shortcut went down: people start to speak with the key, and some a moment before.
-    public func beginAtThePress() {
-        let moment = now()
+    public func beginAtThePress(at stamp: UInt64? = nil) {
+        let moment = stamp ?? now()
         begin(at: moment - min(moment, 150_000_000))
         withState { ($0.isPressed, $0.ends, $0.releasedAt) = (true, nil, nil) }
     }
 
     /// The shortcut came up. Who listens for what was said with it, if not ready yet, gets nothing said after it.
-    public func endAtTheRelease() {
-        let released = now(), ends = released + UInt64((Self.afterTheRelease + latency()) / .nanoseconds(1))
+    public func endAtTheRelease(at stamp: UInt64? = nil) {
+        let released = stamp ?? now(), ends = released + UInt64((Self.afterTheRelease + latency()) / .nanoseconds(1))
         withState {
             $0.releasedAt = released
             if $0.isPressed { $0.ends = ends }

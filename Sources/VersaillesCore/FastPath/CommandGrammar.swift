@@ -20,13 +20,25 @@ public struct CommandGrammar: Sendable {
     /// Current config snapshot (aliases are looked up per call so tests can vary them).
     public var config: FastPathConfig
     let appResolver: (any FastPathApplicationResolving)?
+    /// Whose keyboard the person says the keys of.
+    let system: HostSystem
 
     public init(
         config: FastPathConfig = .default,
-        appResolver: (any FastPathApplicationResolving)? = nil
+        appResolver: (any FastPathApplicationResolving)? = nil,
+        system: HostSystem = .current
     ) {
         self.config = config
         self.appResolver = appResolver
+        self.system = system
+    }
+
+    /// The spoken names of this system: on Windows the customary names there ("finder" is the Explorer) over the
+    /// configured ones, unchanged on the Mac.
+    var effectiveAppAliases: [String: String] {
+        system == .windows
+            ? config.appAliases.merging(FastPathConfig.windowsAppAliases) { _, new in new }
+            : config.appAliases
     }
 
     // MARK: - helpers
@@ -163,6 +175,10 @@ public struct CommandGrammar: Sendable {
 
     private func isComposite(_ words: [String]) -> Bool {
         guard words.count >= 5 else { return false }
+        // "abre as configurações de data e hora": one page of the Settings of Windows, not two requests.
+        if system == .windows, (1...2).contains(where: {
+            FastPathConfig.windowsSettingsPage(named: words[$0...].joined(separator: " ")) != nil
+        }) { return false }
         // "abre o Safari e digita ..." / "open Safari and type ..."
         for index in words.indices where words[index] == "e" || words[index] == "and" {
             let before = words[..<index]
@@ -506,11 +522,11 @@ public struct CommandGrammar: Sendable {
 
     private func windowAction(normalized: String) -> Action? {
         switch normalized {
-        case "minimiza esta janela", "minimize this window", "minimiza a janela":
-            return combo("m", [.command])
-        case "maximiza esta janela", "maximize this window", "maximiza a janela":
+        case "minimiza esta janela", "minimiza essa janela", "minimize this window", "minimiza a janela":
+            return keyAction(.minimizeWindow)
+        case "maximiza esta janela", "maximiza essa janela", "maximize this window", "maximiza a janela":
             // Full-screen toggle: cmd+ctrl+f (fastpath.md corpus).
-            return combo("f", [.command, .control])
+            return keyAction(.maximizeWindow)
         case "seleciona tudo", "select all":
             return combo("a", [.command])
         case "salva o arquivo", "save the file":
@@ -529,11 +545,14 @@ public struct CommandGrammar: Sendable {
         case "desfaz", "desfazer", "desfaiz", "undo", "desfaz isso":
             return combo("z", [.command])
         case "refaz", "refazer", "redo":
-            return combo("z", [.command, .shift])
+            return keyAction(.redo)
         default:
             return nil
         }
     }
+
+    /// The key that does it on this system.
+    private func keyAction(_ command: CommonCommand) -> Action? { command.keys(on: system).first.map(Action.press) }
 
     // MARK: - tab close helper
 
@@ -552,8 +571,27 @@ public struct CommandGrammar: Sendable {
         ["on", "my", "mac"], ["on", "the", "mac"], ["on", "this", "mac"], ["on", "my", "computer"],
     ]
 
-    static func strippingThisComputer(_ rest: [String]) -> [String] {
-        for tail in thisComputerTails where rest.count > tail.count && Array(rest.suffix(tail.count)) == tail {
+    /// The same on Windows, by what a person there also calls the machine and its system. Not on a Mac, where "no Windows"
+    /// may ask for a virtual machine. The longer of two endings comes first, so that "aqui" goes with the rest.
+    private static let thisPCTails: [[String]] = [
+        ["aqui", "no", "meu", "pc"], ["no", "meu", "pc"], ["aqui", "no", "pc"], ["no", "pc"], ["neste", "pc"], ["nesse", "pc"], ["do", "meu", "pc"],
+        ["aqui", "no", "meu", "computador"], ["aqui", "no", "computador"], ["neste", "computador"], ["nesse", "computador"],
+        ["do", "meu", "computador"], ["no", "meu", "windows"], ["no", "windows"],
+        ["on", "my", "pc"], ["on", "the", "pc"], ["on", "this", "pc"], ["on", "the", "computer"], ["on", "this", "computer"],
+        ["on", "my", "windows"], ["on", "windows"],
+    ]
+
+    #if os(Windows)
+    /// Endings that ask for the site, not for an app of that name: "abre o Gmail no navegador".
+    private static let inBrowserTails: [[String]] = [
+        ["no", "navegador"], ["no", "meu", "navegador"], ["pelo", "navegador"], ["no", "browser"],
+        ["in", "the", "browser"], ["in", "my", "browser"],
+    ]
+    #endif
+
+    static func strippingThisComputer(_ rest: [String], on system: HostSystem = .current) -> [String] {
+        let tails = system == .windows ? thisPCTails + thisComputerTails : thisComputerTails
+        for tail in tails where rest.count > tail.count && Array(rest.suffix(tail.count)) == tail {
             return Array(rest.dropLast(tail.count))
         }
         return rest
@@ -596,6 +634,13 @@ public struct CommandGrammar: Sendable {
         // An address: "abre o site example.com", "abre example.com". Only the web opens; a scheme that is
         // not http or https is refused with a sentence.
         if isOpen, let address = addressMatch(rest: rest, original: originalObject) { return address }
+
+        // "abre as configurações do wi-fi": that page of the Settings of Windows, by the name it was asked for.
+        if system == .windows, FastPathConfig.windowsSettingsPage(named: object) != nil,
+           appResolver?.resolveApplication(named: "Settings") != nil {
+            let written = originalObject.flatMap { FastPathConfig.windowsSettingsPage(named: $0) == nil ? nil : $0 }
+            return .local([.openApplication(name: written ?? object)])
+        }
 
         // "abre o site da X", "a página do X", "the X website": a site by its name, never an app of that name.
         if let site = siteNamed(rest: rest, object: object) { return site }
@@ -669,7 +714,7 @@ public struct CommandGrammar: Sendable {
                     let tied = appResolver.tiedApplications(for: object)
                     if tied.count > 1 { return .clarify(.chooseApplication(heard: object, tied)) }
                 }
-                let canonical = config.appAliases[object] ?? fuzzyAlias(object)
+                let canonical = effectiveAppAliases[object] ?? fuzzyAlias(object)
                 if let canonical, let app = appResolver.resolveApplication(named: canonical) {
                     return .local([.openApplication(name: app.displayName)])
                 }
@@ -681,6 +726,14 @@ public struct CommandGrammar: Sendable {
                 if let app = similarApplication(to: object) {
                     return .local([.openApplication(name: app.displayName)])
                 }
+            }
+            // On Windows a customary name whose application is not installed (reminders are Microsoft To Do there,
+            // the calendar is Outlook): say which app is missing, instead of looking for a thing of that name on the
+            // screen. Things stay things: "a música"/"as fotos" with no player or Photos app are left as they were.
+            if isOpen, system == .windows, let canonical = FastPathConfig.windowsAppAliases[object],
+               !Self.windowsThingCanonicals.contains(canonical),
+               appResolver.resolveApplication(named: canonical) == nil {
+                return .clarify(.applicationNotFound(name: canonical))
             }
             // No installed app, but a site of the table by its name ("abre o YouTube"): its home page, locally.
             if let site = SearchSites.site(named: rest) { return .local([.openURL(site.home)]) }
@@ -697,7 +750,7 @@ public struct CommandGrammar: Sendable {
         }
 
         // App alias (exact normalized key), then fuzzy alias for STT errors.
-        if let canonical = config.appAliases[object] {
+        if let canonical = effectiveAppAliases[object] {
             return .local([.openApplication(name: canonical)])
         }
         if let service = SearchSites.service(named: rest) { return .local([.openURL(service)]) }
@@ -718,11 +771,17 @@ public struct CommandGrammar: Sendable {
         return .decision(.unresolvedTarget)
     }
 
-    /// The site asked for as a site ("o site da X", "a página de X", "X website", "X's site"): the table's or the
+    /// The site asked for as a site ("o site da X", "a página de X", "X website", "X's site", "X no navegador"): the table's or the
     /// history's home page, and with neither the request is the planner's, which sees the screen. It is never
     /// taken for an installed app, nor for an item on the screen. Nil when no site was asked for.
     private func siteNamed(rest: [String], object: String) -> CommandMatch? {
         guard rest.count >= 2, let first = rest.first, let last = rest.last else { return nil }
+        #if os(Windows)
+        if let tail = Self.inBrowserTails.first(where: { rest.count > $0.count && Array(rest.suffix($0.count)) == $0 }) {
+            let name = Array(rest.dropLast(tail.count))
+            return siteNamed(rest: name, object: name.joined(separator: " ")) ?? siteOrPlanner(name)
+        }
+        #endif
         var name: [String]
         if ["site", "website", "pagina"].contains(first), Self.ofWords.contains(rest[1]) {
             name = Array(rest.dropFirst(2))
@@ -737,6 +796,10 @@ public struct CommandGrammar: Sendable {
         } else {
             return nil
         }
+        return siteOrPlanner(name)
+    }
+
+    private func siteOrPlanner(_ name: [String]) -> CommandMatch {
         if let site = SearchSites.site(named: name) { return .local([.openURL(site.home)]) }
         if let site = historySite(named: name) { return .local([.openURL(site)]) }
         return .noMatch(.openEndedTask)
@@ -792,6 +855,10 @@ public struct CommandGrammar: Sendable {
               ["http", "https"].contains(site.scheme?.lowercased()) else { return nil }
         return site
     }
+
+    /// Canonical names of Windows that are also things a person keeps ("a música", "as fotos"): with no such
+    /// application installed, the words stay the model's, never a missing app.
+    static let windowsThingCanonicals: Set<String> = ["Media Player", "Photos"]
 
     /// Words that name a position or a reference in the thing being talked about ("abre o primeiro e-mail",
     /// "open the last one"), never an application. They are ordinary words of the language, and one of them
@@ -922,6 +989,9 @@ public struct CommandGrammar: Sendable {
         }
         guard let head = words.first, (1...4).contains(words.count) else { return nil }
         if Self.nonApplicationHeads.contains(head) || Self.positionWords.contains(head) { return nil }
+        // "As configurações do wi-fi", "the display settings": a page of the Settings of Windows, no application.
+        if system == .windows, words.count > 1,
+           [head, words[words.count - 1]].contains(where: { FastPathConfig.windowsAppAliases[$0] == "Settings" }) { return nil }
         if words.contains(where: Self.sentenceWords.contains) { return nil }
         // A site the table knows by name ("abre o YouTube") is not an app request either.
         if SearchSites.isKnownSite(words: words) { return nil }
@@ -1048,7 +1118,7 @@ public struct CommandGrammar: Sendable {
         // STT-error tolerance for known aliases (edit distance <= 3 on the key).
         var bestDistance = Int.max
         var bestTargets: Set<String> = []
-        for (key, target) in config.appAliases where key.count >= 4 {
+        for (key, target) in effectiveAppAliases where key.count >= 4 {
             let distance = editDistance(object, key)
             guard distance <= 3 else { continue }
             if distance < bestDistance {
@@ -1116,8 +1186,8 @@ public struct CommandGrammar: Sendable {
             "pagedown": "page-down", "pageup": "page-up",
             "plus": "equal", "-": "minus", "[": "left-bracket", "]": "right-bracket"
         ]
-        if let mapped = legacy[token], let action = comboAction(key: mapped) { return action }
-        if KeyCombo.isValidKeyName(token), let action = comboAction(key: token) { return action }
+        if let mapped = legacy[token], let action = saidCombo(key: mapped) { return action }
+        if case let key = keyName(token), KeyCombo.isValidKeyName(key), let action = saidCombo(key: key) { return action }
         let parts = token.split(separator: "+").map(String.init)
         guard parts.count >= 2, let last = parts.last else { return nil }
         var mods: [Modifier] = []
@@ -1131,8 +1201,20 @@ public struct CommandGrammar: Sendable {
             default: return nil
             }
         }
-        let key = legacy[last] ?? last
-        return comboAction(key: key, modifiers: mods)
+        let key = legacy[last] ?? keyName(last)
+        return saidCombo(key: key, modifiers: mods)
+    }
+
+    /// "Delete" on the keyboard of a PC is the key that deletes a file, called forward delete here, and what is called delete here is "Backspace".
+    private func keyName(_ said: String) -> String {
+        guard system == .windows else { return said }
+        return ["delete": "forward-delete", "del": "forward-delete", "backspace": "delete"][said] ?? said
+    }
+
+    /// The keys the person said. A step has the ones of Windows by the Mac's names for them: "aperta control v" pastes, and is checked as a paste.
+    private func saidCombo(key: String, modifiers: [Modifier] = []) -> Action? {
+        guard case let .press(combo)? = comboAction(key: key, modifiers: modifiers) else { return nil }
+        return .press(system == .windows ? combo.fromWindows : combo)
     }
 
     private func spokenKeyAction(key: String, modifiers: [Modifier]) -> Action? {
@@ -1146,9 +1228,10 @@ public struct CommandGrammar: Sendable {
             "f1": "f1", "f2": "f2", "f3": "f3", "f4": "f4", "f5": "f5", "f6": "f6",
             "f7": "f7", "f8": "f8", "f9": "f9", "f10": "f10", "f11": "f11", "f12": "f12"
         ]
-        if let mapped = spoken[key] { return comboAction(key: mapped, modifiers: modifiers) }
-        if key.count == 1 { return comboAction(key: key, modifiers: modifiers) }
-        if KeyCombo.isValidKeyName(key) { return comboAction(key: key, modifiers: modifiers) }
+        if system == .windows, case let named = keyName(key), named != key { return saidCombo(key: named, modifiers: modifiers) }
+        if let mapped = spoken[key] { return saidCombo(key: mapped, modifiers: modifiers) }
+        if key.count == 1 { return saidCombo(key: key, modifiers: modifiers) }
+        if KeyCombo.isValidKeyName(key) { return saidCombo(key: key, modifiers: modifiers) }
         return nil
     }
 

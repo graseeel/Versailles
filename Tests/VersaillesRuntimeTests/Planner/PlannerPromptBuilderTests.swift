@@ -49,6 +49,18 @@ private func imageParts(_ message: ChatMessage) -> [ImagePayload] {
 
 @Suite("PlannerPromptBuilder")
 struct PlannerPromptBuilderTests {
+    @Test func plannerKeepsOrdinaryPlaceholdersContainingPin() {
+        for hint in ["Shipping address", "Pineapple", "PIN", "PIN_code", "Pincode", "cardPin"] {
+            let field = PlannerTestFixtures.element("e1", role: .textField, placeholder: hint)
+            let request = PlannerPromptBuilder().makeRequest(
+                transcript: PlannerTestFixtures.transcript("preencha o campo"),
+                snapshot: PlannerTestFixtures.snapshot(elements: [field])
+            )
+            let prompt = textParts(request.messages[1])
+            #expect(prompt.contains(hint) == ["Shipping address", "Pineapple"].contains(hint))
+        }
+    }
+
     @Test func promptIncludesGrammarTranscriptSnapshotHistoryAndImage() {
         let configuration = PlannerPromptConfiguration(
             modelOverride: "planner-test-model",
@@ -500,12 +512,14 @@ struct PlannerPromptBuilderTests {
             )
         }
 
-        for promptBudget in [1_000, 1_500, 4_000] {
+        // What is told of Windows takes some 450 more, whatever the budget.
+        for (promptBudget, isWindows) in [(1_000, false), (1_500, false), (4_000, false), (1_500, true), (4_000, true)] {
             let request = PlannerPromptBuilder(configuration: PlannerPromptConfiguration(
                 snapshotTokenBudget: 10_000,
                 promptTokenBudget: promptBudget,
                 transcriptTokenBudget: 10_000,
-                historyTokenBudget: 10_000
+                historyTokenBudget: 10_000,
+                isWindows: isWindows
             )).makeRequest(
                 transcript: PlannerTestFixtures.transcript(longTranscript),
                 snapshot: PlannerTestFixtures.snapshot(elements: elements),
@@ -662,8 +676,8 @@ struct PlannerPromptBuilderTests {
         let history = [
             JournalEntry(redactedLine: historyLine, outcome: .success, duration: .zero, undoStrategy: .none(reason: "test")),
         ]
-        for promptBudget in [1_400, 1_600, 2_000, 4_000] {
-            let builder = PlannerPromptBuilder(configuration: PlannerPromptConfiguration(promptTokenBudget: promptBudget))
+        for (promptBudget, isWindows) in [(1_400, false), (1_600, false), (2_000, false), (4_000, false), (1_900, true), (2_500, true), (4_000, true)] {
+            let builder = PlannerPromptBuilder(configuration: PlannerPromptConfiguration(promptTokenBudget: promptBudget, isWindows: isWindows))
             let request = builder.makeRequest(
                 transcript: PlannerTestFixtures.transcript(transcriptText),
                 snapshot: PlannerTestFixtures.snapshot(),

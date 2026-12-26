@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(VersaillesMac)
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 
 /// The reference is noise that comes and goes, as music does; the "voice" is another one, with its own rhythm.
 @Suite("Audio: a voice in the room or the loudspeaker's")

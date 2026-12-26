@@ -41,6 +41,8 @@ struct StepScreen: Sendable {
     var truncated = false
     var leftOut = false
     var again: StepReread?
+    /// Whose keys, names and dialogs the gate judges it by. Most of the applications below are the Mac's.
+    var system = HostSystem.mac
 
     static let finder = AppRef(bundleID: "com.apple.finder", name: "Finder", pid: 1)
     static let notes = AppRef(bundleID: "com.apple.Notes", name: "Notas", pid: 2)
@@ -49,6 +51,7 @@ struct StepScreen: Sendable {
     static let safari = AppRef(bundleID: "com.apple.Safari", name: "Safari", pid: 5)
     static let music = AppRef(bundleID: "com.apple.Music", name: "Música", pid: 6)
     static let other = AppRef(bundleID: "com.example.mural", name: "Mural", pid: 7)
+    static let explorer = AppRef(bundleID: #"c:\windows\explorer.exe"#, name: "explorer", pid: 8)
 
     // MARK: Parts
 
@@ -112,7 +115,7 @@ struct StepScreen: Sendable {
         context.again = again
         var step = ActionStep(id: UUID(), action: action, origin: origin)
         step.replacesFieldText = replaces
-        switch await SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()).evaluate(step: step, context: context) {
+        switch await SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore(), system: system).evaluate(step: step, context: context) {
         case .allow: return .runs
         case let .confirm(request, _, _, _): return .asks(request.summary, drawn: request.onScreen)
         case .block: return .blocks
@@ -126,7 +129,7 @@ struct StepScreen: Sendable {
             speaker: speaker, isWebPage: isPage)
         context.again = again
         let step = ActionStep(id: UUID(), action: .typeText(text: "\n", into: .focused), rationale: ActionStep.directWriteRationale, origin: .planner)
-        return await SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()).lineBreaks(typedBy: step, context: context)
+        return await SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore(), system: system).lineBreaks(typedBy: step, context: context)
     }
 
     func with(_ change: (inout StepScreen) -> Void) -> StepScreen {

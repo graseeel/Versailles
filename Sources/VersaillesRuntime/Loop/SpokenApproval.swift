@@ -57,6 +57,8 @@ enum SpokenApproval {
         if case let .press(combo) = request.step.action {
             if combo.key == "delete" || combo.key == "forward-delete" { return ["apagar"] }
             if combo.modifiers == [.command], combo.key == "w" || combo.key == "q" { return ["fechar"] }
+            // Ctrl+D on Windows, by the end of the question, which is after the name of the item.
+            if ["para a Lixeira?", "to the Recycle Bin?"].contains(where: request.summary.hasSuffix) { return ["apagar"] }
         }
         let letters = String(request.summary.map { $0.isLetter ? $0 : " " })
         let acts = ConfirmationResponseEvaluator.sayingTheTerms(letters, ["apagar", "fechar"]).split(separator: " ")

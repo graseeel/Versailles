@@ -8,7 +8,7 @@ import VersaillesRuntime
 import VersaillesTestSupport
 @testable import VersaillesMac
 
-@Suite("OpenCode and QuebraGalho in Settings") @MainActor
+@Suite("OpenCode and QuebraGalho in Settings", .timeLimit(.minutes(5))) @MainActor
 struct SharedKeyProviderTests {
     @MainActor private final class Harness {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("shared-key-\(UUID().uuidString)")
@@ -235,7 +235,7 @@ struct SharedKeyProviderTests {
             let draft = ProviderDraft(try harness.entry("opencode"))
             draft.entry.model = name
             draft.submit(.save, model: model) {}
-            await pollWhile(every: .milliseconds(10)) { model.busy }
+            await settle(model)
             #expect(try harness.entry("opencode").model == name)
             #expect(try harness.entry("opencode").type == type)
         }
@@ -245,7 +245,7 @@ struct SharedKeyProviderTests {
         for name in ["gpt-5", "big-pickle", "jev-1.16"] {
             draft.entry.model = name
             draft.submit(.save, model: model) {}
-            await pollWhile(every: .milliseconds(10)) { model.busy }
+            await settle(model)
             #expect(model.notice?.contains(name) == true)
             #expect(try harness.entry("opencode").model == "qwen3.8-flash")
         }
@@ -253,7 +253,8 @@ struct SharedKeyProviderTests {
 
     // MARK: Go plan
 
-    private func settle(_ model: ShellModel) async { await pollWhile(every: .milliseconds(10)) { model.busy } }
+    /// A model still busy drops the next action, and in a full run its work waits seconds for the main actor.
+    private func settle(_ model: ShellModel) async { await waitWhile(every: .milliseconds(10)) { model.busy } }
 
     private func form(_ harness: Harness, key: String = "fake-key-for-tests") async -> SharedKeyDraft {
         let draft = SharedKeyDraft(model: harness.model, service: .openCode, uses: harness.model.configuration.missingUses(of: .openCode))

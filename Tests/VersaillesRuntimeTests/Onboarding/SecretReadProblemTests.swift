@@ -104,6 +104,6 @@ struct SecretReadProblemTests {
             #expect(!problem.messagePtBR.contains(appText("Falta", "hasn't been added")))
             #expect(!problem.shortLabelPtBR.contains(appText("Falta", "missing")))
         }
-        #expect(SecretAccessProblem(code: -25293).messagePtBR.contains(appText("outra versão do Versailles", "another version of Versailles")))
+        #expect(SecretAccessProblem(code: -25293).message(on: .mac).contains(appText("outra versão do Versailles", "another version of Versailles")))
     }
 }

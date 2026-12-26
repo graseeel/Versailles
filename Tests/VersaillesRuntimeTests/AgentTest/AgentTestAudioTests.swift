@@ -97,6 +97,21 @@ struct AgentTestAudioTests {
         guard case .invalid = parse(extra) else { Issue.record("expected invalid: \(extra)"); return }
     }
 
+    @Test func aRecordingIsNamedAsItsSystemNamesFiles() {
+        func parse(_ audio: String, _ report: String, on system: HostSystem) -> AgentTestOptions.Parsed {
+            AgentTestOptions.parse(arguments: ["app", "--agent-test-audio", audio, "--agent-test-report", report], environment: env, on: system)
+        }
+        for path in [#"C:\gravacoes\a.wav"#, "c:/gravacoes/a.wav"] {
+            guard case let .enabled(options) = parse(path, #"C:\relatorio"#, on: .windows) else { Issue.record("refused \(path)"); continue }
+            #expect(options.audio?.mode == .hold)
+            guard case .invalid = parse(path, "/tmp/r", on: .mac) else { Issue.record("on the Mac \(path) is relative"); continue }
+        }
+        for relative in ["a.wav", #"gravacoes\a.wav"#, "C:a.wav"] {
+            guard case .invalid = parse(relative, #"C:\relatorio"#, on: .windows) else { Issue.record("took \(relative)"); continue }
+        }
+        guard case .invalid = parse(#"C:\a.wav"#, #"C:\"#, on: .windows) else { Issue.record("a drive is no folder for a report"); return }
+    }
+
     @Test func withoutTheEnvironmentNothingChanges() {
         let arguments = ["app", "--agent-test-audio", "/tmp/a.wav", "--agent-test-report", "/tmp/r"]
         #expect(AgentTestOptions.parse(arguments: arguments, environment: [:]) == .disabled)

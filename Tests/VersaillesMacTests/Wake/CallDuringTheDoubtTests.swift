@@ -2,7 +2,11 @@ import Foundation
 import Testing
 import VersaillesCore
 @testable import VersaillesRuntime
+#if canImport(VersaillesMac)
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 
 /// "Que barulho foi esse", said in the open window, went to the model, which takes some seconds to tell whom it was for. Meanwhile
 /// somebody asks for something by name.

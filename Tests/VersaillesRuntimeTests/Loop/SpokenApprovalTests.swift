@@ -273,7 +273,13 @@ struct SpokenApprovalTests {
     @Test("the button's word approves what the hand has not to, and says so on the pill")
     func theButtonsWord() {
         let send = Self.evaluation([.send], .high)
-        for words in ["confirmar", "Confirma.", "confirmo", "pode confirmar", "sim, confirmar", "confirm", "Yes, confirm."] {
+        #if os(Windows)
+        let saidMoreWays = ["Sim, sim, confirmo.", "Confirmo! Confirmo!", "Sim, eu confirmo."]
+        #else
+        let saidMoreWays: [String] = []
+        #endif
+        for words in ["confirmar", "Confirma.", "confirmo", "pode confirmar", "sim, confirmar", "confirm", "Yes, confirm."] + saidMoreWays {
+            #expect(ConfirmationMatcher.isAnswer(words), "\(words)")
             #expect(ConfirmationMatcher.classify(words, evaluation: send, voiceAllowed: true, expectedTerms: ["enviar"]) == .approve, "\(words)")
             #expect(ConfirmationMatcher.classify(words, evaluation: send, voiceAllowed: false, expectedTerms: ["enviar"]) != .approve, "\(words)")
         }

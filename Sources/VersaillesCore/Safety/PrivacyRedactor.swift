@@ -519,7 +519,7 @@ private struct RedactionPrefilter {
         case .apiKey:
             return hasFoldExotic || hasKeyShapePrefix || (hasKeyValueWord && hasColonOrEquals)
         case .otp:
-            return digitCount > 0 && (hasOTPWord || hasFoldExotic)
+            return digitCount >= 6 && (hasOTPWord || hasNonASCII)
         case .paymentCard:
             // The pattern needs at least 12 digits: 11 digit groups plus the final digit.
             return digitCount >= 12
@@ -560,7 +560,7 @@ private struct RedactionPrefilter {
                 if matches(at: index, in: lower, needle: Self.skDashNeedle) || matches(at: index, in: lower, needle: Self.skUnderscoreNeedle) { hasKeyShapePrefix = true }
             case 99: // c
                 if matches(at: index, in: lower, needle: Self.cookieNeedle) { hasCookieWord = true }
-                if matches(at: index, in: lower, needle: Self.codigoNeedle) || matches(at: index, in: lower, needle: Self.codigoAccentedNeedle) { hasOTPWord = true }
+                if matches(at: index, in: lower, needle: Self.codigoNeedle) { hasOTPWord = true }
             case 97: // a
                 if matches(at: index, in: lower, needle: Self.apiNeedle) { hasKeyValueWord = true }
                 if matches(at: index, in: lower, needle: Self.accessNeedle) { hasKeyValueWord = true }
@@ -642,7 +642,6 @@ private struct RedactionPrefilter {
     private static let verificationNeedle = Array("verification".utf8)
     private static let securityNeedle = Array("security".utf8)
     private static let codigoNeedle = Array("codigo".utf8)
-    private static let codigoAccentedNeedle = Array("código".utf8)
     private static let reaisNeedle = Array("reais".utf8)
     private static let usdNeedle = Array("usd".utf8)
     private static let dollarsNeedle = Array("dollars".utf8)

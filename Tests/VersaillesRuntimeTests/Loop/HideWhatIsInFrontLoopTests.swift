@@ -50,6 +50,7 @@ struct HideWhatIsInFrontLoopTests {
         await observer.setObservation(screen(panel: panel))
         await observer.answerTree(screen(panel: panel))
         await observer.answerGlance(screen(panel: nil))
+        // The session is of the system the grammar and the expected keys are of: the one the test runs on.
         let harness = LoopTestHarness(
             observer: observer,
             router: FakeTurnRouter(
@@ -61,15 +62,16 @@ struct HideWhatIsInFrontLoopTests {
                 continueHandler: { _, _ in makePlannedStream([.control(.done)]) },
                 need: { engine.screenNeed($0, context: $1) },
                 decidesAlone: { engine.needsNoModel($0, on: $1, context: $2) }),
-            executor: FakeStepExecutor())
+            executor: FakeStepExecutor(),
+            system: .current)
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.asked(text))
         let result = (await harness.executor.executedSteps.map(\.action), await observer.currentCount)
         await harness.coordinator.stop()
         return result
     }
 
-    private static func hiding(_ app: String) throws -> [Action] {
-        [.openApplication(name: app), .press(try KeyCombo(key: "h", modifiers: [.command]))]
+    private static func hiding(_ app: String) -> [Action] {
+        [.openApplication(name: app)] + CommonCommand.hideApp.keys().map(Action.press)
     }
 
     @Test func thePanelInFrontIsTheModels() async {
@@ -79,9 +81,9 @@ struct HideWhatIsInFrontLoopTests {
     }
 
     @Test(arguments: [("Esconde o terminal", nil), ("Esconde a calculadora", "Terminal"), ("Esconde o app Terminal", "Terminal")] as [(String, String?)])
-    func otherwiseTheAppIsHiddenAtOnce(text: String, panel: String?) async throws {
+    func otherwiseTheAppIsHiddenAtOnce(text: String, panel: String?) async {
         let outcome = await Self.run(text, panel: panel)
-        #expect(outcome.steps == (try Self.hiding(text.contains("calculadora") ? "Calculadora" : "Terminal")))
+        #expect(outcome.steps == Self.hiding(text.contains("calculadora") ? "Calculadora" : "Terminal"))
         #expect(outcome.readsWithPicture == 0)
     }
 }

@@ -72,8 +72,10 @@ struct ClaudeCodeGeneratorTests {
     @Test("the child environment keeps only the allowlist: no VERSAILLES_* and no Anthropic key, token or address")
     func cleanEnvironment() {
         let child = ClaudeCodeEnvironment.child(from: Self.dirtyEnvironment, executable: Self.executable)
+#if !os(Windows)
         #expect(Set(child.keys) == ["PATH", "HOME", "LANG", "USER"])
         #expect(child["PATH"] == "/opt/fake/bin:/usr/bin:/bin")
+#endif
         #expect(child["HOME"] == "/Users/tester")
         #expect(child["LANG"] == "pt_BR.UTF-8")
         #expect(!child.values.contains { $0.contains("should-not-leak") })

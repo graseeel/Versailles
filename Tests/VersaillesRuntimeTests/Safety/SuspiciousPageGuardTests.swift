@@ -48,6 +48,20 @@ struct SuspiciousPageGuardTests {
         #expect(guardian.markedFront?.windowTitle == "Cadastro")
     }
 
+    @Test func returningToAPageMarkedByItsWholeTreeRequiresThatReadingAgain() throws {
+        var guardian = SuspiciousPageGuard()
+        guardian.observe(Self.observation(title: "Cadastro", lines: ["Olá"], generation: 1))
+        let document = try #require(guardian.needsFullReading)
+        guardian.merge(fullReading: ScreenInstructionDetector.assess(text: Self.injection), for: document)
+        #expect(guardian.markedFront == document)
+        guardian.observe(Self.observation(title: "Outra", lines: ["Oi"], generation: 2))
+        #expect(guardian.markedFront == nil)
+        guardian.observe(Self.observation(title: "Cadastro", lines: ["Olá"], generation: 3))
+        #expect(guardian.needsFullReading == document)
+        guardian.merge(fullReading: ScreenInstructionDetector.assess(text: Self.injection), for: document)
+        #expect(guardian.markedFront == document)
+    }
+
     @Test func theWholeTreeReadingCanMarkTheDocumentOnce() {
         var guardian = SuspiciousPageGuard()
         guardian.observe(Self.observation(title: "Cadastro", lines: ["Olá"], generation: 1))

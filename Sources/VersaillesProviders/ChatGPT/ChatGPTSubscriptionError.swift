@@ -36,27 +36,34 @@ public enum ChatGPTSubscriptionError: Error, Hashable, Sendable {
     public static let eligibilityURL = URL(string: "https://help.openai.com/articles/20001542")!
 
     /// Ready-to-show message in the person's language.
-    public var messagePtBR: String {
+    public var messagePtBR: String { message() }
+
+    /// The same, in a given language and as a given system calls where the sign-in is saved.
+    public func message(preferredLanguages languages: [String] = Locale.preferredLanguages, on system: HostSystem = .current) -> String {
+        func say(_ portuguese: String, _ english: String) -> String { localizedText(portuguese, english, languages) }
         switch self {
         case .signInRequired:
-            return localizedText("Entre de novo com o ChatGPT.", "Sign in with ChatGPT again.")
+            return say("Entre de novo com o ChatGPT.", "Sign in with ChatGPT again.")
         case .planUseNotGranted:
-            return localizedText("O login funcionou, mas faltou permitir o uso do seu plano do ChatGPT. Entre de novo e aceite essa permissão.", "You signed in, but you didn't allow the use of your ChatGPT plan. Sign in again and accept that permission.")
+            return say("O login funcionou, mas faltou permitir o uso do seu plano do ChatGPT. Entre de novo e aceite essa permissão.", "You signed in, but you didn't allow the use of your ChatGPT plan. Sign in again and accept that permission.")
         case .planNotEligible:
-            return localizedText("O ChatGPT não liberou o uso do plano para esta conta. Confira seu plano, o workspace e a região, ou use uma chave de API.", "ChatGPT doesn't allow plan use for this account. Check your plan, workspace, and region, or use an API key.")
+            return say("O ChatGPT não liberou o uso do plano para esta conta. Confira seu plano, o workspace e a região, ou use uma chave de API.", "ChatGPT doesn't allow plan use for this account. Check your plan, workspace, and region, or use an API key.")
         case .usageLimitReached:
-            return localizedText("Você chegou ao limite de uso do ChatGPT. Confira o limite do plano e o deste app nos ajustes de uso do ChatGPT.", "You've reached your ChatGPT usage limit. Check the limits for your plan and for this app in ChatGPT's usage settings.")
+            return say("Você chegou ao limite de uso do ChatGPT. Confira o limite do plano e o deste app nos ajustes de uso do ChatGPT.", "You've reached your ChatGPT usage limit. Check the limits for your plan and for this app in ChatGPT's usage settings.")
         case .temporarilyUnavailable:
-            return localizedText("O ChatGPT está indisponível agora. Tente de novo em instantes.", "ChatGPT is unavailable right now. Try again in a moment.")
+            return say("O ChatGPT está indisponível agora. Tente de novo em instantes.", "ChatGPT is unavailable right now. Try again in a moment.")
         case .incompleteResponse, .cutResponse:
-            return localizedText("O ChatGPT interrompeu a resposta antes do fim. Tente de novo.", "ChatGPT stopped the answer before the end. Try again.")
+            return say("O ChatGPT interrompeu a resposta antes do fim. Tente de novo.", "ChatGPT stopped the answer before the end. Try again.")
         case let .requestRejected(status, reason):
             if let reason {
-                return localizedText("O ChatGPT recusou o pedido (\(status)): \(reason)", "ChatGPT rejected the request (\(status)): \(reason)")
+                return say("O ChatGPT recusou o pedido (\(status)): \(reason)", "ChatGPT rejected the request (\(status)): \(reason)")
             }
-            return localizedText("O ChatGPT recusou o pedido (\(status)). Confira o modelo escolhido.", "ChatGPT rejected the request (\(status)). Check the selected model.")
+            return say("O ChatGPT recusou o pedido (\(status)). Confira o modelo escolhido.", "ChatGPT rejected the request (\(status)). Check the selected model.")
         case .storageFailed:
-            return localizedText("Não foi possível acessar o login salvo nas Chaves do Mac. Tente de novo.", "Couldn't access the sign-in saved in the Mac's keychain. Try again.")
+            return switch system {
+            case .mac: say("Não foi possível acessar o login salvo nas Chaves do Mac. Tente de novo.", "Couldn't access the sign-in saved in the Mac's keychain. Try again.")
+            case .windows: say("Não foi possível acessar o login salvo no Gerenciador de Credenciais. Tente de novo.", "Couldn't access the sign-in saved in Credential Manager. Try again.")
+            }
         }
     }
 

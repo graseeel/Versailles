@@ -101,6 +101,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
     static let speculativeRound = -2
     /// Tells the time and the date; its clock, zone and language are replaced in tests.
     var spokenClock = SpokenClock()
+    /// The host's short-time pattern, when it does not come from Foundation's current locale.
+    public var shortTimeFormat: @Sendable () -> String? = { nil }
     /// Internal clock seam for deterministic timeout tests (no public API change).
     var decisionClock: RouterClock = .continuous
     /// Internal clock seam for the wait on the text model, like `decisionClock` (no public API change).
@@ -596,12 +598,16 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
     }
 
     private static func isCalculator(_ app: AppRef?) -> Bool {
-        app?.bundleID?.lowercased().contains("calculator") == true
+        // Where Windows has no Store, the program of its calculator does not spell the word out.
+        guard let program = app?.bundleID?.lowercased() else { return false }
+        return program.contains("calculator") || program.hasSuffix(#"\win32calc.exe"#)
     }
 
     /// The steps that place or hide a window (`WindowRequest`).
     func windowSteps(_ transcript: Transcript, on snapshot: AccessibilitySnapshot?, generation: UInt64? = nil) -> [ActionStep]? {
-        citedApplications.flatMap { WindowRequest.actions(for: transcript.text, front: snapshot?.app, applications: $0) }?.map { action in
+        citedApplications.flatMap {
+            WindowRequest.actions(for: transcript.text, front: snapshot?.app, applications: $0, on: plannerPromptBuilder.configuration.isWindows ? .windows : .mac)
+        }?.map { action in
             ActionStep(id: UUID(), action: action, origin: .fastPath,
                        provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: generation))
         }
@@ -609,11 +615,12 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
 
     /// The item of the menu is pressed here for the window in front, as for full screen: a key would wait for a click whenever
     /// nobody can tell what has the focus, which no window needs. An application that has to come to the front is a step.
+    /// On Windows no menu does it: the step is done to the window itself.
     private func windowDecision(_ transcript: Transcript, on snapshot: AccessibilitySnapshot?, generation: UInt64?, metrics: RoutingMetrics,
                                 started: ContinuousClock.Instant) async -> RouteDecision? {
         guard var steps = windowSteps(transcript, on: snapshot, generation: generation) else { return nil }
         var metrics = metrics, missing: WindowHalf?
-        if let menuCommand, let app = snapshot?.app, case let .press(keys)? = steps.first?.action, let half = WindowHalf(keys) {
+        if let menuCommand, let app = snapshot?.app, case let .press(keys)? = steps.first?.action, keys.windowsCommand == nil, let half = WindowHalf(keys) {
             metrics.pressedMenuItem = await half.place(app, by: menuCommand)
             if metrics.pressedMenuItem { steps.removeFirst() } else { missing = half }
         }
@@ -1202,7 +1209,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             metrics.usedPlannerFallback = false
             metrics.totalDuration = started.duration(to: clock.now)
             return .unableToDecide(
-                message: SpokenMessages.decisionUnavailable(reason),
+                message: SpokenMessages.decisionUnavailable(reason, on: plannerPromptBuilder.configuration.isWindows ? .windows : .mac),
                 metrics: metrics
             )
         }
@@ -1297,7 +1304,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         guard let generator else {
             metrics.totalDuration = started.duration(to: clock.now)
             return .unableToDecide(
-                message: decisionProvider == nil ? SpokenMessages.decisionUnavailable(missingDecision)
+                message: decisionProvider == nil ? SpokenMessages.decisionUnavailable(missingDecision, on: plannerPromptBuilder.configuration.isWindows ? .windows : .mac)
                     : SmallTalk.asksToTalk(transcript.text) ? SpokenMessages.talkNeedsTextModel() : SpokenMessages.needsTextModel(),
                 metrics: metrics
             )
@@ -1727,7 +1734,9 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
     }
 
     private func clockAnswer(to transcript: Transcript) async -> String? {
-        await spokenClock.answer(transcript.text, locale: transcript.locale, wakeWords: Set(fastPath.config.wakeWordVariants))
+        var clock = spokenClock
+        if let format = shortTimeFormat() { clock.uses24Hour = { is24Hour(shortTimeFormat: format) } }
+        return await clock.answer(transcript.text, locale: transcript.locale, wakeWords: Set(fastPath.config.wakeWordVariants))
     }
 
     private static func asFinal(_ partial: Transcript) -> Transcript {
@@ -1942,7 +1951,8 @@ extension TurnRouterEngine {
             return searched
         }
 
-        switch ScreenIntentResolver().resolve(intent, on: snapshot, audioPlaying: context.audioPlaying,
+        let system: HostSystem = plannerPromptBuilder.configuration.isWindows ? .windows : .mac
+        switch ScreenIntentResolver(on: system).resolve(intent, on: snapshot, audioPlaying: context.audioPlaying,
                                               namesWhatIsHeard: FastPathEngine().namesWhatIsHeard(transcript),
                                               namesWhatIsSeen: FastPathEngine().namesWhatIsSeen(transcript),
                                               namesTheMedia: FastPathEngine().namesTheMedia(transcript),

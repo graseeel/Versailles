@@ -160,6 +160,18 @@ struct RequestIntent {
     /// The person asked to grant access, authorize, approve, release or withdraw.
     var asksToGrantOrApprove: Bool { asksWith(ActionVerbs.grant) }
 
+    /// "Bloqueia a tela", "lock my computer": the whole of it said, and nothing else. "Bloqueia a Ana" and "bloqueia a tela em cinco minutos" are not it.
+    var asksToLockTheComputer: Bool {
+        asksWith(ActionVerbs.lock) && clauses.contains { clause in
+            guard clause.head.map(ActionVerbs.lock.contains) == true else { return false }
+            let object = Self.objectWords(of: clause)
+            return !object.isEmpty && object.allSatisfy(Self.lockable.contains)
+        }
+    }
+    private static let lockable: Set<String> = [
+        "tela", "computador", "pc", "windows", "notebook", "laptop", "maquina", "screen", "computer", "machine",
+    ]
+
     /// The person asked to pay with a verb that says so. "Se inscreve" and "subscribe" also follow somebody, for free.
     var asksToPay: Bool {
         acts.contains(.pay) && clauses.contains { clause in
@@ -255,14 +267,21 @@ struct RequestIntent {
         "line", "lines", "paragraph", "paragraphs", "list", "lists", "items", "bullet", "bullets",
     ]
 
-    /// The person said the keys of `combo` and to press them: "aperta command shift d", "press delete".
-    func dictates(_ combo: KeyCombo) -> Bool {
-        clauses.contains { clause in
+    /// The person said the keys of `combo` and to press them: "aperta command shift d", "press delete". On Windows also by the keys it is
+    /// typed with there: "aperta alt f4", "aperta control d".
+    func dictates(_ combo: KeyCombo, on system: HostSystem) -> Bool {
+        let typed = combo.typedOnWindows
+        func keysOfWindows(_ modifiers: Set<Modifier>) -> Set<Modifier> { Set(modifiers.subtracting([.function]).map { $0 == .command ? .control : $0 }) }
+        return clauses.contains { clause in
             guard !clause.negated, let head = clause.head, Self.pressVerbs.contains(head) else { return false }
             let said = clause.afterHead
             let modifiers = Set(said.compactMap { Self.modifierWords[$0] })
-            let isKey = Set(said).contains(combo.key) || Self.keyWords[combo.key].map { !$0.isDisjoint(with: said) } == true
-            return modifiers == combo.modifiers && isKey
+            // "Delete" on the keyboard of a PC is the key called forward delete here.
+            func says(_ key: String) -> Bool {
+                (system == .mac || key != "delete") && Set(said).contains(key) || Self.keyWords[key].map { !$0.isDisjoint(with: said) } == true
+            }
+            if modifiers == combo.modifiers, says(combo.key) { return true }
+            return system == .windows && keysOfWindows(modifiers) == keysOfWindows(typed.modifiers) && says(typed.key)
         }
     }
     private static let modifierWords: [String: Modifier] = [

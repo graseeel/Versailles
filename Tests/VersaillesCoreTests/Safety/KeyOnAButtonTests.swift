@@ -263,7 +263,7 @@ struct KeyOnAButtonTests {
     func onTheButtonItself(_ name: String) throws {
         let asked = Self.judge(try #require(Action(line: "press cmd+return")), "resume a página", on: Self.target(.button, name), by: .person, origin: .planner, before: Set(ConfirmationCategory.allCases))
         #expect(asked.verdict == .confirm && asked.reasons.contains(.send), "in many places it sends, whatever has the focus")
-        #expect(asked.summary.contains("Return") && asked.summary.contains("“\(name)”"), "\(asked.summary)")
+        #expect(asked.summary.contains(SystemNames.on(.current).returnKey) && asked.summary.contains("“\(name)”"), "\(asked.summary)")
     }
 
     // MARK: Which button is the field's

@@ -174,13 +174,54 @@ struct FailureReportTests {
         }
     }
 
+    @Test func voiceIsReadWhenTheReportIsAssembledAndNilChangesNothing() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = FailureLogStore(directoryURL: directory, appVersion: "2", isEnabled: true)
+        let voice = FailureReportVoice(recognizerFailures: 2, noise: 0.002, minimum: 0.01,
+                                       microphone: .usb, sampleRate: 16_000, channels: 1)
+        let builder = FailureReportBuilder(store: store, environment: environment(), voice: { voice })
+        let package = try await builder.makePackage(includeLogAttachment: false)
+        #expect(package.voice == voice)
+        let preview = try package.preview()
+        #expect(preview.contains("\"recognizerFailures\" : 2"))
+        #expect(preview.contains("\"microphone\" : \"usb\""))
+        #expect(!preview.contains("appleModel"))
+
+        let plain = try await FailureReportBuilder(store: store, environment: environment())
+            .makePackage(includeLogAttachment: false)
+        #expect(plain.voice == nil)
+        #expect(try !plain.preview().contains("\"voice\""))
+    }
+
     @Test func stringsFollowSystemLanguage() {
         let portuguese = ["pt-BR", "en"]
         let english = ["en-US", "pt-BR"]
-        #expect(FailureReportStrings.consentTitle(preferredLanguages: portuguese) == "Guardar um registro de erros neste Mac?")
-        #expect(FailureReportStrings.consentTitle(preferredLanguages: english) == "Keep an error log on this Mac?")
-        #expect(FailureReportStrings.consentBody(preferredLanguages: portuguese) == "Só detalhes técnicos. Nada sai do Mac sozinho.")
-        #expect(FailureReportStrings.consentBody(preferredLanguages: english) == "Technical details only. Nothing leaves this Mac on its own.")
+        #expect(FailureReportStrings.consentTitle(preferredLanguages: portuguese, on: .mac) == "Guardar um registro de erros neste Mac?")
+        #expect(FailureReportStrings.consentTitle(preferredLanguages: english, on: .mac) == "Keep an error log on this Mac?")
+        #expect(FailureReportStrings.consentBody(preferredLanguages: portuguese, on: .mac) == "Só detalhes técnicos. Nada sai do Mac sozinho.")
+        #expect(FailureReportStrings.consentBody(preferredLanguages: english, on: .mac) == "Technical details only. Nothing leaves this Mac on its own.")
         #expect(FailureReportStrings.reportAction(preferredLanguages: english) == "Report a problem")
+    }
+
+    @Test func redactsHomeDirectoriesWithSpacesBeforeGenericPatterns() {
+        let homes = [#"C:\Users\Ana Maria"#, "/Users/João Silva"]
+        let cases: [(String, [String], [String])] = [
+            (#"Falhou em C:\Users\Ana Maria\Documents\nota.txt agora"#, ["Ana", "Maria", "nota.txt"], ["Falhou em", "agora"]),
+            (#"Pasta C:\Users\Ana Maria"#, ["Ana", "Maria"], ["Pasta"]),
+            ("Erro em C:/Users/Ana Maria/AppData/Local/Versailles/errors.log fim", ["Ana", "Maria", "errors.log"], ["Erro em", "fim"]),
+            ("file:///C:/Users/Ana%20Maria/Documents/segredo.txt ok", ["Ana", "Maria", "segredo.txt"], ["ok"]),
+            (#"c:\users\ana maria\desktop\planilha.xlsx"#, ["ana", "maria", "planilha.xlsx"], []),
+            ("Erro em /Users/João Silva/Desktop/conta.pdf fim", ["João", "Silva", "conta.pdf"], ["Erro em", "fim"]),
+        ]
+        for (input, forbidden, kept) in cases {
+            for redacted in [
+                FailureReportRedaction.message(input, homeDirectories: homes),
+                FailureReportRedaction.comment(input, homeDirectories: homes),
+            ] {
+                for word in forbidden { #expect(!redacted.localizedCaseInsensitiveContains(word), "\(input) -> \(redacted)") }
+                for word in kept { #expect(redacted.contains(word), "\(input) -> \(redacted)") }
+            }
+        }
     }
 }

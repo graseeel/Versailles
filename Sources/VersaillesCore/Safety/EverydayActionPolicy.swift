@@ -129,6 +129,7 @@ enum EverydayActionPolicy {
         _ combo: KeyCombo, context: SafetyContext, requestText: String?, speaker: RequestSpeaker
     ) -> Bool {
         let target = context.target
+        if let command = combo.windowsCommand { return isHarmless(command, target, speaker) }
         let isShortcut = CommonActionPolicy.isCommonShortcut(combo, in: target.app, webPage: target.isWebPage)
             || isReversibleShortcut(combo)
         let isNavigation = navigationKeys.contains(combo.key) && combo.modifiers.isSubset(of: [.shift])
@@ -141,13 +142,14 @@ enum EverydayActionPolicy {
         if ["delete", "forward-delete"].contains(combo.key), combo.modifiers.isSubset(of: [.option]), isInText {
             let intent = RequestIntent(requestText)
             // Words that may be for somebody else have to say the field: "limpa esse campo", and not "limpa isso".
-            return intent.dictates(combo) || isNear && intent.asksToTakeAway || speaker == .overheard && intent.asksToEmptyAField
+            return target.isDictated(combo, by: intent) || isNear && intent.asksToTakeAway || speaker == .overheard && intent.asksToEmptyAField
         }
         // Selecting to the end of the line or of the text.
         if isInText, isNear, combo.modifiers == [.command, .shift], ["up", "down", "left", "right"].contains(combo.key) { return true }
         if isNear, opensAFolder(combo, in: target.app) || startsRenaming(combo, target) { return true }
         if isNear, duplicatesAsAsked(combo, target, requestText) { return true }
-        if isNear, arrangesWindows(combo) || onlyShows(combo, target) || isInText && changesTheLook(combo, target) { return true }
+        // On Windows Control goes to the application.
+        if isNear, target.system == .mac && arrangesWindows(combo) || onlyShows(combo, target) || isInText && changesTheLook(combo, target) { return true }
         if isNear, combo.key == "w", combo.modifiers == [.command, .option], target.app?.bundleID?.lowercased() == "com.apple.safari",
            RequestIntent(requestText).asksToCloseTheOtherTabs { return true }
 
@@ -168,6 +170,16 @@ enum EverydayActionPolicy {
             return click.0 == .low && click.1.isEmpty && isHarmlessControl(target)
         }
         return true
+    }
+
+    /// What Windows does by itself, by the rule of the key that does the same on the Mac: hiding and minimizing are common shortcuts there, filling
+    /// the screen is one that can be taken back, and arranging windows is for whoever asks from near the computer. The others ask, as they do there.
+    private static func isHarmless(_ command: WindowsCommand, _ target: TargetContext, _ speaker: RequestSpeaker) -> Bool {
+        switch command {
+        case .printScreen, .showDesktop, .startMenu, .hideApp, .minimizeWindow, .maximizeWindow: target.sensitiveFlows.isSubset(of: [.messaging])
+        case .windowLeft, .windowRight, .allWindows, .desktopLeft, .desktopRight: [.person, .caller, .anyone].contains(speaker)
+        case .searchWindows, .captureArea, .emojiPanel, .lockScreen: false
+        }
     }
 
     /// The start and the end of a text, a list or a page: Home and End with Cmd or Control go where those keys alone go.
@@ -196,10 +208,11 @@ enum EverydayActionPolicy {
     /// and utilities, in the order of their keys.
     private static let goMenuKeys: Set<String> = ["a", "c", "d", "f", "g", "h", "i", "k", "l", "o", "r", "s", "u"]
 
-    /// Return on an item of the Finder lets its name be written. A dialog over the list takes the key for its own button, and in
+    /// Return on an item of the Finder lets its name be written, and F2 in the Explorer (`KeyCombo.meaning`), where Enter opens it. A dialog over the list takes the key for its own button, and in
     /// the window that connects to a server Return connects.
     private static func startsRenaming(_ combo: KeyCombo, _ target: TargetContext) -> Bool {
-        guard combo.key == "return", combo.modifiers.isEmpty, target.app?.bundleID?.lowercased() == "com.apple.finder",
+        guard combo.key == "return", combo.modifiers.isEmpty, KnownApplications.isFileManager(target.app?.bundleID),
+              !KnownApplications.isExplorer(target.app?.bundleID) || target.pressed?.key == "f2",
               target.sensitiveFlows.isEmpty, target.dialogText == nil, !target.isInsideNotice, let role = target.element?.role else { return false }
         let window = SafetyTextAnalysis.normalized(target.windowTitle ?? "")
         return [.list, .row, .cell, .image].contains(role) && !["servidor", "server"].contains(where: window.contains)
@@ -222,11 +235,12 @@ enum EverydayActionPolicy {
         }
     }
 
-    /// The Finder's view options and quick look, and a browser's favourite, which its own panel takes back, and the list of them. A
+    /// The Finder's view options and quick look, the pane of the Explorer that shows what is in a file, and a browser's favourite, which its own panel takes back, and the list of them. A
     /// dialog may take the same key for one of its buttons: there Cmd+D is "Don't Save".
     private static func onlyShows(_ combo: KeyCombo, _ target: TargetContext) -> Bool {
         guard target.element != nil, target.dialogText == nil, !target.isInsideNotice, target.sensitiveFlows.isSubset(of: [.messaging]) else { return false }
         if target.app?.bundleID?.lowercased() == "com.apple.finder" { return combo.modifiers == [.command] && ["j", "y"].contains(combo.key) }
+        if KnownApplications.isExplorer(target.app?.bundleID) { return combo.modifiers == [.command] && combo.key == "y" }
         return KnownApplications.isBrowser(target.app?.bundleID)
             && (combo.modifiers == [.command] && combo.key == "d" || combo.modifiers == [.command, .option] && combo.key == "b")
     }

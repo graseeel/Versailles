@@ -87,7 +87,7 @@ public struct DirectTextWriter: DirectTextWriting {
     public var onCall: (@Sendable (TextModelCallReport) -> Void)?
     /// What day it is, for a text that names one (`RequestHints.datesAsSaid`).
     public var now: @Sendable () -> Date = { Date() }
-    public var calendar = Calendar.current
+    public var calendar = Calendar.autoupdatingCurrent
 
     /// Room for a text that takes the place of a short one. What the model thinks before it writes takes up of it too.
     static let rewritingRoom = 4_096

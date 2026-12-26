@@ -4,7 +4,11 @@ import VersaillesCore
 import VersaillesPlatform
 import VersaillesProviders
 @testable import VersaillesRuntime
+#if canImport(VersaillesMac)
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 
 /// From the microphone to the app, with what the sound says and what each recognizer writes given by the test.
 @Suite("Wake: a call by the sound of the name", .serialized, .timeLimit(.minutes(5)))
@@ -30,10 +34,10 @@ struct NameInTheSoundCallTests {
         let measured = Locked<MeasuredVoice?>(nil)
         let status = WakeStatusModel()
         private(set) lazy var controller: WakeController = {
-            let fast = RoutingServices(registry: ProviderRegistry(), applications: InstalledAppsCatalog(initialApps: [
+            let fast = wakeFastPath(applications: InstalledAppsCatalog(initialApps: [
                 InstalledApp(displayName: "Safari", bundleID: "com.apple.Safari", path: "/Applications/Safari.app"),
                 InstalledApp(displayName: "Notas", bundleID: "com.apple.Notes", path: "/System/Applications/Notes.app"),
-            ])).fastPath
+            ]))
             let acts: @Sendable (String) -> Bool = { HeardVoice.actsAtOnce($0, calledByName: true, fastPath: fast, locale: "pt-BR") }
             let controller = WakeController(status: status, environment: .init(
                 makeAudio: { [audio] in audio }, makeRecognizer: { [recognizer] in recognizer }, unavailability: { _ in nil },
@@ -66,13 +70,17 @@ struct NameInTheSoundCallTests {
             controller.shutdown()
             await controller.settleForTesting()
         }
-        func speak() async -> ScriptedWakeRecognizer.Session {
+        nonisolated func speak() async throws -> ScriptedWakeRecognizer.Session {
+            let listener = await controller.listenerForTesting
             let before = recognizer.sessions.value.count
             await pollWhile {
-                say()
-                return recognizer.sessions.value.count == before
+                guard recognizer.sessions.value.count == before else { return false }
+                if await listener?.state != .recognizing { say() }
+                return true
             }
-            return recognizer.sessions.value[before]
+            let session = recognizer.sessions.value.dropFirst(before).first
+            if session == nil { await turnOff() }
+            return try #require(session, "The voice did not start a new recognition session")
         }
         /// The voice goes on until the sound was asked: words that came before it would be judged without it.
         func goOn() async {
@@ -80,7 +88,7 @@ struct NameInTheSoundCallTests {
             await pollWhile { sound.asked.value < 3 }
             #expect(sound.asked.value == 3)
         }
-        func say() {
+        nonisolated func say() {
             audio.say(level: 0.3)
             clock.advance(by: .milliseconds(20))
         }
@@ -97,7 +105,7 @@ struct NameInTheSoundCallTests {
         call.mayHoldTheName = forTheOther
         call.written = written
         call.wordTimes = [1, 2, 3]
-        if bench.isChosen { call.sound = [AudioChunk(format: WakeEngineAudioSource.format, data: Data(count: 640), hostTimeNanos: 1)] }
+        if bench.isChosen { call.sound = [AudioChunk(format: AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16), data: Data(count: 640), hostTimeNanos: 1)] }
         return call
     }
 
@@ -106,11 +114,11 @@ struct NameInTheSoundCallTests {
     @Test("the whole way, with Apple's words alone", arguments: [
         ("Nessa abre o Safari", 0.6, ["abre o Safari"]), ("Nessa abre o Safari", 0.5, []), ("Nessa qual a previsão do tempo", 0.6, []), ("Nessa que horas são", 0.6, ["que horas são"]), ("Versailles fica na França", 0.99, []), ("Nessa", 0.96, [nil]),
     ] as [(String, Float, [String?])])
-    func theWholeWay(text: String, score: Float, asked: [String?]) async {
+    func theWholeWay(text: String, score: Float, asked: [String?]) async throws {
         bench.sound.score.value = score
         await bench.turnOn()
         #expect(bench.sound.isLoaded.value)
-        let session = await bench.speak()
+        let session = try await bench.speak()
         await bench.goOn()
         session.hear(text)
         await pollWhile { bench.opened.count < asked.count }
@@ -122,9 +130,9 @@ struct NameInTheSoundCallTests {
         #expect(!bench.sound.isLoaded.value, "off, nothing of it is in memory")
     }
 
-    @Test func thePillStaysFromTheOrderToTheRequest() async {
+    @Test func thePillStaysFromTheOrderToTheRequest() async throws {
         await bench.turnOn()
-        let session = await bench.speak()
+        let session = try await bench.speak()
         await bench.goOn()
         session.hear("Nessa", isFinal: false)
         try? await Task.sleep(for: .milliseconds(20))
@@ -272,11 +280,11 @@ struct NameInTheSoundCallTests {
         ("Versalhes Malaba.", "Versalhes, malvada.", true), ("Versailles, a new tub.", "Versailles, anew.", true),
         ("Versalhes Malaba.", "Versailles passa por uma grande reforma.", false), ("Versailles é lindo", "Versalhes. Oh.", false),
     ] as [(String, String, Bool)])
-    func nobodyUnderstoodTheRequest(first: String, second: String, asksAgain: Bool) async {
+    func nobodyUnderstoodTheRequest(first: String, second: String, asksAgain: Bool) async throws {
         bench.isChosen = true
         bench.answer.value = second
         await bench.turnOn()
-        let session = await bench.speak()
+        let session = try await bench.speak()
         await bench.goOn()
         session.hear("Versailles", isFinal: false)
         await pollWhile { bench.shown.isEmpty }
@@ -400,7 +408,7 @@ struct NameInTheSoundCallTests {
 
     /// Words of a voice that calls nobody do not hide the call.
     @Test("nor do they as the wait ends, with somebody else talking on")
-    func aCallBeingReadAgainAsTheWaitEnds() async {
+    func aCallBeingReadAgainAsTheWaitEnds() async throws {
         bench.isChosen = true
         (bench.answer.value, bench.takes.value) = ("Versailles, nova aba.", .milliseconds(650))
         await bench.turnOn()
@@ -415,7 +423,7 @@ struct NameInTheSoundCallTests {
             bench.clock.advance(by: .milliseconds(20))
             return !isOpen
         }
-        let voice = await bench.speak(), start = bench.clock.now, taken = Locked<Bool?>(nil)
+        let voice = try await bench.speak(), start = bench.clock.now, taken = Locked<Bool?>(nil)
         Task { [controller] in taken.value = await controller.nobodyCalls() }
         var isReadAgain = false, said = "foi lá na cozinha"
         for _ in 0..<200 where taken.value == nil {
@@ -479,7 +487,7 @@ struct NameInTheSoundCallTests {
         ("vai pra próxima aba", "vai pra próxima aba"), ("sigh, what time is it in Tokyo", "what time is it in Tokyo"), ("say, next song", "next song"),
     ])
     func theEndOfTheName(text: String, request: String) {
-        let fast = RoutingServices(registry: ProviderRegistry(), applications: InstalledAppsCatalog(initialApps: [])).fastPath
+        let fast = wakeFastPath(applications: InstalledAppsCatalog(initialApps: []))
         let words = text.split(separator: " ").count
         let asked = NameInTheSound.request(
             in: text, score: 0.98, wordTimes: (0...words).map { 2_400_000_000 + UInt64($0) * 300_000_000 }, voiceBegan: 2_000_000_000,
@@ -503,7 +511,7 @@ struct NameInTheSoundCallTests {
         ("Ver sai, não fecha o Safari", "sai, não fecha o Safari"), ("Presales me.", nil), ("Presales mute.", "mute."), ("Nessa quero", nil),
     ] as [(String, String?)], ["pt-BR", "en-US"])
     func theEndOfALongerName(said: (text: String, request: String?), locale: String) {
-        let fast = RoutingServices(registry: ProviderRegistry(), applications: InstalledAppsCatalog(initialApps: [])).fastPath
+        let fast = wakeFastPath(applications: InstalledAppsCatalog(initialApps: []))
         let words = said.text.split(separator: " ").count
         for wordTimes in [nil, (0...words).map { 2_050_000_000 + UInt64($0) * 400_000_000 }] {
             let asked = NameInTheSound.request(in: said.text, score: 0.98, wordTimes: wordTimes, voiceBegan: 2_000_000_000,
@@ -519,7 +527,7 @@ struct NameInTheSoundCallTests {
         var heard: Transcript?
         let voice = HeardVoice(request: "manda um oi pra Ana", origin: call("", request: "").origin, locale: "pt-BR", soundWhileSaid: overSound,
                                isJudgedRequest: true, measured: overSound ? .room : nil)
-        try await voice.startListening(locale: "pt-BR", format: WakeEngineAudioSource.format)
+        try await voice.startListening(locale: "pt-BR", format: AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16))
         await voice.stopListening()
         for await event in voice.events { if case .transcript(let transcript) = event { heard = transcript } }
         let transcript = try #require(heard)

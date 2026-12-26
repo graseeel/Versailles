@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import VersaillesCore
 import VersaillesProviders
+import VersaillesTestServer
 import VersaillesTestSupport
 
 @Suite("ChatGPT subscription generator", .timeLimit(.minutes(5)))

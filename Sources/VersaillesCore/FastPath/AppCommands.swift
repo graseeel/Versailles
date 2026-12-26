@@ -40,7 +40,7 @@ extension CommandGrammar {
     /// In the file manager Cmd+Down opens the selected item and Cmd+Up leaves the folder: Home and End only scroll,
     /// and leave the selection alone. They also go when the app in front is unknown, because they open nothing.
     private static func pageEnd(top: Bool, front: AppRef?) -> Action? {
-        let onlyScrolls = front.map { $0.bundleID == fileManagerBundleID } ?? true
+        let onlyScrolls = front.map { KnownApplications.isFileManager($0.bundleID) } ?? true
         let combo = onlyScrolls
             ? try? KeyCombo(key: top ? "home" : "end")
             : try? KeyCombo(key: top ? "up" : "down", modifiers: [.command])
@@ -49,7 +49,7 @@ extension CommandGrammar {
 
     /// A page end repeated ("de novo") after another app took the front: the keys of the app in front now.
     static func repeated(_ action: Action, front: AppRef?) -> Action {
-        guard front?.bundleID == fileManagerBundleID, case let .press(combo) = action, combo.modifiers == [.command],
+        guard KnownApplications.isFileManager(front?.bundleID), case let .press(combo) = action, combo.modifiers == [.command],
               ["up", "down"].contains(combo.key) else { return action }
         return pageEnd(top: combo.key == "up", front: front) ?? action
     }
@@ -126,7 +126,7 @@ extension CommandGrammar {
         switch named {
         case let .one(app):
             // The file manager does not quit: Cmd+Q does nothing there, so the words are read as before.
-            guard app.bundleID != Self.fileManagerBundleID else { return nil }
+            guard !KnownApplications.isFileManager(app.bundleID) else { return nil }
             switch appResolver?.isApplicationRunning(bundleID: app.bundleID) {
             case true?:
                 guard let combo = try? KeyCombo(key: "q", modifiers: [.command]) else { return nil }
@@ -147,14 +147,14 @@ extension CommandGrammar {
 
     private static let hideVerbs: Set<String> = ["esconde", "esconda", "esconder", "oculta", "oculte", "ocultar", "hide"]
 
-    /// "Esconde o Safari", "hide Safari": that app comes to the front and gets Cmd+H. Only a running app by its whole
+    /// "Esconde o Safari", "hide Safari": that app comes to the front and is hidden (Cmd+H on a Mac). Only a running app by its whole
     /// name; the rest ("esconde as fotos", "hide the comments") is the model's, which sees the screen. So is a name that
     /// the window of another app shows too: in an editor "esconde o terminal" is its panel. Nil then.
     func hideCommand(words: [String], snapshot: AccessibilitySnapshot? = nil) -> CommandMatch? {
         guard let asked = Self.askedToHide(words),
               let app = appResolver?.application(wholeNamed: asked.name.joined(separator: " ")),
               appResolver?.isApplicationRunning(bundleID: app.bundleID) == true,
-              let combo = try? KeyCombo(key: "h", modifiers: [.command]) else { return nil }
+              let combo = CommonCommand.hideApp.keys(on: system).first else { return nil }
         if !asked.isSaidToBeAnApp, let snapshot, snapshot.app.bundleID != app.bundleID,
            Self.showsAPart(named: asked.name, of: snapshot) { return nil }
         return .local([.openApplication(name: app.displayName), .press(combo)])
@@ -235,19 +235,26 @@ extension CommandGrammar {
 
     /// "abre a pasta X", "open the X folder": a system folder opens in the file manager with its shortcut. Another
     /// folder is the planner's, which sees the screen; it is never an app of that name nor the choice of an item.
-    /// Nil when no folder was asked for.
+    /// Nil when no folder was asked for. On Windows the file manager has no such shortcuts: the folder itself opens,
+    /// said with "pasta" or by its own name alone ("abre a lixeira", "open my videos").
     func folderNamed(rest: [String]) -> CommandMatch? {
-        var name: ArraySlice<String>
+        var name: ArraySlice<String>?
         if rest.count >= 2, rest[0] == "pasta" || rest[0] == "folder" {
-            name = rest.dropFirst()
-            if let of = name.first, ["de", "da", "do", "das", "dos"].contains(of), name.count > 1 {
-                name = name.dropFirst()
+            var taken = rest.dropFirst()
+            if let of = taken.first, ["de", "da", "do", "das", "dos"].contains(of), taken.count > 1 {
+                taken = taken.dropFirst()
             }
+            name = taken
         } else if rest.count >= 2, rest.last == "folder" {
             name = rest.dropLast()
-        } else {
-            return nil
         }
+        if system == .windows {
+            if let opened = windowsFolder(name.map(Array.init) ?? rest, isBare: name == nil) {
+                return .local([.openApplication(name: opened)])
+            }
+            return name == nil ? nil : .noMatch(.openEndedTask)
+        }
+        guard let name else { return nil }
         let spoken = name.joined(separator: " ")
         guard let folder = Self.folderShortcuts.first(where: { $0.names.contains(spoken) }),
               let combo = try? KeyCombo(key: folder.key, modifiers: folder.modifiers) else {
@@ -255,6 +262,24 @@ extension CommandGrammar {
         }
         return .local([.openApplication(name: Self.fileManagerBundleID), .press(combo)])
     }
+
+    /// What the Windows folder `words` names opens, by its shell name; a leading possessive ("meus vídeos", "my
+    /// music") is the person's own folder too. Said bare, the names of applications stay applications: "a música"
+    /// is the Media Player and "as fotos" are Photos, and only "a pasta Música"/"a pasta Fotos" are folders.
+    private func windowsFolder(_ words: [String], isBare: Bool) -> String? {
+        var candidate = words
+        if let first = candidate.first, candidate.count > 1,
+           ["meu", "minha", "meus", "minhas", "my"].contains(first) {
+            candidate.removeFirst()
+        }
+        let spoken = candidate.joined(separator: " ")
+        if isBare, Self.windowsBareFolderExclusions.contains(spoken) { return nil }
+        return config.systemFolders[spoken] ?? FastPathConfig.windowsSystemFolders[spoken]
+    }
+
+    private static let windowsBareFolderExclusions: Set<String> = [
+        "musica", "musicas", "music", "fotos", "imagens", "pictures", "images",
+    ]
 
     // MARK: - back to an app
 
@@ -325,7 +350,7 @@ extension CommandGrammar {
         if appResolver.hasApplicationAlias(object) { return .none }
         let tied = appResolver.tiedApplications(for: object)
         if tied.count > 1 { return .several(heard: object, tied) }
-        if let canonical = config.appAliases[object], let app = appResolver.resolveApplication(named: canonical) {
+        if let canonical = effectiveAppAliases[object], let app = appResolver.resolveApplication(named: canonical) {
             return .one(app)
         }
         if byEar, let app = appResolver.similarApplications(to: object).first,
@@ -363,7 +388,7 @@ extension FastPathEngine {
     /// and only the screen tells. "Esconde o app Terminal" is settled by the words.
     public func mayHideAPartOfTheWindow(_ decision: FastPathDecision, _ transcript: Transcript) -> Bool {
         guard decision.actions.count == 2, case .openApplication = decision.actions[0], case let .press(combo) = decision.actions[1],
-              combo.key == "h", combo.modifiers == [.command] else { return false }
+              [combo] == CommonCommand.hideApp.keys(on: system) else { return false }
         return CommandGrammar.askedToHide(body(of: transcript).words)?.isSaidToBeAnApp != true
     }
 }

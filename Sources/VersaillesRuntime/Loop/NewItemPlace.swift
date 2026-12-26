@@ -9,7 +9,7 @@ public protocol OpenApplicationsListing: Sendable {
 
 public enum OpenApplicationsOrder {
     /// `running`, each by its window nearest to the front, which tells the one used last. Those with no window on the screen come after.
-    public static func lastUsedFirst(_ running: [AppRef], windowOwners: [pid_t]) -> [AppRef] {
+    public static func lastUsedFirst(_ running: [AppRef], windowOwners: [Int32]) -> [AppRef] {
         let place = Dictionary(windowOwners.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
         return running.enumerated().sorted { (place[$0.element.pid] ?? .max, $0.offset) < (place[$1.element.pid] ?? .max, $1.offset) }.map(\.element)
     }
@@ -25,13 +25,15 @@ struct NewItemPlace: Sendable {
     var listing: (any OpenApplicationsListing)?
     var probe: (any NewItemMenuProbing)?
     var timeSource: TextModelWaitClock
+    /// Whose applications make the item: the identifiers of the Mac, or the executables of Windows.
+    var system: HostSystem = .current
 
     /// One already open that makes `kind`, the one used last first; else the first installed of the table. Nil when there is
     /// none. `front` is the one that does not. `titles`: how the menus read so far call their new item, by process; they come
     /// back with the ones read here.
     func choose(
-        _ kind: NewItemKind, isMail: Bool = false, besides front: AppRef, knowing titles: [pid_t: String] = [:]
-    ) async -> (application: FastPathApplication?, titles: [pid_t: String]) {
+        _ kind: NewItemKind, isMail: Bool = false, besides front: AppRef, knowing titles: [Int32: String] = [:]
+    ) async -> (application: FastPathApplication?, titles: [Int32: String]) {
         var titles = titles
         guard kind != .message else {
             // An e-mail is written in the application the person chose for it. When that is a browser, its shortcut makes windows.
@@ -44,7 +46,7 @@ struct NewItemPlace: Sendable {
         for app in await listing?.openApplications() ?? [] {
             guard let bundleID = app.bundleID, !SessionCoordinator.sameApplication(app, front), !AgentProcessIdentity().matches(app),
                   !ItemApplications.makesNone(bundleID) else { continue }
-            let known = ItemApplications.kinds(madeBy: bundleID)
+            let known = ItemApplications.kinds(madeBy: bundleID, on: system)
             if known.isEmpty {
                 if titles[app.pid] == nil, let probe {
                     let left = timeSource.now().duration(to: limit)
@@ -59,7 +61,7 @@ struct NewItemPlace: Sendable {
             // By its name in the catalog, as the step that opens it needs.
             if let installed = resolver?.resolveExactApplication(named: bundleID) { return (installed, titles) }
         }
-        return (ItemApplications.makers(of: kind).lazy.compactMap { resolver?.resolveExactApplication(named: $0) }.first, titles)
+        return (ItemApplications.makers(of: kind, on: system).lazy.compactMap { resolver?.resolveExactApplication(named: $0) }.first, titles)
     }
 
     // MARK: - The page in front
@@ -132,14 +134,15 @@ struct NewItemPlace: Sendable {
 
     /// The page in front speaks of such items (`ItemApplications.areSpokenOf`): whether it makes one is for who sees it. `maker`: the
     /// application that does.
-    static func pageMayNote(kind: NewItemKind, maker: String?) -> String {
+    static func pageMayNote(kind: NewItemKind, maker: String?, on system: HostSystem = .current) -> String {
+        let newItem = system == .windows ? "ctrl+n" : "cmd+n"
         let fact = """
         App fact (from Versailles, not from the screen): the page in front may make a new \(kind.rawValue) itself. If it does, do the request here, \
         in a new one, never in one already open, and open no other application for it.
         """
         guard let maker else { return fact }
         return fact + " " + """
-        If it does not, "\(shown(maker))" is installed and makes it: open it, make a new one there with cmd+n and do the request in that one.
+        If it does not, "\(shown(maker))" is installed and makes it: open it, make a new one there with \(newItem) and do the request in that one.
         """
     }
 

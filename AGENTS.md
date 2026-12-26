@@ -22,6 +22,7 @@ scripts/package-app.sh                         # signed .app under ~/.versailles
 
 - `Sources/VersaillesCore`: shared types, `FastPath` grammar, safety gate, events, journal. Builds on Linux.
 - `Sources/VersaillesPlatform`: protocols for screen, input, apps, audio, overlay and secrets. Builds on Linux.
+- `Sources/PortableAccelerate`: the functions of Accelerate the listening uses, in plain Swift, for systems without it. Builds on Linux.
 - `Sources/VersaillesProviders`: decision, text and speech model providers. Builds on Linux.
 - `Sources/VersaillesRuntime`: agent loop, planner, routing, execution, settings, onboarding. Builds on Linux.
 - `Sources/VersaillesMac`: Accessibility, capture, input, audio, speech, overlay, windows, updates. Mac only.

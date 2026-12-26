@@ -10,7 +10,7 @@ enum SettleListening {
             true
         case let .press(combo):
             // Command shortcuts open windows and tabs or load pages; Return submits; Space presses a button.
-            !combo.modifiers.isDisjoint(with: [.command, .control, .option])
+            !combo.modifiers.isDisjoint(with: [.command, .control, .option]) || combo.windowsCommand != nil
                 || [KeyName.return.rawValue, KeyName.space.rawValue].contains(combo.key)
         case .click, .performElementAction:
             opensWhenPressed(target)

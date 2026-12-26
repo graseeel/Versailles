@@ -386,6 +386,36 @@ Vale para `person`, `caller` e `anyone`, em lugar comum e sem texto suspeito na 
 
 CPF, cartão, senha e conta de banco continuam bloqueados em todos os casos.
 
+### 6.12 No Windows (24/12/2026)
+
+As regras são as mesmas; o que muda é o nome das coisas. Antes de julgar, a trava troca a tecla pela do Mac que faz a mesma coisa no lugar em que ela cai (`KeyCombo.meaning(at:)`). O passo roda como veio, e a pergunta mostra a tecla que a pessoa conhece.
+
+| Tecla | Onde | Vale como |
+|---|---|---|
+| `Ctrl+D` e `Del` | Explorador de Arquivos; `Ctrl+D` também no e-mail e nas listas de arquivos de outro app, mas não em página nem em planilha | mandar para a Lixeira; dentro dela, apagar para sempre |
+| `Shift+Del` | fora de um texto (num texto, recorta) | apagar para sempre |
+| `Ctrl+-` | planilha, fora de um texto | apagar as linhas escolhidas; nos outros apps é o zoom |
+| `Alt+←` e `Alt+→` | qualquer lugar | sair da página; pergunta se há um campo preenchido em foco |
+| `Alt+S` e `Ctrl+Enter` | e-mail e conversa | enviar |
+| `Alt+F4` e `Ctrl+F4` | qualquer lugar | encerrar o app; fechar a aba ou a janela |
+| Backspace, `Enter` e `Alt+Enter` | num item do Explorador | voltar, abrir e ver as propriedades |
+| `F2` | num item do Explorador | renomear, como o `Enter` do Finder |
+| `Alt+P` | num item do Explorador | mostrar ou esconder o painel do arquivo, como a `Cmd+Y` |
+| uma letra, com `Alt` ou sozinha | diálogo, instalador, menu aberto, janela que formata | um botão que ninguém sabe qual é: vale o que a janela faz |
+
+- **O que o Mac faz com uma tecla e o Windows não** tem nome próprio (`WindowsCommand`). Esconder o app, minimizar, encher a tela e pôr em cada metade são feitos na janela, sem tecla nenhuma, e um `Ctrl+H` pedido continua sendo `Ctrl+H`. Vão com a tecla do Windows só as que têm nome: janelas abertas, área de trabalho ao lado, busca, foto de um pedaço da tela, painel de emoji, mostrar a área de trabalho, foto da tela e menu Iniciar. Cada uma pergunta pelo menos quando a do Mac pergunta. **Bloquear a tela** pergunta sempre.
+- **Bloquear só dispensa a pergunta quando a pessoa pediu isso com todas as letras** (“bloqueia a tela”), e nos mesmos casos em que o Mac não pergunta: com o texto da tela já enviado ao modelo, a tecla pergunta nos dois, e no Windows o item do menu Iniciar também. Sem esse pedido, ou se a fala pode ser de um vídeo, pergunta sempre.
+- **Desligar, reiniciar, hibernar, suspender e sair da conta perguntam sempre** (`ComputerPower`), mesmo com as palavras exatas da pessoa e com todas as perguntas desligadas: o menu Iniciar faz na hora, sem a pergunta que o Mac tem. Vale para o clique, o `Enter`, o espaço e a letra do menu; para o `OK` e o `Enter` da janela “Desligar o Windows”; e, em outro programa, para o botão que diz o computador, “agora” ou “atualizar e”. Abrir o menu de energia, escolher na lista, cancelar e “Desligar o Bluetooth” não contam. Um sim por voz precisa do atalho.
+- **Pendrive e pasta da rede não têm Lixeira**, nem o disco em que ela foi desligada: ali apagar é `permanentDelete`, e a pergunta diz “para sempre”. Guardam o que se apaga o Explorador, o Outlook, o To Do, as Notas Autoadesivas, o OneNote e o Fotos; o WhatsApp, o Telegram e o Vincular ao Celular não.
+- **Um clique num arquivo só escolhe.** O que abre é o segundo.
+- **O item é conferido de novo na hora da tecla**, como no Mac, com `Del` e também com `Ctrl+D`: se outro item foi escolhido depois da pergunta, nada é apagado. A tecla que joga um arquivo fora é a `Del`; no Windows, `Ctrl+Backspace` apaga uma palavra.
+- **Nada é apertado nem escrito** no Controle de Conta de Usuário, no pedido de senha ou de PIN, na tela bloqueada, no SmartScreen, na Segurança do Windows, no “Abrir Arquivo - Aviso de Segurança” e em qualquer diálogo de um programa do próprio Windows que peça senha ou permissão. A janela de um programa que o Windows não deixa ler conta como uma dessas.
+- **Instalador** é o programa que se chama assim (`msiexec`, `setup`, `unins000`, um `.tmp`), ou o que roda de Downloads ou da pasta temporária e diz na janela que instala.
+- **O Painel de Controle** abre dentro do Explorador e segue a regra dos Ajustes do Sistema, como as Configurações, o `regedit` e o `mmc`.
+- **Disco:** no Gerenciamento de Disco e na janela “Formatar”, o que apaga é `permanentDelete`, também com `Enter`.
+- **A barra de endereço do Explorador e a janela Executar** rodam o que está escrito nelas e seguem a regra do Terminal. Ir para uma pasta deste computador não pergunta.
+- **Comandos que nunca rodam**, além dos da seção 5: os que baixam e executam (`iwr … | iex`, `mshta https:…`), o PowerShell codificado, `format`, `diskpart`, apagar a raiz de um disco, desligar o antivírus, o firewall ou o Controle de Conta, e copiar as senhas guardadas.
+
 ## 7. Regras de contaminação (taint)
 
 ### 7.1 O que marca a sessão como contaminada
@@ -560,6 +590,8 @@ O caminho padrão é: STT local → redigir a transcrição → enviar texto. Á
 1. o usuário escolheu explicitamente esse provedor/capacidade;
 2. a interface informou que áudio bruto será enviado;
 3. não há alternativa configurada de STT local para a função em questão.
+
+No Windows isso também depende de quem abriu o microfone: só a primeira frase dita depois do atalho pode ir ao provedor, sozinha ou como reserva. O que o microfone ouve enquanto espera outra fala, a resposta de uma pergunta ou o pedido depois de só o nome (que um vídeo pode dizer) fica no reconhecedor deste computador, mesmo quando ele falha. Sem ele, o microfone não reabre e a pílula diz qual é o atalho (`OnlyTheRequestLeaves`).
 
 Redação perfeita de áudio bruto não é garantida na Fase 1. Portanto áudio bruto é opt-in, nunca fallback silencioso. Se o usuário não aceita essa exposição, o sistema usa transcrição local redigida ou não usa a capacidade.
 

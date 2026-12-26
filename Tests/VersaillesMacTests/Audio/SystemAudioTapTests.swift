@@ -140,7 +140,7 @@ struct SystemAudioTapTests {
             open: { onAudio, onStop in
                 entered.value = true
                 while !mayGoOn.value { try? await Task.sleep(for: .milliseconds(1)) }
-                let tap = try await SystemAudioTap.open(system: self.mac.system, onAudio: onAudio, onStop: onStop)
+                let tap = try await SystemAudioTap.open(system: self.mac.system, onAudio: SystemAudioReference.resampling(onAudio), onStop: onStop)
                 return .init(givesZerosWhenRefused: true, close: { tap.close(); closed.update { $0 += 1 } })
             }))
         reference.start { _ in }
@@ -523,7 +523,24 @@ struct RefusedTapTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defaults.set(true, forKey: SystemAudioTapPermission.askedKey)
         return SystemAudioTapPermission(
-            defaults: defaults, isSupported: true, now: { self.mac.time.value }, open: mac.environment().reference.open)
+            defaults: defaults, isSupported: true, now: { self.mac.time.value },
+            open: { onAudio, onStop in
+                // The permission still speaks in the buffers of the tap; the fake Mac now gives the filter's own pieces.
+                try await self.mac.environment().reference.open({ audio, time in
+                    onAudio(Self.buffer(audio), time)
+                }, onStop)
+            })
+    }
+
+    private static func buffer(_ audio: PlayedAudio) -> AVAudioPCMBuffer {
+        let format = AVAudioFormat(standardFormatWithSampleRate: ReferenceRing.sampleRate, channels: 2)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(max(audio.frames, 1)))!
+        buffer.frameLength = AVAudioFrameCount(audio.frames)
+        for index in 0..<audio.frames {
+            buffer.floatChannelData![0][index] = audio.left[index]
+            buffer.floatChannelData![1][index] = audio.right[index]
+        }
+        return buffer
     }
 
     /// The microphone closes, and later the capture.

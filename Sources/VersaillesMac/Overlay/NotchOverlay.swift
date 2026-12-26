@@ -200,26 +200,15 @@ public final class NotchOverlay: Overlay {
         }
     }
 
-    /// How long an interruption that explains itself (a safety refusal, "Não posso digitar em campos de senha")
-    /// stays readable. While it shows, the end of the session ("Pronto", then hiding) waits, as for an error:
-    /// the text turn used to end 0.2 s after the refusal and the pill went to "Pronto" (tests 1.5 and 7.1).
-    nonisolated static let explanationReadableDuration: Duration = .seconds(3)
-    nonisolated static let errorReadableDuration: Duration = .seconds(6)
+    nonisolated static let explanationReadableDuration = PillReadingTime.explanation
+    nonisolated static let errorReadableDuration = PillReadingTime.error
 
-    /// The readable hold of a state, nil when it has none: an error, or an interruption with words.
     nonisolated static func readableHold(for state: AgentState, detail: String?) -> Duration? {
-        guard let detail, !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        switch state {
-        case .error: return errorReadableDuration
-        case .interrupted: return isQuestion(state, detail) ? errorReadableDuration : explanationReadableDuration
-        default: return nil
-        }
+        PillReadingTime.hold(for: state, detail: detail)
     }
 
-    /// The assistant asked something back: read whole, for as long as an error, but with the neutral icon and nothing
-    /// to try again.
     nonisolated static func isQuestion(_ state: AgentState, _ detail: String?) -> Bool {
-        state == .interrupted && detail?.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") == true
+        PillReadingTime.isQuestion(state, detail)
     }
 
     /// What the pill shows now (tests).

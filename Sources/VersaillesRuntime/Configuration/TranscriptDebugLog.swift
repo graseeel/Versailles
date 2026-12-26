@@ -42,6 +42,13 @@ public struct TranscriptDebugLog: Sendable {
         self.write = { write(Self.line($0, $1, reason: $2)) }
     }
 
+    /// The same switch, with the stage and reason separate so a platform can keep counts without the words.
+    public init(isEnabled: @escaping @Sendable () -> Bool,
+                writing: @escaping @Sendable (Stage, _ text: String, _ reason: String?) -> Void) {
+        self.isEnabled = isEnabled
+        self.write = writing
+    }
+
     /// Hands each text over instead of writing it (the agent test mode, with a recording for a microphone).
     public init(handingOver: @escaping @Sendable (Stage, _ text: String, _ reason: String?) -> Void) {
         isEnabled = { true }
@@ -70,7 +77,7 @@ public struct TranscriptDebugLog: Sendable {
 
     /// `transcript stage=planner chars=24 text="abre as notas no meu Mac"`: the text on one line, quotes and line
     /// breaks escaped, so one utterance is always one line of the log.
-    static func line(_ stage: Stage, _ text: String, reason: String? = nil) -> String {
+    public static func line(_ stage: Stage, _ text: String, reason: String? = nil) -> String {
         let escaped = text
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")

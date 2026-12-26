@@ -158,14 +158,14 @@ struct SentenceHeardAgainTests {
                 clock.advance(by: .milliseconds(20))
                 pieces += 1
                 audio.send(level: level, marker: 7, at: pieces * 20_000_000)
-                try? await Task.sleep(for: .milliseconds(2))
+                await audio.allTaken()
             }
         }
         await hear(0.002, 100)
         await hear(0.4, 40)
         #expect(await eventually { recognizer.sessions.value.count == 1 })
         recognizer.sessions.value.last?.say("Nessa abre", isFinal: false)
-        try await Task.sleep(for: .milliseconds(30))
+        await recognizer.sessions.value.last?.allTaken()
         await hear(0.4, 10)
         await hear(0.002, 16)
         let since = clock.now

@@ -113,6 +113,29 @@ private func say(_ texts: [String], _ session: ScriptedStopSession, to listener:
 
 @Suite("StopOnlyListener: the microphone that hears only stop phrases")
 struct StopOnlyListenerTests {
+    @Test("a late close leaves the next microphone's stop commands connected")
+    func lateCloseKeepsNewCommands() async throws {
+        let stopping = AsyncStream<Void>.makeStream()
+        let resume = LoopLatch()
+        let audio = ScriptedAudioInput {
+            stopping.continuation.yield()
+            await resume.enterAndWait()
+        }
+        let recognizer = ScriptedOnDeviceRecognizer()
+        let listener = StopOnlyListener(audioInput: audio, recognizer: recognizer, clock: ManualTimeSource().source)
+        let old = await listener.open(locale: "pt-BR")
+        let closing = Task { await listener.close() }
+        _ = await stopping.stream.first { _ in true }
+        var next = await listener.open(locale: "pt-BR").makeAsyncIterator()
+        await resume.open()
+        await closing.value
+        try #require(await recognizer.sessions.last).say("pare", isFinal: true)
+        #expect(await next.next() == .stop)
+        await listener.close()
+        #expect(await old.first { _ in true } == nil)
+        #expect(await !listener.isListening)
+    }
+
     @Test("only a stop phrase comes out; other speech is dropped")
     func onlyStopPhrasesComeOut() async throws {
         let audio = FakeAudioInput.openMicrophone()
@@ -193,13 +216,15 @@ struct StopOnlyListenerTests {
         let session = try #require(await recognizer.sessions.first)
         let heard = HeardCommands()
         let reader = Task { for await command in commands { heard.add(command) } }
-        #expect(await eventually { time.sleeperCount == 0 })
+        #expect(await eventually { await listener.gaveAudioForTesting })
         let named = time.source.now()
         session.say("Versailles, pode")
         // It waits for the word after "pode": the name was read.
         await time.waitForSleepers()
         time.advance(by: .milliseconds(500))
+        let weighed = await listener.weighedForTesting
         session.say("Versailles, pode mandar", wordTimes: [1, 2, 3, 4])
+        #expect(await eventually { await listener.weighedForTesting > weighed })
         #expect(await eventually { time.advance(by: .milliseconds(100)); return !heard.values.isEmpty })
         #expect(heard.answers == ["pode mandar"])
         guard case let .answer(answer)? = heard.values.first else { return }
@@ -284,7 +309,7 @@ struct StopOnlyListenerTests {
             heard.end()
         }
         // The first audio arrived: the wait for it is over, and nothing else sleeps yet.
-        if audio is FakeAudioInput { #expect(await eventually { time.sleeperCount == 0 }) }
+        if audio is FakeAudioInput { #expect(await eventually { await listener.gaveAudioForTesting }) }
         return (listener, heard, reader)
     }
 
@@ -335,7 +360,7 @@ struct StopOnlyListenerTests {
         #expect(await eventually { await recognizer.sessions.count == 2 })
         #expect(await eventually { await listener.isListening })
         // The limit for opening again no longer runs.
-        #expect(await eventually { time.sleeperCount == 0 })
+        #expect(await eventually { await listener.gaveAudioForTesting })
         try #require(await recognizer.sessions.last).say("para de descer")
         #expect(await eventually { heard.values == [.stop] })
         #expect(!heard.ended)
@@ -431,7 +456,7 @@ struct StopOnlyListenerTests {
         await time.waitForSleepers()
         time.advance(by: .milliseconds(1_900))
         audio.deliver()
-        #expect(await eventually { time.sleeperCount == 0 })
+        #expect(await eventually { await listener.gaveAudioForTesting })
         time.advance(by: .seconds(10))
         for _ in 0..<200 { await Task.yield() }
         #expect(!heard.ended)
@@ -453,6 +478,12 @@ private final class ScriptedAudioInput: AudioInput, @unchecked Sendable {
         return stream
     }
 
+    private let onStop: @Sendable () async -> Void
+
+    init(onStop: @escaping @Sendable () async -> Void = {}) {
+        self.onStop = onStop
+    }
+
     private var stops = 0
     var stopCount: Int { lock.withLock { stops } }
 
@@ -462,6 +493,7 @@ private final class ScriptedAudioInput: AudioInput, @unchecked Sendable {
             return self.continuation
         }
         continuation?.finish()
+        await onStop()
     }
 
     func deliver() {

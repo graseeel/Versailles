@@ -16,9 +16,15 @@ import VersaillesPlatform
 /// letter. The focus check before keys only made sure the focus had not moved since the gate looked, and the gate
 /// had looked at that editor.
 enum DeletingKeyGuard {
-    /// Whether `combo` deletes what it lands on.
-    static func deletes(_ combo: KeyCombo) -> Bool {
-        combo.key == "delete" || combo.key == "forward-delete"
+    /// Whether `combo` deletes what it lands on. On Windows Ctrl+D does too, in the Explorer, in the mail and in the lists of files that other
+    /// applications open, which `screen` tells.
+    static func deletes(_ combo: KeyCombo, on screen: AccessibilitySnapshot? = nil, of system: HostSystem = .current) -> Bool {
+        if combo.key == "delete" || combo.key == "forward-delete" { return true }
+        guard combo.mayDelete(on: system), let screen else { return false }
+        var target = TargetContext(app: screen.app, element: screen.elements.first(where: \.isFocused),
+                                   isWebPage: screen.elements.contains { $0.rawRole == "AXWebArea" })
+        target.system = system
+        return combo.meaning(at: target).key == "delete"
     }
 
     /// Whether a deleting key from `origin` needs an item chosen earlier in the request. The person's own words

@@ -1,4 +1,7 @@
 import AppKit
+import VersaillesRuntime
+
+extension NSEvent.ModifierFlags: ModifierFlagSet {}
 
 /// Follows a shortcut made only of modifiers, such as Fn + Control. Pure, so tests can drive it.
 ///
@@ -27,101 +30,41 @@ struct ModifierChord {
         0x38: .shift, 0x3C: .shift, 0x37: .command, 0x36: .command,
     ]
 
+    private var state: ModifierChordState<NSEvent.ModifierFlags>
     let target: NSEvent.ModifierFlags
-    private var held: NSEvent.ModifierFlags
-    /// Some modifier is down, as far as the events seen so far tell.
-    var isHolding: Bool { !held.isEmpty }
-    private var armed = false
-    /// Something else joined in. Nothing counts until every modifier is up.
-    private var spoiled: Bool
-    /// `held` is still what the system said at the start, not what the events said. macOS keeps the flags of the
-    /// last key event as its modifier state, a synthetic one from another app included (its ⌘W), until the next
-    /// real modifier change, so that read can name a modifier nobody holds (round 7d: "Command" at launch spoiled
-    /// the first tap). The first modifier event tells what was really down before it.
-    private var heldIsTheStartRead: Bool
-    /// Modifiers the start read named that the first modifier event showed were not down, until taken (log).
-    private var correctedStartRead: NSEvent.ModifierFlags?
+    var isHolding: Bool { state.isHolding }
+    var isPressed: Bool { state.isPressed }
 
-    /// `held` are the modifiers already down, which do not count as a press of this chord.
     init(target: NSEvent.ModifierFlags, held: NSEvent.ModifierFlags = []) {
         self.target = target
-        self.held = held.intersection(Self.relevant)
-        spoiled = !self.held.isEmpty
-        heldIsTheStartRead = !self.held.isEmpty
+        state = ModifierChordState(target: target, relevant: Self.relevant, held: held)
     }
 
-    /// The modifiers of the start read that were not down, once, after the event that showed it.
-    mutating func takeCorrectedStartRead() -> NSEvent.ModifierFlags? {
-        defer { correctedStartRead = nil }
-        return correctedStartRead
-    }
+    mutating func takeCorrectedStartRead() -> NSEvent.ModifierFlags? { state.takeCorrectedStartRead() }
 
-    /// A key, a click or a scroll came in while the modifiers were down.
-    mutating func interrupt() -> Signal {
-        guard !held.isEmpty else { return .none }
-        spoiled = true
-        defer { armed = false }
-        return armed ? .cancelled : .none
-    }
+    mutating func interrupt() -> Signal { Signal(state.interrupt()) }
 
-    /// Held to talk: the chord is down while the person speaks. While it is, the monitor asks the system now and
-    /// then whether its keys are still down. When they are not and no release came (the tap was off, secure input
-    /// swallowed it), the release is taken as having happened: `.fired`, once.
-    var isPressed: Bool { armed }
-
-    /// Letting go of Fn before Control: macOS sends a key event in the same instant (20/12/2026, twice in a row:
-    /// "flagsChanged modifier=Fn flags=Control" then "chord interrupted by key" 0 ms later). That event is part of the
-    /// release, not another key joining the chord, so it must not cancel. Only right after the chord started coming up.
     func isReleaseEcho(sinceFlagsChange: Duration) -> Bool {
-        armed && !held.isEmpty && held != target && held.isSubset(of: target) && sinceFlagsChange < Self.releaseEchoWindow
+        state.isReleaseEcho(sinceFlagsChange: sinceFlagsChange, window: Self.releaseEchoWindow)
     }
 
     static let releaseEchoWindow: Duration = .milliseconds(40)
 
-    mutating func releaseLost(current raw: NSEvent.ModifierFlags) -> Signal {
-        let current = raw.intersection(Self.relevant)
-        guard armed, !current.isSuperset(of: target) else { return .none }
-        armed = false
-        spoiled = false
-        held = current
-        return .fired
-    }
+    mutating func releaseLost(current raw: NSEvent.ModifierFlags) -> Signal { Signal(state.releaseLost(current: raw)) }
 
     mutating func update(flags raw: NSEvent.ModifierFlags, keyCode: UInt16) -> Signal {
-        let flags = raw.intersection(Self.relevant)
-        if heldIsTheStartRead, let key = Self.flagForKey[keyCode] {
-            heldIsTheStartRead = false
-            // Down just before this event: its own key the other way round, every other modifier as it is now.
-            let before = flags.contains(key) ? flags.subtracting(key) : flags.union(key)
-            let notDown = held.subtracting(before)
-            if !notDown.isEmpty {
-                // A modifier really down at the start still spoils this press; one that was only read does not.
-                held = before
-                spoiled = !before.isEmpty
-                correctedStartRead = notDown
-            }
+        Signal(state.update(flags: raw, key: Self.flagForKey[keyCode]))
+    }
+}
+
+private extension ModifierChord.Signal {
+    init(_ signal: ModifierChordSignal) {
+        self = switch signal {
+        case .none: .none
+        case .pressed: .pressed
+        case .cancelled: .cancelled
+        case .fired: .fired
         }
-        let wasArmed = armed
-        // A key that is down cannot have made the set shrink: a release was missed (secure input), so start over.
-        if flags != held, flags.isSubset(of: held), let key = Self.flagForKey[keyCode], flags.contains(key) {
-            held = []
-        }
-        if held.isEmpty {
-            armed = false
-            spoiled = false
-        }
-        held = flags
-        if !flags.isSubset(of: target) { spoiled = true }
-        if spoiled {
-            armed = false
-        } else if flags == target {
-            armed = true
-        } else if flags.isEmpty, armed {
-            armed = false
-            return .fired
-        }
-        if armed == wasArmed { return .none }
-        return armed ? .pressed : .cancelled
     }
 }
 

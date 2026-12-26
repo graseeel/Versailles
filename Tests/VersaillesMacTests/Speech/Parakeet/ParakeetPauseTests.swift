@@ -12,6 +12,8 @@ import VersaillesTestSupport
 private actor PauseTranscriber: ParakeetTranscribing {
     private(set) var calls: [Int] = []
     private(set) var cancelledCalls = 0
+    /// Set as soon as a held call is cancelled, before it is released.
+    let heldCallCancelled = Locked(false)
     private let held: Set<Int>
     private let failing: Set<Int>
     private let empty: Set<Int>
@@ -37,7 +39,11 @@ private actor PauseTranscriber: ParakeetTranscribing {
         mostAtOnce = max(mostAtOnce, running)
         defer { running -= 1 }
         if cost > .zero { try await clock.sleep(for: cost) }
-        if held.contains(index) { await withCheckedContinuation { gates[index] = $0 } }
+        if held.contains(index) {
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { gates[index] = $0 }
+            } onCancel: { [heldCallCancelled] in heldCallCancelled.value = true }
+        }
         if Task.isCancelled { cancelledCalls += 1; throw CancellationError() }
         if failing.contains(index) { throw VersaillesError.providerUnavailable("test") }
         return (empty.contains(index) ? "" : "texto de \(samples.count / 1_600)", 0.9)
@@ -236,7 +242,7 @@ struct ParakeetPauseTests {
         try await pause(2, &sound, to: session)
         await pollWhile(every: .milliseconds(2)) { await !transcriber.isHeld(0) }
         let ending = Task { try await session.finishInput() }
-        for _ in 0..<50 { await Task.yield() }
+        await pollWhile(every: .milliseconds(2)) { !transcriber.heldCallCancelled.value }
         await transcriber.release(0)
         try await ending.value
         await session.cancel()
@@ -296,18 +302,15 @@ struct ParakeetPauseTests {
     @Test func withLoudMusicTheAudioIsReadTwiceASecondAndNothingIsMarkedWhileTheWordsChange() async throws {
         let transcriber = PauseTranscriber(), session = session(transcriber)
         var sound = Sound(voice: 0.12, background: 0.06)
+        var published = session.transcripts.makeAsyncIterator(), all: [Transcript] = []
         for tenth in 1...30 {
             try await session.append(sound.chunk(tenth % 10 < 6 ? sound.voice : nil))
-            if tenth >= 10, tenth % 5 == 0 { await settle(tenth / 5 - 1, transcriber) }
+            // Each reading is published before more audio goes in, or the final could drop the last one unchecked.
+            if tenth >= 10, tenth % 5 == 0 { all.append(try #require(try await published.next())) }
         }
-        let all = try await finish(session)
+        all += try await finish(session)
         #expect(await transcriber.calls == [16_000, 24_000, 32_000, 40_000, 48_000, 48_000])
         #expect(all.allSatisfy { !$0.endsSegment })
-    }
-
-    private func settle(_ calls: Int, _ transcriber: PauseTranscriber) async {
-        await waitForCalls(calls, transcriber)
-        for _ in 0..<50 { await Task.yield() }
     }
 
     /// The music goes on at the same level after the voice stops: only the words tell. First read at 1 s.

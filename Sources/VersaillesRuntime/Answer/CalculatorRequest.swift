@@ -25,7 +25,7 @@ struct CalculatorRequest: Equatable {
             .lowercased()
             .trimmingCharacters(in: CharacterSet(charactersIn: " .?!").union(.whitespacesAndNewlines))
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            .replacingOccurrences(of: leadIns, with: "", options: .regularExpression)
+            .replacing(pattern: leadIns, with: "")
         let name: String, sum: String
         if let found = groups(opening, in: text) {
             (name, sum) = (found[0], found[1])
@@ -40,7 +40,7 @@ struct CalculatorRequest: Equatable {
 
     /// The two captured groups of `pattern`, or nil.
     private static func groups(_ pattern: String, in text: String) -> [String]? {
-        guard let expression = try? NSRegularExpression(pattern: pattern),
+        guard let expression = CompiledPatterns.expression(pattern),
               let match = expression.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               match.numberOfRanges == 3 else { return nil }
         let found = (1...2).compactMap { Range(match.range(at: $0), in: text).map { String(text[$0]) } }

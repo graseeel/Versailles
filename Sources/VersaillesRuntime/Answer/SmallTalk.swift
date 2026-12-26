@@ -21,7 +21,7 @@ struct SmallTalk: Hashable, Sendable {
     /// The language of the words.
     let portuguese: Bool
 
-    static func read(_ request: String, wakeWords: Set<String> = Set(FastPathEngine().config.wakeWordVariants)) -> SmallTalk? {
+    static func read(_ request: String, wakeWords: Set<String> = names) -> SmallTalk? {
         guard request.count <= 80, !StopPhrases.stopsTheAssistant(request) else { return nil }
         var words = TextNormalizer.words(TextNormalizer.normalize(request.replacingOccurrences(of: "’", with: "'")))
             .flatMap { $0.split(separator: "'").map(String.init) }
@@ -31,7 +31,7 @@ struct SmallTalk: Hashable, Sendable {
         let said = words.joined(separator: " ")
         // "Ficou bom?", "is that wrong?": asked, not told, and "Que bom!" is no answer.
         let isAsked = request.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
-        for (kind, portuguese, pattern) in sentences where matches(said, pattern) {
+        for (kind, portuguese, expression) in expressions where matches(said, expression) {
             return isAsked && kind.isCourtesy ? nil : SmallTalk(kind: kind, portuguese: portuguese)
         }
         // "Bom…" and "so…" alone only begin a sentence.
@@ -49,7 +49,7 @@ struct SmallTalk: Hashable, Sendable {
         func single(_ part: ArraySlice<String>) -> Kind? {
             if let (kind, _) = groups.first(where: { _, group in part.contains(where: group.core.contains) && part.allSatisfy { group.core.contains($0) || group.around.contains($0) } }) { return kind }
             let said = part.joined(separator: " ")
-            return sentences.first { $0.0.isCourtesy && $0.1 == language.isPortuguese && matches(said, $0.2) }?.0
+            return expressions.first { $0.0.isCourtesy && $0.1 == language.isPortuguese && matches(said, $0.2) }?.0
         }
         guard words.contains(where: { word in groups.contains { $0.1.core.contains(word) } }) else { return nil }
         if let whole = single(words) { return whole }
@@ -162,7 +162,13 @@ struct SmallTalk: Hashable, Sendable {
         (.whatItDoes, false, "what (?:else )?can you do(?: for me)?|what do you do|how can you help(?: me)?|what can i ask(?: you)?|how do you work"),
     ]
 
-    private static func matches(_ text: String, _ pattern: String) -> Bool {
-        text.range(of: "^(?:\(pattern))$", options: .regularExpression) != nil
+    /// Compiled once: every partial transcript is tried against all of them.
+    private static let expressions = sentences.map { kind, portuguese, pattern in
+        (kind, portuguese, try? NSRegularExpression(pattern: "^(?:\(pattern))$"))
+    }
+    private static let names = Set(FastPathEngine().config.wakeWordVariants)
+
+    private static func matches(_ text: String, _ expression: NSRegularExpression?) -> Bool {
+        expression?.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
     }
 }

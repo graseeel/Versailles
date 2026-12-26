@@ -31,12 +31,22 @@ public struct BroughtApplication: Hashable, Sendable {
     /// own buttons and a video that floats over it, nothing loading, and no page, which may change without a word. An amount
     /// it opened with ("12 GB") is not growing: one that was not in the reading before, `earlier`, may be.
     static func mayBeWhole(_ screen: AccessibilitySnapshot, since earlier: AccessibilitySnapshot?) -> Bool {
-        !screen.truncated && screen.pageFingerprint == nil && !screen.elements.contains { $0.rawRole == "AXWebArea" }
-            && !WaitingAnswers.isLoading(screen, since: earlier ?? screen)
+        let before = earlier ?? screen
+        return !screen.truncated && screen.pageFingerprint == nil && !screen.elements.contains { $0.rawRole == "AXWebArea" }
+            && !WaitingAnswers.isLoading(screen, since: before)
+            && !WaitingAnswers.isLoading(valuesUnderAName(screen), since: valuesUnderAName(before))
             && screen.elements.contains { element in
-                element.role.isControl && ![.menuBar, .menu, .menuItem].contains(element.role)
+                element.role.isControl && element.isEnabled && ![.menuBar, .menu, .menuItem].contains(element.role)
                     && !PlayerOnScreen.windowButtonSubroles.contains(element.subrole ?? "")
                     && element.subrole != ScreenElement.floatingPlayerSubrole
             }
+    }
+
+    /// The texts that have a name, "Progresso", with their value alone, "20 %": `isLoading` looks no further than the name.
+    private static func valuesUnderAName(_ screen: AccessibilitySnapshot) -> AccessibilitySnapshot {
+        var values = screen
+        values.elements = screen.elements.filter { $0.role == .staticText && ($0.title ?? $0.label) != nil }
+        for index in values.elements.indices { (values.elements[index].title, values.elements[index].label) = (nil, nil) }
+        return values
     }
 }

@@ -17,6 +17,7 @@ struct InvocationLiveSpeechTests {
     private actor Session: InvocationTurnCoordinating {
         private(set) var turns: [String] = []
         private(set) var stops: [String] = []
+        nonisolated let held = AsyncStream<Void>.makeStream()
         private var holdsNext: Bool
         private var running: CheckedContinuation<Void, Never>?
 
@@ -26,7 +27,10 @@ struct InvocationLiveSpeechTests {
             turns.append(transcript.text)
             guard holdsNext else { return }
             holdsNext = false
-            await withCheckedContinuation { running = $0 }
+            await withCheckedContinuation {
+                running = $0
+                held.continuation.yield()
+            }
         }
 
         func interrupt() async { stop("closed") }
@@ -118,6 +122,32 @@ struct InvocationLiveSpeechTests {
 
         /// Everything that was to run ran.
         func settle() async { await live.queueTask?.value }
+    }
+
+    @Test func aDiscardedTurnCannotActForTheNextUtterance() async throws {
+        let bench = Bench(holdingTheFirst: true)
+        bench.say("abre as notas, rola")
+        _ = await bench.session.held.stream.first { @Sendable _ in true }
+        let first = try #require(bench.live.queueTask)
+        bench.live.reset()
+        bench.live.startOver()
+        bench.live.configure(try #require(bench.live.grammar))
+        await bench.session.letGo()
+        await first.value
+        #expect(!bench.live.hadEarlyAction)
+        #expect(!bench.live.isTurnRunning)
+    }
+
+    @Test func aDiscardedTurnCanStillBeStoppedUntilItEnds() async throws {
+        let bench = Bench(holdingTheFirst: true)
+        bench.say("abre as notas, rola")
+        _ = await bench.session.held.stream.first { @Sendable _ in true }
+        let first = try #require(bench.live.queueTask)
+        bench.live.reset()
+        #expect(bench.live.isTurnRunning)
+        await bench.session.letGo()
+        await first.value
+        #expect(!bench.live.isTurnRunning)
     }
 
     @Test func twoOrdersRunBeforeTheFinalWhichBringsOnlyTheRest() async {

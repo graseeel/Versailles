@@ -70,6 +70,8 @@ final class InvocationLiveSpeech {
     var actionFailed = false
     /// The request of the queue (an early clause or the final) that is running in the session now.
     private(set) var running: Transcript?
+    /// A turn thrown away goes on until it ends or is stopped, but touches nothing of a later opening.
+    private var opening = 0
     /// A request said over the question of the one running took its place: the session runs it, and the queue waits for it as for its own.
     var takeover: (words: Transcript, turn: Task<Task<Void, Never>?, Never>)?
     /// A stop said in the middle of the speech, on its way to the session. Nothing queued starts before it arrives.
@@ -100,6 +102,8 @@ final class InvocationLiveSpeech {
 
     /// A new opening: nothing of the one before counts.
     func startOver() {
+        opening += 1
+        running = nil
         hadEarlyAction = false
         needsFinalTurn = false
         endpointPending = false
@@ -347,6 +351,7 @@ final class InvocationLiveSpeech {
             if let stop = stopTask {
                 // A stop on its way reaches the session before the next clause does.
                 await stop.value
+                guard !Task.isCancelled else { return }
                 if stopTask == stop { stopTask = nil }
                 continue
             }
@@ -377,7 +382,9 @@ final class InvocationLiveSpeech {
                 await host.makeWay(early: early)
                 guard !Task.isCancelled else { break }
                 if case .immediate = request.kind {
-                    guard await applicationIsInFront(for: request) else {
+                    let inFront = await applicationIsInFront(for: request)
+                    guard !Task.isCancelled else { return }
+                    guard inFront else {
                         // The app never came to the front: this and every early clause after it wait for
                         // the release, in order, with the normal turn.
                         ShortcutTrace.log("live: not dispatched action=\(request.clause.rawValue) reason=app-not-in-front", level: .warning)
@@ -393,7 +400,6 @@ final class InvocationLiveSpeech {
                         needsFinalTurn = true
                         continue
                     }
-                    guard !Task.isCancelled else { break }
                     ShortcutTrace.log("live: dispatched action=\(request.clause.rawValue) app=\(request.application?.displayName ?? "-")")
                 } else if case .clauseTurn = request.kind {
                     ShortcutTrace.log("live: dispatched turn kind=\(request.clause.rawValue)")
@@ -402,8 +408,7 @@ final class InvocationLiveSpeech {
                 let began = ContinuousClock.now
                 actionFailed = false
                 let ignored = await runInTheSession(request, transcript, for: host)
-                running = nil
-                host.turnEnded()
+                guard !Task.isCancelled else { return }
                 ignoredRequest = ignored ? request : nil
                 if ignored {
                     // "take me to X" taken for conversation: nothing ran, and the end must not say it was done.
@@ -448,6 +453,7 @@ final class InvocationLiveSpeech {
                 ShortcutTrace.log("live speech final corrected an executed clause", level: .warning)
             }
         }
+        guard !Task.isCancelled else { return }
         queueTask = nil
         await host.queueEnded()
     }
@@ -456,6 +462,7 @@ final class InvocationLiveSpeech {
     private func runInTheSession(_ request: LiveSpeechRequest, _ transcript: Transcript, for host: any InvocationLiveSpeechHost) async -> Bool {
         var ignored = false
         let maybeTheVideos = host.isConversing && transcript.conversation == .playing && transcript.measured == nil
+        let mine = opening
         running = transcript
         if case .finalTurn = request.kind, let created = createdItem {
             // The session may write straight into the note this utterance created (the direct-writing
@@ -464,17 +471,21 @@ final class InvocationLiveSpeech {
             await coordinator.runTurn(transcript: transcript, createdItemApplication: created)
         } else if case .clauseTurn = request.kind {
             ignored = await coordinator.runClauseTurn(transcript: transcript) == .ignored
-            if ignored, maybeTheVideos { (ignored, setAsideOverSound) = (false, transcript.text) }
+            if mine == opening, ignored, maybeTheVideos { (ignored, setAsideOverSound) = (false, transcript.text) }
         } else if maybeTheVideos {
-            if await coordinator.runSubmittedTurn(transcript: transcript) == .ignored { setAsideOverSound = transcript.text }
+            if await coordinator.runSubmittedTurn(transcript: transcript) == .ignored, mine == opening { setAsideOverSound = transcript.text }
         } else {
             await coordinator.runTurn(transcript: transcript)
         }
-        while let (words, handed) = takeover {
+        while mine == opening, let (words, handed) = takeover {
             takeover = nil
-            guard let turn = await handed.value else { continue }
+            guard let turn = await handed.value, mine == opening else { continue }
             running = words
             await turn.value
+        }
+        if mine == opening {
+            running = nil
+            host.turnEnded()
         }
         return ignored
     }

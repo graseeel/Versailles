@@ -102,6 +102,35 @@ import WinSDK
         #expect(bench.recordedVersion == "0.0.2")
     }
 
+    /// The copy that follows the installer runs from the old folder, and leaves only after the new version says that it is open.
+    @Test func whatTheOldVersionLeftGoesOnceItIsNoLongerInUse() throws {
+        let bench = try Bench(running: "0.0.3", kept: "0.0.2")
+        defer { bench.end() }
+        let installer = try bench.ready("0.0.3")
+        try bench.folder.write(.init(from: "0.0.2", to: "0.0.3", app: bench.app, folder: bench.folder.previous))
+        try bench.folder.markConfirmed()
+        var inUse = [bench.folder.previous.appending(path: "Versailles.exe"), installer].map {
+            CreateFileW(wideString($0.path), DWORD(GENERIC_READ), DWORD(FILE_SHARE_READ), nil, DWORD(OPEN_EXISTING), 0, nil)
+        }
+        try #require(!inUse.contains(INVALID_HANDLE_VALUE))
+        defer { inUse.forEach { CloseHandle($0) } }
+        try bench.install(running: "0.0.3").confirm {
+            #expect(bench.folder.exchange == nil, "what tells the old one to leave comes first")
+            inUse.popLast().map { _ = CloseHandle($0) }
+        }
+        #expect(!FileManager.default.fileExists(atPath: bench.folder.previous.path))
+        #expect(!FileManager.default.fileExists(atPath: bench.folder.ready.path) && !bench.folder.isConfirmed)
+    }
+
+    /// The installer of the version that is already here is no refusal: the next one is brought in its place.
+    @Test func aVersionAlreadyInIsNotReadyAndIsThrownAway() throws {
+        let bench = try Bench(running: "0.0.3", kept: "0.0.2")
+        defer { bench.end() }
+        _ = try bench.ready("0.0.3")
+        #expect(try bench.install(running: "0.0.3").readyVersion() == nil)
+        #expect(!FileManager.default.fileExists(atPath: bench.folder.ready.path))
+    }
+
     @Test func aFolderThatSomeoneIsStillReadingMovesWhenTheyEnd() throws {
         let bench = try Bench(running: "0.0.3", kept: "0.0.2")
         defer { bench.end() }

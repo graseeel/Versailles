@@ -93,7 +93,13 @@ struct WindowsUpdateInstall: Sendable {
         let installer = folder.installer(named: name)
         let versionText = String(name.dropFirst("Versailles-Setup-".count).dropLast(4))
         do {
-            guard let version = AppVersionNumber(versionText),
+            let kept = AppVersionNumber(versionText)
+            // Already in, and the app was closed before it threw the installer away.
+            if let kept, kept == current {
+                try folder.discardReady()
+                return nil
+            }
+            guard let version = kept,
                   let list = try? Data(contentsOf: folder.ready.appending(path: name + ".sha256")),
                   let signature = try? Data(contentsOf: folder.ready.appending(path: name + ".sha256.sig")),
                   let digest = UpdateFeed.digest(of: name, in: list),
@@ -181,19 +187,26 @@ struct WindowsUpdateInstall: Sendable {
 
     /// Windows and the antivirus go on reading for a moment what was just copied or started, and its folder does not move meanwhile.
     static func move(_ folder: URL, to place: URL, pause: () -> Void = { Sleep(250) }) throws {
-        for _ in 0..<40 {
-            if (try? FileManager.default.moveItem(at: folder, to: place)) != nil { return }
-            pause()
-        }
-        try FileManager.default.moveItem(at: folder, to: place)
+        try insisting(pause) { try FileManager.default.moveItem(at: folder, to: place) }
     }
 
-    func confirm() throws {
+    private static func insisting(_ pause: () -> Void, _ body: () throws -> Void) throws {
+        for _ in 0..<40 {
+            if (try? body()) != nil { return }
+            pause()
+        }
+        try body()
+    }
+
+    func confirm(pause: () -> Void = { Sleep(250) }) throws {
         let previous = folder.previous
         guard !folder.isSwapped(previous) else { throw UpdateRefusal.swappedFolder }
+        // The old one still runs from there, and may hold the installer, until it sees that the note is gone.
         try folder.write(nil)
-        if FileManager.default.fileExists(atPath: previous.path) { try FileManager.default.removeItem(at: previous) }
-        try folder.discardReady()
+        try Self.insisting(pause) {
+            if FileManager.default.fileExists(atPath: previous.path) { try FileManager.default.removeItem(at: previous) }
+            try folder.discardReady()
+        }
         try folder.clearConfirmed()
     }
 

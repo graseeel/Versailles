@@ -283,6 +283,7 @@ private final class ReferenceConverter: @unchecked Sendable {
     private static let target = AVAudioFormat(standardFormatWithSampleRate: ReferenceRing.sampleRate, channels: 2)
     private var source: AVAudioFormat?
     private var converter: AVAudioConverter?
+    private let converted = ConverterOutput()
     private var clock = ResamplerClock()
 
     func convert(_ buffer: AVAudioPCMBuffer, at time: Double) -> (PlayedAudio, Double)? {
@@ -295,7 +296,7 @@ private final class ReferenceConverter: @unchecked Sendable {
         var output = buffer
         if buffer.format != target {
             var error: NSError?
-            guard let converter, let converted = EngineAudioInput.convert(buffer, with: converter, error: &error),
+            guard let converter, let converted = EngineAudioInput.convert(buffer, with: converter, into: self.converted, error: &error),
                   error == nil else { return nil }
             output = converted
         }
@@ -365,13 +366,17 @@ extension SystemAudioReference.Driver {
             mayCapture: { CGPreflightScreenCaptureAccess() },
             prepare: { _ = try? await filters.filter() },
             open: { onAudio, onStop in
-                let onAudio = SystemAudioReference.resampling(onAudio)
+                // A resampler for each try: what the first one may still give comes on another queue.
+                @Sendable func open() async throws -> SystemAudioReference.Capture {
+                    try await LiveSystemAudio.open(
+                        try await filters.filter(), onAudio: SystemAudioReference.resampling(onAudio), onStop: onStop)
+                }
                 do {
-                    return try await LiveSystemAudio.open(try await filters.filter(), onAudio: onAudio, onStop: onStop)
+                    return try await open()
                 } catch {
                     // The kept filter may name a display that is gone.
                     guard await filters.forget() else { throw error }
-                    return try await LiveSystemAudio.open(try await filters.filter(), onAudio: onAudio, onStop: onStop)
+                    return try await open()
                 }
             })
     }()

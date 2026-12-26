@@ -42,6 +42,36 @@ struct EngineAudioInputConversionTests {
         #expect(total > 3_200)
     }
 
+    /// The microphone that waits for the name converts all day: one buffer for all of it, and the same samples as from a new one.
+    /// So does what the Mac plays, in two channels of floats.
+    @Test(arguments: [recognizer, AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 2)!])
+    func whatIsConvertedGoesIntoTheSameBufferEveryTime(target: AVAudioFormat) throws {
+        let source = target.channelCount == 1 ? Self.voiceProcessingInput : AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
+        let one = try #require(EngineAudioInput.makeConverter(from: source, to: target))
+        let other = try #require(EngineAudioInput.makeConverter(from: source, to: target))
+        let kept = ConverterOutput()
+        var first: AVAudioPCMBuffer?
+        for (index, frames) in [1024, 1024, 512, 1024, 256].enumerated() {
+            let input = Self.sine(source)
+            input.frameLength = AVAudioFrameCount(frames)
+            var error: NSError?, otherError: NSError?
+            let out = try #require(EngineAudioInput.convert(input, with: one, into: kept, error: &error))
+            let new = try #require(EngineAudioInput.convert(input, with: other, error: &otherError))
+            #expect(error == nil && otherError == nil && new.frameLength > 0, "buffer \(index)")
+            #expect(Self.bytes(out) == Self.bytes(new), "buffer \(index)")
+            #expect(first == nil || out === first, "buffer \(index)")
+            first = out
+        }
+        // More than fits, or another format, takes another one.
+        let larger = try #require(kept.buffer(of: target, for: 5_000))
+        #expect(larger !== first && larger.frameCapacity >= 5_000)
+        #expect(kept.buffer(of: source, for: 16)?.format == source)
+    }
+
+    private static func bytes(_ buffer: AVAudioPCMBuffer) -> [Data] {
+        UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList).map { Data(bytes: $0.mData!, count: Int($0.mDataByteSize)) }
+    }
+
     @Test func monoAndStereoInputsKeepTheirDefaultMapping() throws {
         let mono = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
         let stereo = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
@@ -53,13 +83,13 @@ struct EngineAudioInputConversionTests {
     }
 
     /// 1024 frames: a 0.5 sine on channel 0 (where voice processing puts the voice), zeros elsewhere.
-    private static func sine() -> AVAudioPCMBuffer {
-        let input = AVAudioPCMBuffer(pcmFormat: voiceProcessingInput, frameCapacity: 1024)!
+    private static func sine(_ format: AVAudioFormat = voiceProcessingInput) -> AVAudioPCMBuffer {
+        let input = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024)!
         input.frameLength = 1024
         let channels = input.floatChannelData!
         for frame in 0..<1024 {
             channels[0][frame] = 0.5 * sin(Float(frame) * 0.1)
-            for channel in 1..<9 { channels[channel][frame] = 0 }
+            for channel in 1..<Int(format.channelCount) { channels[channel][frame] = 0 }
         }
         return input
     }

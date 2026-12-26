@@ -837,12 +837,13 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
     /// Converts one tap buffer with the converter kept for the whole stream. When the buffer is used up the input
     /// block says `.noDataNow`, never `.endOfStream`: after an end of stream the converter delivers no more frames,
     /// so every later buffer came out empty (20/12/2026: "first sound … converted level=0.0000 frames=0").
-    static func convert(_ buffer: AVAudioPCMBuffer, with converter: AVAudioConverter,
+    /// What it gives is in `kept`, until the next one.
+    static func convert(_ buffer: AVAudioPCMBuffer, with converter: AVAudioConverter, into kept: ConverterOutput = ConverterOutput(),
                         error: inout NSError?) -> AVAudioPCMBuffer? {
         let target = converter.outputFormat
         let ratio = target.sampleRate / converter.inputFormat.sampleRate
         let capacity = max(1, AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64)
-        guard let converted = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return nil }
+        guard let converted = kept.buffer(of: target, for: capacity) else { return nil }
         // ConverterInputBox: see PCMBufferAccess.swift. The input block must capture a Sendable box, not the
         // non-Sendable buffer or a captured var flag (SDK 26 @Sendable rule).
         let inputBox = ConverterInputBox(buffer)
@@ -1253,7 +1254,7 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
             return state.lane
         }
         previous?.close()
-        let clock = MacLockedState(ResamplerClock())
+        let clock = MacLockedState(ResamplerClock()), kept = ConverterOutput()
         driver.installTap(input, format) { [weak self] buffer, time in
             guard let self else { return }
             self.lock.lock()
@@ -1271,7 +1272,7 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
             var outputBuffer = buffer
             if let converter {
                 var conversionError: NSError?
-                guard let converted = Self.convert(buffer, with: converter, error: &conversionError) else {
+                guard let converted = Self.convert(buffer, with: converter, into: kept, error: &conversionError) else {
                     return levelBroadcast.yield(rawLevel)
                 }
                 if conversionError != nil, logFirstBuffer {

@@ -6,6 +6,7 @@ import VersaillesCore
 struct UpdateFeedTests {
     private static let digest = String(repeating: "ab", count: 32)
     private static let files = "https://github.com/graseeel/Versailles/releases/download"
+    private static let newFiles = "https://github.com/Grasel-Labs/Versailles/releases/download"
 
     private func feed(tag: String = "v0.2.2", name: String = "Versailles-0.2.2.dmg", url: String? = nil, size: Int = 12,
                       digest: String? = "sha256:" + digest, extra: String = "", assets: String = "") -> Data {
@@ -171,5 +172,54 @@ struct UpdateFeedTests {
         #expect(!UpdateSettings(defaults: defaults).automatic && UpdateSettings(defaults: defaults).announced?.patch == 2)
         settings.updatedTo = nil
         #expect(UpdateSettings(defaults: defaults).updatedTo == nil)
+    }
+
+    @Test func theLatestReleaseAtTheNewProjectAddressIsOfferedOnMac() throws {
+        let url = "\(Self.newFiles)/v0.2.2/Versailles-0.2.2.dmg"
+        let offer = try #require(try UpdateFeed.offer(from: feed(url: url), source: .gitHub, on: .mac))
+        #expect(offer.image?.url.absoluteString == url)
+        #expect(offer.image?.digest == .sha256(Self.digest))
+    }
+
+    @Test func theLatestReleaseAtTheNewProjectAddressIsSignedOnWindows() throws {
+        let name = "Versailles-Setup-0.2.2.exe"
+        let setup = "\(Self.newFiles)/v0.2.2/\(name)"
+        let list = setup + ".sha256", signature = list + ".sig"
+        let assets = ", {\"name\": \"\(name).sha256\", \"size\": 90, \"browser_download_url\": \"\(list)\"}, {\"name\": \"\(name).sha256.sig\", \"size\": 70, \"browser_download_url\": \"\(signature)\"}"
+        let data = feed(name: name, url: setup, digest: nil, assets: assets)
+        let offer = try #require(try UpdateFeed.offer(from: data, source: .gitHub, on: .windows))
+        #expect(offer.image?.name == name)
+        #expect(offer.image?.digest == .signed(at: try #require(URL(string: list)), signature: try #require(URL(string: signature))))
+    }
+
+    @Test func releaseAssetsMayBeOnEitherProjectAddress() throws {
+        let name = "Versailles-Setup-0.2.2.exe"
+        let setup = "\(Self.files)/v0.2.2/\(name)"
+        let list = "\(Self.newFiles)/v0.2.2/\(name).sha256"
+        let signature = "\(Self.files)/v0.2.2/\(name).sha256.sig"
+        let assets = ", {\"name\": \"\(name).sha256\", \"size\": 90, \"browser_download_url\": \"\(list)\"}, {\"name\": \"\(name).sha256.sig\", \"size\": 70, \"browser_download_url\": \"\(signature)\"}"
+        let data = feed(name: name, url: setup, digest: nil, assets: assets)
+        let offer = try #require(try UpdateFeed.offer(from: data, source: .gitHub, on: .windows))
+        #expect(offer.image != nil)
+    }
+
+    @Test func onlyExactProjectReleaseFileAddressesAreAccepted() throws {
+        let version = "v0.2.2", name = "Versailles-0.2.2.dmg"
+        let rejected = [
+            "https://github.com/Grasel-Labs/Versailles2/releases/download/\(version)/\(name)",
+            "https://github.com/grasel-labs-x/Versailles/releases/download/\(version)/\(name)",
+            "https://github.com/outro/Versailles/releases/download/\(version)/\(name)",
+            "https://github.com/evil/Grasel-Labs/Versailles/releases/download/\(version)/\(name)",
+            "http://github.com/Grasel-Labs/Versailles/releases/download/\(version)/\(name)",
+            "https://example.com/Grasel-Labs/Versailles/releases/download/\(version)/\(name)",
+            "https://github.com/Grasel-Labs/Versailles/releases/download/v0.2.1/\(name)",
+            "https://github.com/Grasel-Labs/Versailles/releases/download/\(version)/Other.dmg",
+            "https://github.com/Grasel-Labs/Versailles/releases/download/\(version)/../\(name)",
+            "https://github.com/Grasel-Labs/Versailles/releases/download/\(version)/Versailles-0.2.2%2Fdmg"
+        ]
+        for url in rejected {
+            let offer = try #require(try UpdateFeed.offer(from: feed(url: url), source: .gitHub, on: .mac))
+            #expect(offer.image == nil)
+        }
     }
 }

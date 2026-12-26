@@ -3,9 +3,10 @@ import VersaillesCore
 
 /// Where new versions come from, and the only addresses anything of them may come from.
 public struct UpdateSource: Hashable, Sendable {
-    private static let project = "graseeel/Versailles"
+    // The project is moving to the second address; GitHub keeps the first for requests and sends files to either.
+    private static let projects = ["graseeel/Versailles", "Grasel-Labs/Versailles"]
     public static let gitHub = UpdateSource(
-        feed: URL(string: "https://api.github.com/repos/\(project)/releases/latest")!, isLocal: false)
+        feed: URL(string: "https://api.github.com/repos/\(Self.projects[0])/releases/latest")!, isLocal: false)
 
     public let feed: URL
     public let isLocal: Bool
@@ -50,15 +51,15 @@ public struct UpdateSource: Hashable, Sendable {
     func allowsFile(_ url: URL, version: AppVersionNumber, name: String) -> Bool {
         guard allows(url), url.lastPathComponent == name else { return false }
         return isLocal || (url.host?.lowercased() == "github.com"
-            && url.path == "/\(Self.project)/releases/download/v\(version)/\(name)")
+            && Self.projects.contains { url.path == "/\($0)/releases/download/v\(version)/\(name)" })
     }
 
     /// Every version, for the person to see.
-    public static let releases = URL(string: "https://github.com/\(project)/releases")!
+    public static let releases = URL(string: "https://github.com/\(Self.projects[0])/releases")!
 
     /// What changed in a version, for the person to read.
     public static func page(of version: AppVersionNumber) -> URL {
-        URL(string: "https://github.com/\(project)/releases/tag/v\(version)")!
+        URL(string: "https://github.com/\(Self.projects[0])/releases/tag/v\(version)")!
     }
 
     private static func isLocal(_ url: URL) -> Bool {

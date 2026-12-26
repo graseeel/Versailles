@@ -15,6 +15,9 @@ scripts/package-app.sh                         # signed .app under ~/.versailles
 ```
 
 - Test with `scripts/test.sh`, not bare `swift test`: it skips the tests that need a permission or a screen.
+- To only compile, use the flags of `scripts/test.sh`: `swift build --build-tests -Xswiftc -warnings-as-errors`.
+  A plain `swift build` in the same folder recompiles everything, and so does the next `scripts/test.sh` (7 min each
+  on a busy M1, against 5 s).
 - With no graphical session (SSH, login window) some tests still fail. Say so; do not edit them to pass.
 - Never run the bare app executable: macOS would give its permissions to the terminal.
 

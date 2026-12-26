@@ -11,9 +11,19 @@ import VersaillesPlatform
 struct CallOverTheTypingFieldTests {
     private final class Session {}
 
+    /// A typed request that runs until the test is over. One that ends by itself closes the request as one that asked for
+    /// nothing, which may happen before the test says how it ended.
+    private actor HeldTurns: InvocationTurnCoordinating {
+        private let (over, end) = AsyncStream.makeStream(of: Void.self)
+        func runTurn(transcript: Transcript) async { for await _ in over {} }
+        func interrupt() async {}
+        nonisolated func finish() { end.finish() }
+    }
+
     @MainActor private final class App {
         let clock = SteppedClock(), audio = ScriptedWakeAudio(), recognizer = ScriptedWakeRecognizer(), presence = ScriptedPresence()
         let model = InvocationPanelModel()
+        let turns = HeldTurns()
         var invocation: InvocationPanelController?, session: Session?
         /// What the calls that opened asked for, how many were refused, and the open window as it was shown.
         var calls: [String?] = [], refused = 0, windows: [Bool] = []
@@ -44,6 +54,7 @@ struct CallOverTheTypingFieldTests {
         }
         func turnOff() async {
             invocation?.cancel()
+            turns.finish()
             wake.shutdown()
             await wake.settleForTesting()
         }
@@ -113,7 +124,7 @@ struct CallOverTheTypingFieldTests {
             session = current
             if let call { return calls.append(call.request) }
             let controller = InvocationPanelController(
-                model: model, voice: NextOpeningTests.Voice(fails: false), coordinator: NextOpeningTests.Turns(),
+                model: model, voice: NextOpeningTests.Voice(fails: false), coordinator: turns,
                 idleTimeout: UnexercisedClocks.idleTimeout, watchdogSleep: UnexercisedClocks.watchdogSleep, present: {},
                 dismiss: { [weak self] in
                     guard let self else { return }
@@ -151,8 +162,9 @@ struct CallOverTheTypingFieldTests {
         await app.wake.settleForTesting()
         #expect(app.wake.requestRunning && !app.audio.isOpen, "the end of the field is not the end of the call")
         app.ends()
-        await app.until { app.windows == [true] }
-        #expect(app.audio.isOpen && !app.wake.requestRunning)
+        // The window is announced before its microphone has opened.
+        await app.until { app.windows == [true] && app.audio.isOpen }
+        #expect(!app.wake.requestRunning)
         await app.turnOff()
     }
 

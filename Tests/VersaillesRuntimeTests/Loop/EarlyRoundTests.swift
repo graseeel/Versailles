@@ -42,6 +42,29 @@ struct EarlyRoundTests {
         #expect(session.early.count == 1)
     }
 
+    @Test("the last part of what was asked: it is looked at first, and nothing is asked ahead of it")
+    func lastPart() async {
+        let session = makeSession(["click @b\n", "done\n"])
+        let page: @Sendable ([ScreenElement], UInt64) -> ScreenObservation = { elements, generation in
+            var page = reading(elements, generation)
+            page.update.snapshot.app = AppRef(bundleID: "com.apple.Safari", name: "Safari", pid: 88)
+            page.update.snapshot.pageFingerprint = URL(string: "https://example.com/").map(PageAddress.fingerprint)
+            return page
+        }
+        await session.observer.onWait { _ in
+            // The address opened; now the press on what it brought.
+            await session.observer.onWait { early in
+                early(.screen(page(third, 3)))
+                for _ in 0..<2_000 where session.writer.requests.count < 2 { await Task.yield() }
+                return page(third, 3)
+            }
+            return page(second, 2)
+        }
+        await session.run("abre o example.com e clica em Confirmar")
+        #expect(await session.executor.executedSteps.count == 2)
+        #expect(session.writer.requests.count == 1)
+    }
+
     @Test("another screen in the end: the early answer is dropped and the round asked again on it")
     func screenDiffers() async throws {
         let session = makeSession(["click @a\n", "click @a\ndone\n", "click @c\ndone\n"])

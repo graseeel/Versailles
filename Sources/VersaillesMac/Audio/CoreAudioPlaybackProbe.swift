@@ -137,7 +137,8 @@ public struct CoreAudioPlaybackProbe: MediaPlaybackProbing {
 
     struct ProcessOutput {
         var process: AudioObjectID = 0
-        var pid: pid_t?
+        /// Only for one that plays: every answer is a trip to the audio server, and almost every open app is in the list.
+        var pid: () -> pid_t?
         var isRunning: Bool
     }
 
@@ -146,7 +147,7 @@ public struct CoreAudioPlaybackProbe: MediaPlaybackProbing {
         _ output: ProcessOutput, as question: Question,
         ownPID: pid_t = ProcessInfo.processInfo.processIdentifier, isMedia: (AudioObjectID) -> Bool
     ) -> Bool {
-        guard output.isRunning, output.pid != ownPID else { return false }
+        guard output.isRunning, output.pid() != ownPID else { return false }
         return switch question {
         case .anySound: true
         case .media: isMedia(output.process)
@@ -156,7 +157,7 @@ public struct CoreAudioPlaybackProbe: MediaPlaybackProbing {
     @available(macOS 14.2, *)
     private static func output(of process: AudioObjectID) -> ProcessOutput {
         ProcessOutput(process: process,
-                      pid: value(of: process, kAudioProcessPropertyPID).map { pid_t(bitPattern: $0) },
+                      pid: { value(of: process, kAudioProcessPropertyPID).map { pid_t(bitPattern: $0) } },
                       isRunning: value(of: process, kAudioProcessPropertyIsRunningOutput) == UInt32(1))
     }
 

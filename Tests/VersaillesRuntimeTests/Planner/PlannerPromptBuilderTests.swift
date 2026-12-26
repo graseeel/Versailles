@@ -49,6 +49,18 @@ private func imageParts(_ message: ChatMessage) -> [ImagePayload] {
 
 @Suite("PlannerPromptBuilder")
 struct PlannerPromptBuilderTests {
+    @Test func plannerKeepsOrdinaryPlaceholdersContainingPin() {
+        for hint in ["Shipping address", "Pineapple", "PIN", "PIN_code", "Pincode", "cardPin"] {
+            let field = PlannerTestFixtures.element("e1", role: .textField, placeholder: hint)
+            let request = PlannerPromptBuilder().makeRequest(
+                transcript: PlannerTestFixtures.transcript("preencha o campo"),
+                snapshot: PlannerTestFixtures.snapshot(elements: [field])
+            )
+            let prompt = textParts(request.messages[1])
+            #expect(prompt.contains(hint) == ["Shipping address", "Pineapple"].contains(hint))
+        }
+    }
+
     @Test func promptIncludesGrammarTranscriptSnapshotHistoryAndImage() {
         let configuration = PlannerPromptConfiguration(
             modelOverride: "planner-test-model",

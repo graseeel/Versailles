@@ -838,7 +838,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
               front.pid != configuration.ownProcessID, expected == nil || front.pid == expected else { return nil }
         var look = ScreenLook(pid: front.pid)
         if let tree = try? await accessibilityReader.snapshot(AccessibilityQuery(shortCheckOf: front)), tree.app.pid == front.pid {
-            look.windowTitle = tree.windowTitle
+            (look.windowTitle, look.windowIdentity) = (tree.windowTitle, tree.windowIdentity)
             look.windowFrame = tree.elements.first { $0.rawRole == "AXWindow" }?.frame
         }
         look.focus = (try? await accessibilityReader.focusedElementNow(in: front)).flatMap { $0 }.map(ScreenLook.Focus.init)
@@ -1282,24 +1282,26 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
                 if found.focus != nil || !brought.needsOnlyFocus, clock.now.advanced(by: readTime) <= ceiling {
                     let observation = try await captureSnapshotBody(
                         kind: .reobserve, operationStartedAt: startedAt, settleDuration: startedAt.duration(to: clock.now),
-                        settleEvidence: .ready, staleFrameSequence: staleFrameSequence, wantsPicture: picture, mayBeGivenUp: true)
+                        settleEvidence: .ready, staleFrameSequence: staleFrameSequence, wantsPicture: picture,
+                        mayBeGivenUp: !brought.needsOnlyFocus)
                     let epoch = invalidationEpoch
                     // No element of it may be acted on until the look after it agrees.
                     latestGenerationInvalidated = true
                     guard brought.needsOnlyFocus || BroughtApplication.mayBeWhole(observation.update.snapshot) else { return nil }
                     let left = clock.now.duration(to: lookedAt.advanced(by: steadyTime))
                     if left > .zero { try await clock.sleep(for: left) }
-                    let after = await look()
+                    let after = await look(expecting: app.pid)
                     try Task.checkCancellation()
                     guard epoch == invalidationEpoch else { throw CancellationError() }
                     let staysAsRead = brought.needsOnlyFocus || isQuiet(since: lookedAt)
-                    if after == found, staysAsRead, !windowsCameOrWent(), observation.update.snapshot.app.pid == app.pid,
-                       observation.update.snapshot.windowTitle == found.windowTitle {
+                    let read = observation.update.snapshot
+                    if after == found, staysAsRead, !windowsCameOrWent(), read.app.pid == app.pid,
+                       read.windowTitle == found.windowTitle, read.windowIdentity == found.windowIdentity {
                         latestGenerationInvalidated = false
-                        lookForInstructions(in: observation.update.snapshot)
+                        lookForInstructions(in: read)
                         return observation
                     }
-                    if let after, after.pid == app.pid, !after.isSameWindow(as: found) { return nil }
+                    if let after, !after.isSameWindow(as: found) { return nil }
                     readings += 1
                     // Two at most before the one at the ceiling: a window that keeps changing is not read again and again.
                     if !brought.needsOnlyFocus, readings == 2 { return nil }

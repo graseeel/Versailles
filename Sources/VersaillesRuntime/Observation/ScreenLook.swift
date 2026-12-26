@@ -32,6 +32,8 @@ struct ScreenLook: Hashable, Sendable {
     var pid: Int32
     var windowTitle: String?
     var windowFrame: Rect?
+    /// Nil where the system does not tell two windows apart.
+    var windowIdentity: UInt64?
     var focus: Focus?
     var page: ElementSigns?
     var target: ElementSigns?
@@ -50,7 +52,8 @@ struct ScreenLook: Hashable, Sendable {
 
     /// Whether both are of the same window, which has not moved.
     func isSameWindow(as other: ScreenLook) -> Bool {
-        pid == other.pid && windowTitle == other.windowTitle && windowFrame == other.windowFrame
+        pid == other.pid && windowIdentity == other.windowIdentity && windowTitle == other.windowTitle
+            && windowFrame == other.windowFrame
     }
 
     private static func differ<Value: Equatable>(_ old: Value?, _ new: Value?) -> Bool {

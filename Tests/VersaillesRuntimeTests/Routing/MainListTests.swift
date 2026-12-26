@@ -238,7 +238,12 @@ struct MainListTests {
             if element.id.rawValue == "t4" { element.label = "Outro título que não estava ali" }
             return element
         }
-        #expect(ScreenLists.of(page) === ScreenLists.of(page))
+        // A memory of its own: the app's keeps two readings, and the tests running beside this one push it out.
+        let memory = ScreenLists.Last()
+        #expect(ScreenLists.of(page, in: memory) === ScreenLists.of(page, in: memory))
+        var times = 0
+        for _ in 0..<2 { _ = ScreenLists.of(page, in: memory).once(.titles) { times += 1; return times } }
+        #expect(times == 1)
         for _ in 0..<2 {
             #expect(ShownByName(page).items.map(\.title) == VideoGrid.cards.map(\.title))
             #expect(ShownByName(other).items[4].title == "Outro título que não estava ali")

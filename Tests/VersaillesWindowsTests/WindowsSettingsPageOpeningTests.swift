@@ -15,7 +15,7 @@ extension WindowsPillTests {
         for _ in 0..<50 where settings(apps) != nil { try? await Task.sleep(for: .milliseconds(100)) }
     }
 
-    @Test
+    @Test(.enabled(if: WindowsApplicationController.settingsHaveHeading, "the Settings before Windows 11 have no heading that says which page is open"))
     func aPageOfTheSettingsOpensInFrontWhateverPageWasThere() async throws {
         let apps = WindowsApplicationController()
         _ = apps.readAgain()
@@ -35,7 +35,8 @@ extension WindowsPillTests {
     }
 
     /// Windows says nothing when it has no such page: the window stays where it was, or opens on its first page.
-    @Test(arguments: [false, true])
+    @Test(.enabled(if: WindowsApplicationController.settingsHaveHeading, "the Settings before Windows 11 have no heading that says which page is open"),
+          arguments: [false, true])
     func aPageThatDoesNotOpenIsAFailure(settingsAreOpen: Bool) async throws {
         let apps = WindowsApplicationController()
         _ = apps.readAgain()

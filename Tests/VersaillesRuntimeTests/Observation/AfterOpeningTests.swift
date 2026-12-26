@@ -43,13 +43,13 @@ private struct Stage {
         }
     }
 
-    func open(_ app: AppRef = sums, wasRunning: Bool) async throws -> (ScreenObservation, Duration) {
+    func open(_ app: AppRef = sums, wasRunning: Bool, needsOnlyFocus: Bool = false) async throws -> (ScreenObservation, Duration) {
         await observer.beginActiveObservation(readingAhead: false)
         let started = time.now
         let observation = try await time.run {
             try await observer.reobserveDetailed(
                 after: .openApplication(name: "Somas"), picture: false,
-                bringing: BroughtApplication(app: app, wasRunning: wasRunning, needsOnlyFocus: false))
+                bringing: BroughtApplication(app: app, wasRunning: wasRunning, needsOnlyFocus: needsOnlyFocus))
         }
         let spent = started.duration(to: time.now)
         return (observation, spent)
@@ -117,7 +117,7 @@ struct AfterOpeningTests {
 
     @Test("in doubt, the whole wait", arguments: [
         "page", "pageNotReached", "cutShort", "loading", "saysLoading", "empty", "onlyWindowButtons", "announcesNothing", "neverStops",
-        "sheet", "requestEnds", "requestEndsAndAnotherStarts",
+        "sheet", "anotherWindowJustLikeIt", "requestEnds", "requestEndsAndAnotherStarts",
     ], [true, false])
     func inDoubt(why: String, wasRunning: Bool) async throws {
         let stage = Stage { scene in
@@ -130,17 +130,19 @@ struct AfterOpeningTests {
             case "empty": scene.isFilled = false
             case "onlyWindowButtons": (scene.isFilled, scene.others) = (false, [element(.button, "AXButton", subrole: "AXCloseButton")])
             case "announcesNothing": scene.announces = false
+            case "anotherWindowJustLikeIt": scene.identity = 1
             default: break
             }
         }
+        let whileHeld = wasRunning ? 70 : 270
         switch why {
         case "neverStops": for delay in stride(from: 15, to: 440, by: 40) { stage.after(delay) }
         case "sheet": stage.after(60, .windowCreated)
+        case "anotherWindowJustLikeIt": stage.after(whileHeld, nil) { $0.identity = 2 }
         // What was heard goes with the request: the silence after it says nothing.
         case "requestEnds", "requestEndsAndAnotherStarts":
-            let delay = wasRunning ? 70 : 240
-            stage.after(delay)
-            stage.time.after(.milliseconds(delay + 5)) {
+            stage.after(whileHeld)
+            stage.time.after(.milliseconds(whileHeld + 5)) {
                 await stage.observer.endActiveObservation()
                 if why == "requestEndsAndAnotherStarts" { await stage.observer.beginActiveObservation(readingAhead: false) }
             }
@@ -165,13 +167,27 @@ struct AfterOpeningTests {
         #expect((found?.probability ?? 0) >= SafetyPolicy.default.injectionTaintThreshold)
     }
 
-    @Test("whoever stays in front instead is asked nothing", arguments: [true, false])
-    func neverComesForward(wasRunning: Bool) async throws {
-        let stage = Stage { $0.front = desk }
+    @Test("that look starts by itself, and beside the wait of a step that goes only to the focus", arguments: [(true, 120), (false, 165)])
+    func scansAtOnce(needsOnlyFocus: Bool, limit: Int) async throws {
+        let stage = Stage(scansPages: true)
+        let started = stage.time.now
+        let (observation, _) = try await stage.open(wasRunning: true, needsOnlyFocus: needsOnlyFocus)
+        #expect(await SignalWait.poll(every: .milliseconds(1)) { stage.reader.questionCount == 6 })
+        _ = await stage.time.run { await stage.observer.pageInstructionAssessment(for: observation.update.snapshot) }
+        #expect(started.duration(to: stage.time.now) < .milliseconds(limit), "\(started.duration(to: stage.time.now))")
+        #expect(stage.reader.treeCount == 2)
+    }
+
+    @Test("whoever stays or comes in front instead is asked nothing", arguments: [
+        (nil, true, 1), (nil, false, 1), (70, true, 4), (270, false, 4),
+    ] as [(Int?, Bool, Int)])
+    func someoneElseInFront(from delay: Int?, wasRunning: Bool, questions: Int) async throws {
+        let stage = Stage { if delay == nil { $0.front = desk } }
+        if let delay { stage.after(delay, nil) { $0.front = desk } }
         let (observation, spent) = try await stage.open(wasRunning: wasRunning)
         #expect(observation.measurement.settleEvidence == .timeout)
         #expect(spent < .milliseconds(510), "\(spent)")
-        #expect(stage.reader.questionCount == 1, "the reading at the ceiling alone")
+        #expect(stage.reader.questionCount == questions, "with the reading at the ceiling")
     }
 
     @Test("a browser, whose page is waited for anyway, is not read twice", arguments: [true, false])

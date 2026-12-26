@@ -11,7 +11,7 @@ import VersaillesTestSupport
 @testable import VersaillesMac
 
 @MainActor
-struct UpdateModelTests {
+final class UpdateModelTests {
     /// GitHub, the disk and the clock, all pretend.
     private final class Bench: @unchecked Sendable {
         struct State {
@@ -51,7 +51,25 @@ struct UpdateModelTests {
     private let settings: UpdateSettings
     private let old = AppVersionNumber("0.2.1")!, new = AppVersionNumber("0.2.2")!
 
-    init() throws { settings = UpdateSettings(defaults: try #require(UserDefaults(suiteName: "Versailles.UpdateModelTests." + UUID().uuidString))) }
+    /// This test's own preferences, gone when it ends. A suite known by name leaves an empty file in the shared folder
+    /// even after its domain is removed, so this one is a path inside a temporary folder.
+    private let folder = FileManager.default.temporaryDirectory.appending(path: "update-tests-" + UUID().uuidString)
+    private let suite: String
+    private let defaults: UserDefaults
+
+    init() throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        suite = folder.appending(path: "Versailles.UpdateModelTests").path
+        defaults = try #require(UserDefaults(suiteName: suite))
+        settings = UpdateSettings(defaults: defaults)
+    }
+
+    deinit {
+        let own = UserDefaults(suiteName: suite)
+        own?.removePersistentDomain(forName: suite)
+        own?.synchronize()
+        try? FileManager.default.removeItem(at: folder)
+    }
 
     private func offer(_ version: String = "0.2.2", image: Bool = true) throws -> UpdateOffer {
         UpdateOffer(version: try #require(AppVersionNumber(version)), image: image ? .init(
@@ -393,7 +411,11 @@ struct UpdateModelTests {
         try await draw("5-espera-rede-e-bateria", page(waiting), size: size)
 
         let place = FileManager.default.temporaryDirectory.appending(path: "updates-" + UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: place) }
+        let shellSuite = place.appending(path: "shell").path
+        defer {
+            UserDefaults.standard.removePersistentDomain(forName: shellSuite)
+            try? FileManager.default.removeItem(at: place)
+        }
         let shell = ShellModel(
             permissions: FakePermissionsProvider(statuses: [:], requestResults: [:]),
             hardware: FakeHardwareProfile(hardwareInfo: HardwareInfo(
@@ -406,7 +428,7 @@ struct UpdateModelTests {
                 makeAppleSpeech: { entry in FakeSpeechToText(id: entry.id) }),
             shortcut: GlobalShortcut {}, store: ConfigurationStore(fileURL: place.appending(path: "providers.json")),
             progress: OnboardingStateStore(fileURL: place.appending(path: "onboarding.json")),
-            defaults: try #require(UserDefaults(suiteName: place.lastPathComponent)),
+            defaults: try #require(UserDefaults(suiteName: shellSuite)),
             reopen: { false }, runDemo: { _ in .succeeded }, onMute: { _ in })
         await shell.load()
         shell.updates = ready

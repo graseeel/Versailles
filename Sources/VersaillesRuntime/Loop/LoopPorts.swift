@@ -623,6 +623,8 @@ public protocol StepExecutor: Sendable {
     ) async -> ActionExecutionResult
     /// Returns once no drawn cursor is left from an earlier step: asked before the safety check of the next one.
     func pointerGone() async
+    /// The executor draws the trip itself, so the overlay need not draw another pointer.
+    var drawsPointer: Bool { get }
     /// Where the pointer is and what the screens show, to choose where a scroll goes.
     func pointerSurroundings() async -> PointerSurroundings
     /// Whether `element` is selected now or, of a text field, whether some text is selected in it. Nil when the application does not say.
@@ -711,6 +713,7 @@ public extension StepExecutor {
     }
 
     func pointerGone() async {}
+    var drawsPointer: Bool { false }
 
     func pointerSurroundings() async -> PointerSurroundings { PointerSurroundings() }
 

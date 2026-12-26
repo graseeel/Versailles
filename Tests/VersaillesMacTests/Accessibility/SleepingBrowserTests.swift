@@ -22,18 +22,15 @@ struct SleepingBrowserTests {
         /// The page shows at this slice, counted from the first.
         let wakesAt: OSAllocatedUnfairLock<Int?>
 
-        let engine: WebEngineAccessibility.Engine
-
-        init(wakesAt slice: Int?, engine: WebEngineAccessibility.Engine = .chromium) {
+        init(wakesAt slice: Int?) {
             wakesAt = OSAllocatedUnfairLock(initialState: slice)
-            self.engine = engine
             browser.open([browser.node("AXToolbar", [browser.node("AXButton", "Reload", actions: ["AXPress"])])])
             browser.asleep = browser.node("AXWebArea", "Page", [browser.node("AXButton", "Subscribe")])
         }
 
         var engines: WebEngineAccessibility {
             WebEngineAccessibility(environment: .init(
-                processStart: { _ in 1 }, bundleURL: { _ in URL(fileURLWithPath: "/Browser.app") }, engine: { _ in self.engine },
+                processStart: { _ in 1 }, bundleURL: { _ in URL(fileURLWithPath: "/Browser.app") }, engine: { _ in .chromium },
                 setTrue: { _, attribute in
                     self.counts.withLock { $0.sets.append(attribute) }
                     return attribute == WebEngineAccessibility.enhancedAttribute ? .notImplemented : .attributeUnsupported
@@ -103,16 +100,6 @@ struct SleepingBrowserTests {
         let slices = bench.slices
         for _ in 0..<3 { _ = try await reader.snapshot(AccessibilityQuery(shortCheckOf: FakePageBrowser.app)) }
         #expect(bench.slices == slices)
-    }
-
-    /// Two elements are all it asks for: they do not say that the window is nearly empty.
-    @Test func theShortCheckOfAnyOtherApplicationSwitchesNothingOn() async throws {
-        let bench = Bench(wakesAt: nil, engine: .other)
-        let reader = bench.browser.reader(webEngines: bench.engines)
-        _ = try await reader.snapshot(AccessibilityQuery(shortCheckOf: FakePageBrowser.app))
-        #expect(bench.counts.withLock { $0.sets }.isEmpty)
-        _ = try await reader.snapshot(FakePageBrowser.observation)
-        #expect(bench.counts.withLock { $0.sets } == [WebEngineAccessibility.manualAttribute], "the reading still has its one try")
     }
 
     @Test func aBrowserPreparedAheadIsReadWithoutAWait() async throws {

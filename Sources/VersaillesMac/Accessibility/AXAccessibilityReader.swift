@@ -357,10 +357,9 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
                 }
             }
         }
-        // Not recognised from its bundle, but its window came back nearly empty: one try, then read again. A short check
-        // always comes back so.
+        // Not recognised from its bundle, but its window came back nearly empty: one try, then read again.
         let app = snapshot.app
-        if !isShortCheck, app.pid != ownProcessID,
+        if app.pid != ownProcessID,
            await webEngines.retryIfSparse(
                app,
                elementCount: snapshot.elements.count,

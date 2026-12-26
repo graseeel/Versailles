@@ -28,6 +28,8 @@ jobs:
       # compare the content of the files: after a checkout every file has a new date, and all of them would look changed.
       FileSystemMode: checksum-only
       SWIFT_FLAGS: -Xswiftc -warnings-as-errors -Xswiftc -enable-incremental-file-hashing
+      # The tests run against an optimized VersaillesCore: see Package.swift. Linux still compiles it as in development.
+      VERSAILLES_FAST_TESTS: 1
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode 27.3
@@ -39,7 +41,7 @@ jobs:
         id: kept
         run: |
           set -o pipefail
-          what=$({ swift --version 2>&1; xcodebuild -version; uname -m; pwd; echo "$FileSystemMode $SWIFT_FLAGS"; cat Package.swift; } | shasum -a 256 | cut -c1-16)
+          what=$({ swift --version 2>&1; xcodebuild -version; uname -m; pwd; echo "$FileSystemMode $SWIFT_FLAGS $VERSAILLES_FAST_TESTS"; cat Package.swift; } | shasum -a 256 | cut -c1-16)
           echo "name=build-1-mac-$what-" >> "$GITHUB_OUTPUT"
       - name: Bring the build of main
         if: github.event_name == 'pull_request'

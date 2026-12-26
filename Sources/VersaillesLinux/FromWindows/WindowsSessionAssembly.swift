@@ -466,8 +466,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     private func makeSession() async -> SessionCoordinator {
         // The first request may be for an app of the Store.
         await stateLock.withLock { readingApplications }?.value
-        let registry = await buildRegistry()
-        let router = await makeRouter(registry: registry)
+        let (registry, keyProblem) = await buildRegistry()
+        let router = await makeRouter(models: models(in: registry, keyProblem: keyProblem))
         let hooks = test
         let (voice, stopListener) = await makeVoice(over: registry)
         let gate = SafetyStepGate(
@@ -496,7 +496,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         return SessionCoordinator(dependencies: dependencies, configuration: sessionConfiguration(), applicationResolver: resolver)
     }
 
-    private func makeRouter(registry: ProviderRegistry) async -> any TurnRouter {
+    private func makeRouter(models: Models) async -> any TurnRouter {
         var fastPathConfig = FastPathConfig.default
         fastPathConfig.systemFolders = WindowsApplicationController.systemFolders
         // "abre o X": a short name that is no installed app opens the site the browsers' history knows by it.
@@ -505,8 +505,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         let fastPath = FastPathEngine(config: fastPathConfig, appResolver: resolver)
         stateLock.withLock { self.fastPath = fastPath }
 
-        let decision = await registry.decisionProvider(requiring: [.decisionChoice, .decisionNoul])
-        let generators = await registry.generatorProviders(requiring: [.textGeneration, .streamingOutput])
+        let decision = models.decision, generators = models.generators
         let generator = GeneratorFallback.make(generators)
         // Internal switch, off by default: with no text model the Jev steps
         // the request over options built from the screen.
@@ -534,7 +533,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         engine.onPlannerCall = { report in WindowsTrace.log(report.logLine) }
         engine.onDecisionCall = { report in WindowsTrace.log(report.logLine) }
         engine.onSpeculation = { event in WindowsTrace.log(event.logLine) }
-        if isLocalMode { engine.missingDecision = .localMode }
+        engine.missingDecision = models.missingDecision
         connectScreen(to: &engine, over: resolver)
         engine.onScreenIntent = { report in WindowsTrace.log(report.logLine) }
         engine.onOrdinalGiveUp = { report in WindowsTrace.log(report.logLine) }

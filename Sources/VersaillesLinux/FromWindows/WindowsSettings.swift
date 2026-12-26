@@ -40,7 +40,7 @@ public actor WindowsSettings {
     private let voice: WindowsVoiceModels
     /// The voices that say the answers, where they are not the system's.
     private let answers: WindowsVoiceModels?
-    private let store: ConfigurationStore
+    let store: ConfigurationStore
     private let secrets: any SecretStore
     private let events: AsyncStream<Event>.Continuation
     private var welcome = false
@@ -53,6 +53,9 @@ public actor WindowsSettings {
     /// The provider as it is saved, and as the person left the fields. `draft` is nil while they are the same.
     private var saved = WindowsProviderForm(), draft: WindowsProviderForm?
     private var isUnreadable = false, hasSavedKey = false
+    /// Why the keyring did not say whether there is a key.
+    private var keyProblem: SecretAccessProblem?
+    var localOnly = LocalOnly.off
     private var form: WindowsProviderForm { draft ?? saved }
     /// What the last save or test said, until something changes.
     private var result: SettingsLine?
@@ -159,6 +162,7 @@ public actor WindowsSettings {
         case "provider.address": await edit { $0.address = value }
         case "provider.decides": await edit { $0.decides = on }
         case "provider.save": await save()
+        case "provider.localOnly": result = setLocalOnly(on)
         case "speech.enabled": await changeSpeech(on: on)
         case "speech.model": await changeSpeech(model: value)
         case "speech.language":
@@ -266,6 +270,7 @@ extension WindowsSettings {
         isUnreadable = configuration == nil
         saved = WindowsProviderForm(configuration ?? ProvidersConfiguration())
         speech = configuration.flatMap(WindowsProviderForm.speech)
+        localOnly = readLocalOnly()
         // Once another provider takes its place, nothing else says which server its key is for. The one of this page has the last word.
         for entry in (configuration?.providers ?? []) + [saved.saved].compactMap({ $0 }) {
             if let ref = entry.secretRef { defaults.set(entry.baseURL?.absoluteString ?? "", forKey: Self.addressKey(ref)) }
@@ -274,13 +279,16 @@ extension WindowsSettings {
     }
 
     /// Of the provider that is chosen, not only of the saved one.
-    private func lookForKey() async { hasSavedKey = await hasKey(form, in: (try? store.load()) ?? ProvidersConfiguration()) }
+    private func lookForKey() async {
+        (hasSavedKey, keyProblem) = (false, nil)
+        do { hasSavedKey = try await hasKey(form, in: (try? store.load()) ?? ProvidersConfiguration()) } catch { keyProblem = .of(error) }
+    }
 
     /// One is saved that may go to the address of these fields.
-    private func hasKey(_ form: WindowsProviderForm, in configuration: ProvidersConfiguration) async -> Bool {
+    private func hasKey(_ form: WindowsProviderForm, in configuration: ProvidersConfiguration) async throws -> Bool {
         guard let ref = form.secretRef(in: configuration),
               form.mayUse(ref, in: configuration, typedFor: defaults.string(forKey: Self.addressKey(ref))) else { return false }
-        return (try? await secrets.secret(for: ref)) ?? nil != nil
+        return try await secrets.secret(for: ref) != nil
     }
 
     /// Where the address a key was typed for is kept.
@@ -291,9 +299,13 @@ extension WindowsSettings {
         change(&form)
         draft = form == saved ? nil : form
         // A test of what the fields no longer say is about something else.
+        stopTest()
+        await lookForKey()
+    }
+
+    func stopTest() {
         test?.cancel()
         (test, result) = (nil, nil)
-        await lookForKey()
     }
 
     /// All of it or nothing, and then the test.
@@ -301,8 +313,13 @@ extension WindowsSettings {
         guard test == nil else { return }
         guard let before = try? store.loadIfPresent() ?? ProvidersConfiguration() else { return isUnreadable = true }
         let form = form, ref = form.secretRef(in: before)
+        let hasKey: Bool
+        do { hasKey = try await self.hasKey(form, in: before) } catch {
+            // Without knowing whether there is a key, saving could take away the way to it.
+            return result = .status(.bad, SecretAccessProblem.of(error).message(preferredLanguages: languages))
+        }
         do {
-            let after = try form.apply(to: before, hasKey: await hasKey(form, in: before))
+            let after = try form.apply(to: before, hasKey: hasKey)
             if form.kind.entry.type == .claudeCodeSubscription, !(await outside.acceptsClaudeRisk()) {
                 return refuse("Sem aceitar o risco, nada foi salvo.", "Without accepting the risk, nothing was saved.")
             }
@@ -323,21 +340,27 @@ extension WindowsSettings {
         } catch {
             return result = .status(.bad, notSaved)
         }
+        // As on the Mac: who saves a key that decides wants it used.
+        if let ref, !form.key.isEmpty, let after = try? store.load(),
+           after.providers.contains(where: { $0.enabled && $0.effectiveKind == .decision && $0.secretRef == ref }) {
+            try? LocalOnlyChoice.set(false, in: OnboardingStateStore(beside: store))
+        }
         draft = nil
         await readProvider()
         _ = outside.sessionPartsChanged()
         guard let entry = saved.saved else { return }
+        guard localOnly == .off else { return result = .status(.plain, savedWithoutATest) }
         result = .status(.plain, text("Testando…", "Testing…"))
         test = Task {
             let report = await outside.test(entry)
             guard !Task.isCancelled else { return }
-            (test, result) = (nil, .status(report.isSuccess ? .ok : .bad, report.messagePtBR))
+            (test, result) = (nil, tested(report))
             outside.update(SettingsLine.encode(lines))
         }
     }
 
     private func refuse(_ portuguese: String, _ english: String) { result = .status(.bad, text(portuguese, english)) }
-    private var notSaved: String {
+    var notSaved: String {
         text("Não deu para salvar. Veja se há espaço no disco e tente de novo.", "Could not save. Check the space on the disk and try again.")
     }
     private var badModel: String {
@@ -347,11 +370,13 @@ extension WindowsSettings {
 
     private var providerStatus: SettingsLine {
         if isUnreadable {
-            let file = store.fileURL.path.replacingOccurrences(of: "/", with: "\\")
+            let file = store.fileURL.path
             return .status(.bad, text("Não deu para ler os provedores salvos, então nada muda. O arquivo é \(file)",
                                       "The saved providers could not be read, so nothing changes. The file is \(file)"))
         }
-        return result ?? .status(.plain, draft == nil ? "" : text("Ainda não salvo", "Not saved yet"))
+        if let result { return result }
+        if let keyProblem { return .status(.bad, keyProblem.message(preferredLanguages: languages)) }
+        return .status(.plain, draft == nil ? "" : text("Ainda não salvo", "Not saved yet"))
     }
 
     private var providersPage: [SettingsLine] {
@@ -365,6 +390,7 @@ extension WindowsSettings {
             lines.append(.note(text("Boas-vindas ao Versailles! Escolha seu provedor, cole a chave e clique em Salvar e testar. Depois, veja o atalho na seção Atalho.",
                                     "Welcome to Versailles! Choose your provider, paste the key and click Save and test. Then see your shortcut in the Shortcut section.")))
         }
+        lines += localOnlyLines
         lines += [
             .group(text("Seu provedor", "Your provider")),
             .row(text("Provedor", "Provider")),

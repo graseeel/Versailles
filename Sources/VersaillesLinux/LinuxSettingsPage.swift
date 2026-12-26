@@ -7,7 +7,8 @@ extension WindowsSettings {
     nonisolated func onLinux(_ text: String) -> String {
         [
             ("no Gerenciador de Credenciais do Windows", "no chaveiro do sistema"), ("in the Windows Credential Manager", "in the system keyring"),
-            ("O Windows não guardou a chave", "O chaveiro do sistema não guardou a chave"), ("Windows did not store the key", "The system keyring did not store the key"),
+            ("O Windows não guardou a chave, e nada foi alterado.", "O chaveiro do sistema não guardou a chave, e nada foi alterado. Salve de novo e, se ele pedir uma senha, digite-a."),
+            ("Windows did not store the key, and nothing was changed.", "The system keyring did not store the key, and nothing was changed. Save again and, if it asks for a password, type it."),
             ("é do Windows ou dos programas", "é do sistema ou dos programas"), ("belongs to Windows or to", "belongs to the system or to"),
             ("Como o Windows", "Como o sistema"), ("Same as Windows", "Same as the system"),
             ("Vidro claro ou escuro, conforme o tema do Windows.", "Clara ou escura, conforme o estilo do sistema."),

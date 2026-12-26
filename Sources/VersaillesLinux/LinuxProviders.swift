@@ -20,11 +20,17 @@ public struct LinuxSecretStore: SecretStore {
                 var error: UnsafeMutablePointer<GError>?
                 let answer = body(&error)
                 guard let error else { return done.resume(returning: answer) }
-                let code = error.pointee.code
+                let (refusal, code) = (versailles_secret_refusal(error), error.pointee.code)
                 g_error_free(error)
-                done.resume(throwing: VersaillesError.system(operation: "keyring.\(operation)", code: code))
+                done.resume(throwing: Self.problem(operation, refusal: refusal, code: code))
             }
         }
+    }
+
+    /// `SecretAccessProblem` knows a refusal by the numbers of the other systems. The library has small ones of its own, which would say
+    /// "something else" of a keyring that is only closed.
+    static func problem(_ operation: String, refusal: Int32, code: Int32) -> VersaillesError {
+        .system(operation: "credential.\(operation)", code: refusal == 1 ? 1312 : refusal == 2 ? 1223 : code)
     }
 
     public func secret(for ref: SecretRef) async throws -> Secret? {
@@ -38,7 +44,9 @@ public struct LinuxSecretStore: SecretStore {
 
     public func setSecret(_ secret: Secret, for ref: SecretRef) async throws {
         let name = name(ref)
-        _ = try await ask("write") { error in versailles_secret_write(name, "Versailles", secret.reveal(), &error) }
+        let isWritten = try await ask("write") { error in versailles_secret_write(name, "Versailles", secret.reveal(), &error) }
+        // The person who closes the question of the keyring gives no error, and at times the answer of who said yes.
+        guard isWritten != 0, try await self.secret(for: ref) == secret else { throw Self.problem("write", refusal: 2, code: 0) }
     }
 
     public func removeSecret(for ref: SecretRef) async throws {

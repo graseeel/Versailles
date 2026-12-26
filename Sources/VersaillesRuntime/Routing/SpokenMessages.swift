@@ -127,6 +127,8 @@ public enum SpokenMessages: Sendable {
     public enum DecisionProblem: Equatable, Sendable {
         /// No readable key for a decision model.
         case notConfigured
+        /// One is saved, and the system did not let it be read.
+        case unreadableKey(SecretAccessProblem)
         /// There is a key, and the person chose local mode.
         case localMode
         case timedOut
@@ -178,7 +180,8 @@ public enum SpokenMessages: Sendable {
     }
 
     public static func localModeOnly(preferredLanguages: [String] = Locale.preferredLanguages, on system: HostSystem = .current) -> String {
-        if system == .windows {
+        // There the switch is on the page itself.
+        if system != .mac {
             return appText("O modo local só faz comandos simples. Desligue-o em \(providersPage(system)).",
                            "Local mode only runs simple commands. Turn it off in Settings › Providers.",
                            preferredLanguages: preferredLanguages)
@@ -223,6 +226,8 @@ public enum SpokenMessages: Sendable {
         switch problem {
         case .notConfigured:
             return needsDecisionKey(preferredLanguages: preferredLanguages, on: system)
+        case let .unreadableKey(problem):
+            return problem.message(preferredLanguages: preferredLanguages, on: system)
         case .localMode:
             return localModeOnly(preferredLanguages: preferredLanguages, on: system)
         case .timedOut:

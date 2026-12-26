@@ -16,7 +16,22 @@ static const SecretSchema versailles_secret_schema = {
 };
 // Release with secret_password_free. NULL without an error: there is none with that name.
 static inline char *versailles_secret_read(const char *name, GError **error) {
-    return secret_password_lookup_sync(&versailles_secret_schema, NULL, error, "name", name, NULL);
+    GError *problem = NULL;
+    char *secret = secret_password_lookup_sync(&versailles_secret_schema, NULL, &problem, "name", name, NULL);
+    // The person who does not open the keyring gets the same answer as the one who never saved a key: ask whether there is one.
+    if (secret == NULL && problem == NULL) {
+        GList *found = secret_password_search_sync(&versailles_secret_schema, SECRET_SEARCH_ALL, NULL, &problem, "name", name, NULL);
+        if (found != NULL && problem == NULL) problem = g_error_new_literal(SECRET_ERROR, SECRET_ERROR_IS_LOCKED, "locked");
+        g_list_free_full(found, g_object_unref);
+    }
+    if (problem != NULL) g_propagate_error(error, problem);
+    return secret;
+}
+// Why the keyring said no: 1 it is closed, or there is none to ask; 2 the person said no; 0 something else.
+static inline int versailles_secret_refusal(const GError *error) {
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) return 2;
+    if (g_error_matches(error, SECRET_ERROR, SECRET_ERROR_IS_LOCKED) || error->domain == G_DBUS_ERROR) return 1;
+    return error->domain == G_IO_ERROR || error->domain == G_SPAWN_ERROR ? 1 : 0;
 }
 static inline gboolean versailles_secret_write(const char *name, const char *label, const char *secret, GError **error) {
     return secret_password_store_sync(&versailles_secret_schema, SECRET_COLLECTION_DEFAULT, label, secret, NULL, error, "name", name, NULL);

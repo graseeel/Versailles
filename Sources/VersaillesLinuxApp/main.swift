@@ -60,7 +60,7 @@ Task {
     let isReady = await turnOnExtension()
     // Nothing listens before there is where to show it.
     if isReady { await assembly.personReturned() }
-    if await !assembly.hasEnabledProviders() { settings.open(welcome: true) } else if !isReady { settings.open() }
+    if assembly.needsWelcome { settings.open(welcome: true) } else if !isReady { settings.open() }
 }
 
 dispatchMain()

@@ -647,19 +647,25 @@ uint32_t versailles_win_tts_live_async_events(void) {
     return static_cast<uint32_t>(liveAsyncEvents.load(std::memory_order_acquire));
 }
 
-int versailles_win_tts_test_hold(int phase, uint32_t timeout_ms) {
+int versailles_win_tts_test_arm(int phase) {
     if (phase != 1 && phase != 2) return 0;
+    std::lock_guard<std::mutex> lock(testGateMutex);
+    if (!testEnteredEvent) testEnteredEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!testReleaseEvent) testReleaseEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!testEnteredEvent || !testReleaseEvent) return 0;
+    ResetEvent(testEnteredEvent);
+    ResetEvent(testReleaseEvent);
+    testHoldPhase.store(phase, std::memory_order_release);
+    return 1;
+}
+
+int versailles_win_tts_test_held(uint32_t timeout_ms) {
     HANDLE entered = nullptr;
     {
         std::lock_guard<std::mutex> lock(testGateMutex);
-        if (!testEnteredEvent) testEnteredEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (!testReleaseEvent) testReleaseEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (!testEnteredEvent || !testReleaseEvent) return 0;
-        ResetEvent(testEnteredEvent);
-        ResetEvent(testReleaseEvent);
-        testHoldPhase.store(phase, std::memory_order_release);
         entered = testEnteredEvent;
     }
+    if (!entered) return 0;
     // Never hold testGateMutex while waiting: the callback needs it to announce
     // that it entered the gate.
     const DWORD result = WaitForSingleObject(entered, timeout_ms);

@@ -66,8 +66,10 @@ uint32_t versailles_win_tts_live_async_events(void);
 // Test gates, inert unless explicitly armed. They let a test hold a completion
 // callback or an audio read while the waiting synthesis is cancelled.
 // phase: 1 = completion callback, 2 = audio read. 0 disarms and releases both.
-// hold returns after the selected phase was entered, or 0 on timeout.
-int versailles_win_tts_test_hold(int phase, uint32_t timeout_ms);
+// arm before the synthesis starts, or it may go through the gate first. Returns 0 when it cannot.
+// held returns after the armed phase was entered, or 0 on timeout. It keeps its thread meanwhile.
+int versailles_win_tts_test_arm(int phase);
+int versailles_win_tts_test_held(uint32_t timeout_ms);
 void versailles_win_tts_test_release(void);
 
 #ifdef __cplusplus

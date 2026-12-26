@@ -124,13 +124,17 @@ func windowsCancellationRacesCompletion() async throws {
 }
 
 /// Between two requests of a person the server closes the kept connection. The next request opens another by itself.
-@Test func windowsSendsAgainAfterTheServerLeft() async throws {
-    let server = try LocalHTTPServer()
+@Test(.timeLimit(.minutes(1))) func windowsSendsAgainAfterTheServerLeft() async throws {
+    let (noticed, signal) = AsyncStream<Void>.makeStream()
+    let server = try LocalHTTPServer { signal.yield(()) }
     defer { server.stop() }
+    var iterator = noticed.makeAsyncIterator()
     let transport = URLSessionTransport(keepAlive: nil)
     for _ in 0..<20 {
         let request = HTTPRequest(url: server.url("/leaves"), method: "POST", body: Data("test".utf8), timeout: .seconds(5))
         #expect(try await transport.send(request).body == Data("ok".utf8))
+        // One sent before Windows knows is lost with the connection, and is never sent twice.
+        #expect(await iterator.next() != nil)
     }
     #expect(server.recordedRequests.count == 20)
 }

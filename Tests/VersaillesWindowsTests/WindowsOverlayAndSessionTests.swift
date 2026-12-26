@@ -191,7 +191,7 @@ struct ChainedSecretStoreTests {
 struct WindowsSessionAssemblyTests {
     @Test("headless assembly starts and stops cleanly", .timeLimit(.minutes(2)))
     func startAndStop() async {
-        let assembly = WindowsSessionAssembly()
+        let assembly = WindowsSessionAssembly(voicesFolder: folderWithNoVoices())
         await assembly.start()
         await assembly.stop()
     }
@@ -206,7 +206,7 @@ struct WindowsSessionAssemblySettingsTests {
             .appendingPathComponent("versailles-win-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let store = ConfigurationStore(fileURL: dir.appendingPathComponent("providers.json"))
-        return (WindowsSessionAssembly(secrets: InMemorySecretStore(), configurationStore: store), dir)
+        return (WindowsSessionAssembly(secrets: InMemorySecretStore(), configurationStore: store, voicesFolder: folderWithNoVoices()), dir)
     }
 
     @Test("in the microphone left open, only what is for the assistant is a request", .timeLimit(.minutes(2)))

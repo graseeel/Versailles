@@ -1411,7 +1411,7 @@ extension SettingsLine {
     @Test func changesInARowBuildTheSessionAgainTogether() async throws {
         let bench = try Bench(saved: [.quebraGalho()]), secrets = CountingSecretStore()
         defer { bench.end() }
-        let assembly = WindowsSessionAssembly(secrets: secrets, configurationStore: bench.store)
+        let assembly = WindowsSessionAssembly(secrets: secrets, configurationStore: bench.store, voicesFolder: folderWithNoVoices())
         await assembly.start()
         let once = await secrets.reads
         #expect(once > 0)
@@ -1427,8 +1427,8 @@ extension SettingsLine {
     @Test func aRecognizerIsKnownBeforeTheFirstSession() throws {
         let hears = try Bench(saved: [.openAISpeechToText(enabled: true)]), writes = try Bench(saved: [.quebraGalho()])
         defer { hears.end(); writes.end() }
-        #expect(WindowsSessionAssembly(secrets: hears.secrets, configurationStore: hears.store).hearsSpeech)
-        let assembly = WindowsSessionAssembly(secrets: writes.secrets, configurationStore: writes.store)
+        #expect(WindowsSessionAssembly(secrets: hears.secrets, configurationStore: hears.store, voicesFolder: folderWithNoVoices()).hearsSpeech)
+        let assembly = WindowsSessionAssembly(secrets: writes.secrets, configurationStore: writes.store, voicesFolder: folderWithNoVoices())
         #expect(assembly.hearsSpeech == (assembly.voiceModels.inUse != nil), "a voice downloaded on this computer counts too")
     }
 
@@ -1436,7 +1436,7 @@ extension SettingsLine {
     @Test func whoCallsWhileTheSessionIsBuiltWaitsForTheSameOne() async throws {
         let bench = try Bench(saved: [.quebraGalho()]), secrets = CountingSecretStore()
         defer { bench.end() }
-        let assembly = WindowsSessionAssembly(secrets: secrets, configurationStore: bench.store)
+        let assembly = WindowsSessionAssembly(secrets: secrets, configurationStore: bench.store, voicesFolder: folderWithNoVoices())
         await withTaskGroup(of: Void.self) { group in
             for _ in 0..<3 { group.addTask { await assembly.start() } }
         }

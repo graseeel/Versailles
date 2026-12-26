@@ -176,7 +176,7 @@ import WinSDK
         let device = FakeWindowsMicrophone()
         let assembly = WindowsSessionAssembly(secrets: InMemorySecretStore(),
                                               configurationStore: ConfigurationStore(fileURL: folder.appendingPathComponent("providers.json")),
-                                              microphone: WindowsAudioInput(device: device.opened))
+                                              microphone: WindowsAudioInput(device: device.opened), voicesFolder: folderWithNoVoices())
         // A configured voice at key down that the first session discovers is no longer available.
         assembly.stateLock.withLock { assembly.voiceState.canListen = true }
         let bar = Task { await assembly.listenForTheBar() }
@@ -221,7 +221,7 @@ extension WindowsHoldToTalkTests {
         let device = FakeWindowsMicrophone()
         let assembly = WindowsSessionAssembly(secrets: InMemorySecretStore(),
                                               configurationStore: ConfigurationStore(fileURL: folder.appendingPathComponent("providers.json")),
-                                              microphone: WindowsAudioInput(device: device.opened))
+                                              microphone: WindowsAudioInput(device: device.opened), voicesFolder: folderWithNoVoices())
         var hooks = WindowsSessionAssembly.TestHooks()
         hooks.recognizer = recognizer
         assembly.use(hooks)
@@ -239,7 +239,7 @@ extension WindowsPillTests {
     @Test(.timeLimit(.minutes(1))) func aPressBeforeTheWordsArriveSaysToWait() async throws {
         let host = WindowsUIHost(languages: ["pt-BR"]), device = FakeWindowsMicrophone()
         defer { host.stop() }
-        let assembly = WindowsSessionAssembly(uiHost: host, secrets: InMemorySecretStore(), microphone: WindowsAudioInput(device: device.opened))
+        let assembly = WindowsSessionAssembly(uiHost: host, secrets: InMemorySecretStore(), microphone: WindowsAudioInput(device: device.opened), voicesFolder: folderWithNoVoices())
         _ = host.followShortcut(for: assembly, situation: { .init(canHold: true) }, act: { _ in })
         let key = try #require(host.onShortcut)
 
@@ -265,7 +265,7 @@ extension WindowsPillTests {
         let suite = "talk-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let assembly = WindowsSessionAssembly(uiHost: host, secrets: InMemorySecretStore(), microphone: WindowsAudioInput(device: device.opened))
+        let assembly = WindowsSessionAssembly(uiHost: host, secrets: InMemorySecretStore(), microphone: WindowsAudioInput(device: device.opened), voicesFolder: folderWithNoVoices())
         let (actions, send) = AsyncStream<ShortcutHold.Action>.makeStream()
         var received = actions.makeAsyncIterator()
         let hold = host.followShortcut(for: assembly, situation: { .init(canHold: true) }, act: { send.yield($0) }, defaults: defaults)
@@ -296,7 +296,7 @@ extension WindowsPillTests {
     @Test(.timeLimit(.minutes(1))) func theHeldRequestReachesTheRecognizerOnce() async throws {
         let host = WindowsUIHost(), device = FakeWindowsMicrophone()
         defer { host.stop() }
-        let assembly = WindowsSessionAssembly(uiHost: host, secrets: InMemorySecretStore(), microphone: WindowsAudioInput(device: device.opened))
+        let assembly = WindowsSessionAssembly(uiHost: host, secrets: InMemorySecretStore(), microphone: WindowsAudioInput(device: device.opened), voicesFolder: folderWithNoVoices())
         let (actions, send) = AsyncStream<ShortcutHold.Action>.makeStream()
         var received = actions.makeAsyncIterator()
         let hold = host.followShortcut(for: assembly, situation: { .init(canHold: true) }, act: { send.yield($0) })

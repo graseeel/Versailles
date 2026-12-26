@@ -187,7 +187,7 @@ struct WindowsLiveSpeechTests {
             let tone = (0..<112_000).map { (8_000..<40_000).contains($0) || (80_000..<96_000).contains($0) ? Int16(8_000 * sin(Double($0) * 2 * .pi * 440 / 16_000)) : 0 }
             recording = AgentTestAudioInput(room: AgentTestRoom(recording: AgentTestWAV(samples: tone), clock: clock, hostTime: WindowsAudioInput.hostTimeNanos))
             assembly = WindowsSessionAssembly(overlay: pill, secrets: InMemorySecretStore(),
-                                              configurationStore: ConfigurationStore(fileURL: folder.appendingPathComponent("providers.json")), microphone: recording)
+                                              configurationStore: ConfigurationStore(fileURL: folder.appendingPathComponent("providers.json")), microphone: recording, voicesFolder: folderWithNoVoices())
             voice = CalledVoiceIO(VoicePipeline(dependencies: .init(
                 audioInput: recording, speechToText: WrittenSpeech(partials: partials, finals: finals, tail: tail), textToSpeech: FakeTextToSpeech(),
                 audioOutput: FakeAudioOutput(), hostTime: { WindowsAudioInput.hostTimeNanos() }

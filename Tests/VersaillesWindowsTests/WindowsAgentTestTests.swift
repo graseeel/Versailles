@@ -111,7 +111,7 @@ struct WindowsAgentTestTests {
 
         func assembly(_ recording: AgentTestAudioInput) -> WindowsSessionAssembly {
             WindowsSessionAssembly(secrets: InMemorySecretStore(), configurationStore: ConfigurationStore(fileURL: folder.appendingPathComponent("providers.json")),
-                                   microphone: recording)
+                                   microphone: recording, voicesFolder: folderWithNoVoices())
         }
 
         func recording() -> AgentTestAudioInput {
@@ -208,7 +208,7 @@ struct WindowsAgentTestTests {
         #expect(recording.openedSpans.first?.startMs == 0)
         await assembly.leaveConversation()
         #expect(!assembly.isConversing)
-        await assembly.stop()
+        await assembly.stopAndClose()
     }
 
     /// The shortcut opens the microphone ahead only where there is one, and most servers have none.
@@ -432,7 +432,7 @@ extension WindowsPillTests {
         #expect((recording.openedSpans.first?.endMs ?? 0) >= 2_700)
         _ = hold
         await assembly.leaveConversation()
-        await assembly.stop()
+        await assembly.stopAndClose()
         await recording.stop()
     }
 
@@ -507,7 +507,7 @@ extension WindowsPillTests {
         #expect(await hands.steps == (approves ? 1 : 0))
         _ = hold
         await assembly.leaveConversation()
-        await assembly.stop()
+        await assembly.stopAndClose()
         await recording.stop()
     }
 

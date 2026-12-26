@@ -199,7 +199,7 @@ extension WindowsPillTests {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("motivo-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let assembly = WindowsSessionAssembly(secrets: InMemorySecretStore(), configurationStore: ConfigurationStore(fileURL: folder.appendingPathComponent("providers.json")))
+        let assembly = WindowsSessionAssembly(secrets: InMemorySecretStore(), configurationStore: ConfigurationStore(fileURL: folder.appendingPathComponent("providers.json")), voicesFolder: folderWithNoVoices())
         let host = WindowsUIHost()
         defer { host.stop() }
         let settings = WindowsSettings(assembly: assembly, host: host), before = await settings.voicePage

@@ -154,7 +154,7 @@ private final class SlowVoice: AudioInput, SpeechToTextProvider {
     }
 
     func end() async {
-        await assembly.stop()
+        await assembly.stopAndClose()
         await recording.stop()
         clock.letGo()
         host.stop()

@@ -43,7 +43,7 @@ private let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: 
 
     /// The assembly turns that named problem into the words of the pill, in both languages.
     @Test func theAssemblySaysTheNamedProblem() async throws {
-        let assembly = WindowsSessionAssembly(secrets: InMemorySecretStore())
+        let assembly = WindowsSessionAssembly(secrets: InMemorySecretStore(), voicesFolder: folderWithNoVoices())
         let portuguese = try #require(assembly.describeVoiceFailure(VoiceProblem.noVoiceChosen, preferredLanguages: ["pt-BR"]))
         #expect(portuguese.contains("Nenhuma voz escolhida"))
         let english = try #require(assembly.describeVoiceFailure(VoiceProblem.noVoiceChosen, preferredLanguages: ["en-US"]))
@@ -56,7 +56,7 @@ private let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: 
 
     /// A missing model and a missing key are named too, each with its own sentence.
     @Test func eachCauseHasItsOwnName() async throws {
-        let assembly = WindowsSessionAssembly(secrets: InMemorySecretStore())
+        let assembly = WindowsSessionAssembly(secrets: InMemorySecretStore(), voicesFolder: folderWithNoVoices())
         let model = try #require(assembly.describeVoiceFailure(VoiceProblem.parakeetNotReady, preferredLanguages: ["pt-BR"]))
         #expect(model.contains("Parakeet"))
         let key = try #require(assembly.describeVoiceFailure(VoiceProblem.providerKeyMissing("Um provedor"), preferredLanguages: ["pt-BR"]))

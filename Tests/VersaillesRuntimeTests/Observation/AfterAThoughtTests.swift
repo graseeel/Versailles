@@ -145,4 +145,42 @@ struct AfterAThoughtTests {
         #expect(observation.measurement.settleEvidence == .heardDuringAction)
         await stage.observer.stop()
     }
+
+    @Test("an application still starting, which refused to be listened to, is asked again once it was read")
+    func stillStarting() async throws {
+        let stage = Stage()
+        stage.reader.refuseNextSubscription()
+        try await stage.readBeforeAsking()
+        try #require(stage.reader.observesChanges(of: sums) == true)
+        await stage.announce()
+        await stage.observer.stop()
+    }
+
+    @Test("a reading that outlived its request is not trusted by the next one: nobody listened in between", arguments: [true, false])
+    func outlivedItsRequest(ends: Bool) async throws {
+        let time = SteppedObservationClock()
+        let window = Rect(x: 0, y: 0, width: 400, height: 300)
+        let reader = StagedReader(.init(front: sums, title: "Somas", identity: 1, window: window, isPage: false), clock: time)
+        var configuration = ScreenObserverConfiguration(ownProcessID: -1, frontmostLookupTimeout: .seconds(60))
+        configuration.notificationsEndWait = false
+        configuration.pageScanQuery = nil
+        let observer = ScreenObserver(accessibilityReader: reader, screenSource: FakeScreenSource(), configuration: configuration,
+                                      observationClock: time)
+        await observer.beginActiveObservation(readingAhead: false)
+        #expect(await SignalWait.poll(every: .milliseconds(1)) { reader.listenerCount == 1 })
+        time.after(.milliseconds(20)) { if ends { await observer.endActiveObservation() } }
+        _ = try await time.run { try await observer.currentDetailedObservation() }
+        try await time.run { try await time.sleep(for: .seconds(1)) }
+        await observer.beginActiveObservation(readingAhead: false)
+        try await time.run { try await time.sleep(for: .milliseconds(500)) }
+        await observer.listenBeforeAction()
+        time.after(.milliseconds(28)) {
+            reader.change { $0.value = "7" }
+            reader.announce(.valueChanged)
+            #expect(await SignalWait.poll(every: .milliseconds(1)) { await observer.testingSignalsHeard() > 0 })
+        }
+        let observation = try await time.run { try await observer.reobserveDetailed(after: .press(try! KeyCombo(key: "7"))) }
+        #expect((observation.measurement.settleEvidence == .timeout) == ends)
+        await observer.stop()
+    }
 }

@@ -337,7 +337,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
     private var frameMonitorTask: Task<Void, Never>?
     private var frameMonitorID: UInt64 = 0
     /// One change stream per application the requests touch, only while active.
-    private var accessibilityMonitors: [Int32: (app: AppRef, task: Task<Void, Never>)] = [:]
+    private var accessibilityMonitors: [Int32: (app: AppRef, askedAgain: Bool, task: Task<Void, Never>)] = [:]
     private var activeSince: ContinuousClock.Instant?
     private var nextMonitorID: UInt64 = 0
     private var idleStopTask: Task<Void, Never>?
@@ -1649,9 +1649,11 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         latestObservation = observation
         latestIsControlsOnly = query?.controlsOnly == true
         latestLacksPicture = !wantsPicture && configuration.includeImageInUpdates && screenSource.isCaptureAllowed
-        latestWasListenedTo = listenedTo[observation.update.snapshot.app.pid] != nil
+        let app = observation.update.snapshot.app
+        // The same listening all along: a request that ended during the reading heard nothing after it.
+        latestWasListenedTo = listenedTo[app.pid].map { $0.task == accessibilityMonitors[app.pid]?.task } ?? false
         // The application this request opened or brought forward is listened to from its first reading on.
-        observeChanges(of: observation.update.snapshot.app)
+        observeChanges(of: app, askingAgain: true)
         latestHitTestIndex = hitTestIndex
         latestSnapshotInstant = clock.now
         latestGenerationInvalidated = false
@@ -1862,12 +1864,16 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         }
     }
 
-    private func observeChanges(of app: AppRef) {
-        guard isActive, !stopped, app.pid != configuration.ownProcessID, accessibilityMonitors[app.pid] == nil else {
-            return
+    /// - Parameter askingAgain: once more, where the application refused, as one still starting may.
+    private func observeChanges(of app: AppRef, askingAgain: Bool = false) {
+        guard isActive, !stopped, app.pid != configuration.ownProcessID else { return }
+        let earlier = accessibilityMonitors[app.pid]
+        if let earlier {
+            guard askingAgain, !earlier.askedAgain, accessibilityReader.observesChanges(of: app) == false else { return }
+            earlier.task.cancel()
         }
         let stream = accessibilityReader.changes(for: app)
-        accessibilityMonitors[app.pid] = (app, Task { [weak self] in
+        accessibilityMonitors[app.pid] = (app, earlier != nil, Task { [weak self] in
             for await change in stream {
                 guard !Task.isCancelled else { break }
                 await self?.ingestAccessibilityChange(change)

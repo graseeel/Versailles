@@ -16,6 +16,7 @@ final class StagedReader: AccessibilityReader, @unchecked Sendable {
         var page: ElementSigns?
         var target: ElementSigns?
         var value = "0"
+        var isPage = true
     }
 
     static let questionCost = Duration.milliseconds(2)
@@ -57,7 +58,7 @@ final class StagedReader: AccessibilityReader, @unchecked Sendable {
             elements.append(ScreenElement(id: ElementID(rawValue: "w"), role: .window, rawRole: "AXWindow", title: scene.title,
                                           frame: window, app: front))
             if query.maxDepth > 0 {
-                elements.append(ScreenElement(id: ElementID(rawValue: "page"), role: .group, rawRole: "AXWebArea",
+                elements.append(ScreenElement(id: ElementID(rawValue: "page"), role: .group, rawRole: scene.isPage ? "AXWebArea" : "AXGroup",
                                               frame: window, app: front))
                 elements.append(ScreenElement(id: ElementID(rawValue: "link"), role: .link, rawRole: "AXLink", title: "Vídeo",
                                               frame: Rect(x: 40, y: 80, width: 200, height: 30), actions: ["AXPress"], app: front))

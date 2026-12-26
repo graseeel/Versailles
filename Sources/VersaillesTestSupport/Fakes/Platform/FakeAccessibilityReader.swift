@@ -32,6 +32,8 @@ public final class FakeAccessibilityReader: AccessibilityReader, @unchecked Send
         var selectable: Set<ElementID> = []
         var queries: [AccessibilityQuery] = []
         var announcesChanges: Bool?
+        var refusesNextSubscription = false
+        var refusedLastSubscription = false
         var selections: [ElementID: ElementSelection] = [:]
         var textFields: [ScreenElement]?
         var askedAgain: [ElementID] = []
@@ -106,8 +108,13 @@ public final class FakeAccessibilityReader: AccessibilityReader, @unchecked Send
         state.withValue { $0.announcesChanges = value }
     }
 
+    /// The next subscription is refused, as by an application still starting: it hears nothing.
+    public func refuseNextSubscription() {
+        state.withValue { $0.refusesNextSubscription = true }
+    }
+
     public func observesChanges(of app: AppRef) -> Bool? {
-        state.withValue { $0.announcesChanges }
+        state.withValue { $0.refusedLastSubscription ? false : $0.announcesChanges }
     }
 
     /// What `selection(in:)` answers for `element`; nil by default, as a reader that cannot ask.
@@ -265,6 +272,12 @@ public final class FakeAccessibilityReader: AccessibilityReader, @unchecked Send
     }
 
     public func changes(for app: AppRef?) -> AsyncStream<AccessibilityChange> {
+        let refused = state.withValue { value in
+            value.refusedLastSubscription = value.refusesNextSubscription
+            value.refusesNextSubscription = false
+            return value.refusedLastSubscription
+        }
+        if refused { return AsyncStream.makeStream().stream }
         let base = changeBroadcast.makeStream()
         return AsyncStream(bufferingPolicy: .bufferingNewest(64)) { continuation in
             let task = Task {

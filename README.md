@@ -219,8 +219,8 @@ Windows password or UAC prompts.
   removes sound that comes from the same computer.
 - Not proven on Windows yet: calling it by name, "stop" in the middle of a
   request, reminders and calendar, hearing you over music, and use for days on
-  end. The latest test did not use AI models. It has not been tested on an
-  ordinary Intel or AMD PC, or on Windows 10.
+  end. With AI models, it was tested on requests given as text, not by voice.
+  It has not been tested on an ordinary Intel or AMD PC, or on Windows 10.
 - On Windows, holding the shortcut without speaking sometimes becomes a short
   word, such as "Yeah", and is taken as a request.
 - The MCP server (`versailles-mcp`) is only a placeholder.

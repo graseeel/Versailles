@@ -116,8 +116,9 @@ struct AfterOpeningTests {
     }
 
     @Test("in doubt, the whole wait", arguments: [
-        "page", "pageNotReached", "cutShort", "loading", "saysLoading", "empty", "onlyWindowButtons", "announcesNothing", "neverStops",
-        "sheet", "anotherWindowJustLikeIt", "requestEnds", "requestEndsAndAnotherStarts",
+        "page", "pageNotReached", "cutShort", "unreadable", "loading", "saysLoading", "grows", "empty", "onlyWindowButtons",
+        "onlyFloatingPlayer", "announcesNothing", "neverStops", "sheet", "anotherWindowJustLikeIt", "requestEnds",
+        "requestEndsAndAnotherStarts",
     ], [true, false])
     func inDoubt(why: String, wasRunning: Bool) async throws {
         let stage = Stage { scene in
@@ -125,6 +126,10 @@ struct AfterOpeningTests {
             case "page": scene.isPage = true
             case "pageNotReached": scene.pageFingerprint = 1
             case "cutShort": scene.isCutShort = true
+            case "unreadable": scene.isUnreadable = true
+            case "grows": scene.others = [element(.staticText, "AXStaticText", value: "10 %")]
+            case "onlyFloatingPlayer":
+                (scene.isFilled, scene.others) = (false, [element(.button, "AXButton", subrole: ScreenElement.floatingPlayerSubrole)])
             case "loading": scene.others = [element(.other, "AXProgressIndicator")]
             case "saysLoading": scene.others = [element(.staticText, "AXStaticText", value: "Carregando…")]
             case "empty": scene.isFilled = false
@@ -137,6 +142,7 @@ struct AfterOpeningTests {
         let whileHeld = wasRunning ? 70 : 270
         switch why {
         case "neverStops": for delay in stride(from: 15, to: 440, by: 40) { stage.after(delay) }
+        case "grows": stage.after(whileHeld) { $0.others = [element(.staticText, "AXStaticText", value: "20 %")] }
         case "sheet": stage.after(60, .windowCreated)
         case "anotherWindowJustLikeIt": stage.after(whileHeld, nil) { $0.identity = 2 }
         // What was heard goes with the request: the silence after it says nothing.
@@ -149,12 +155,24 @@ struct AfterOpeningTests {
         default: break
         }
         // In silence, but for the last: what the ceiling is for.
-        stage.after(440, why == "neverStops" ? .treeChanged : nil) { $0.value = "whole" }
+        stage.after(440, why == "neverStops" ? .treeChanged : nil) { ($0.value, $0.isUnreadable) = ("whole", false) }
         let (observation, spent) = try await stage.open(wasRunning: wasRunning)
         #expect(observation.measurement.settleEvidence == .timeout)
         #expect(spent >= .milliseconds(450) && spent < .milliseconds(510), "\(spent)")
-        #expect(why == "empty" || why == "onlyWindowButtons" || shown(observation) == "whole")
+        #expect(!stage.reader.now.isFilled || shown(observation) == "whole")
         #expect(stage.reader.treeCount <= 3)
+    }
+
+    @Test("a reading of another window just like it, gone by the next look, is not taken for its own", arguments: [true, false])
+    func anotherWindowWhileRead(wasRunning: Bool) async throws {
+        let stage = Stage { $0.identity = 1 }
+        let reading = wasRunning ? 0 : 200
+        stage.after(reading + 3, nil) { ($0.identity, $0.value) = (2, "other") }
+        stage.after(reading + 50, nil) { ($0.identity, $0.value) = (1, "half") }
+        let (observation, _) = try await stage.open(wasRunning: wasRunning)
+        #expect(observation.update.snapshot.windowIdentity == 1)
+        #expect(shown(observation) == "half")
+        #expect(stage.reader.treeCount == 2)
     }
 
     @Test("a page is looked through for instructions as it was in the reading that counts, not in one given up", arguments: [true, false])

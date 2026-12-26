@@ -24,6 +24,8 @@ final class StagedReader: AccessibilityReader, @unchecked Sendable {
         /// The reading ran out of time before the end of the window.
         var isCutShort = false
         var pageFingerprint: UInt64?
+        /// The whole window cannot be read, as while it gives its place to another.
+        var isUnreadable = false
         var announces = true
     }
 
@@ -64,7 +66,10 @@ final class StagedReader: AccessibilityReader, @unchecked Sendable {
     func snapshot(_ query: AccessibilityQuery) async throws -> AccessibilitySnapshot {
         let scene = try await ask(query.maxDepth == 0 ? Self.questionCost : Self.treeCost)
         guard let front = scene.front else { throw VersaillesError.unsupported("nobody in front") }
-        if query.maxDepth > 0 { lock.withLock { trees += 1 } }
+        if query.maxDepth > 0 {
+            if scene.isUnreadable { throw VersaillesError.unsupported("no window to read") }
+            lock.withLock { trees += 1 }
+        }
         var elements: [ScreenElement] = []
         if let window = scene.window {
             elements.append(ScreenElement(id: ElementID(rawValue: "w"), role: .window, rawRole: "AXWindow", title: scene.title,

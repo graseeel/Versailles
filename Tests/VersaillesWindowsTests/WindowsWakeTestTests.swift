@@ -62,6 +62,19 @@ private final class WakeTestState: @unchecked Sendable {
         #expect(await page.lines.contains(.button("wake.test", "Testar")))
     }
 
+    @Test func theButtonThatIsOffSaysWhatToTurnOn() async throws {
+        let bench = try Bench(saved: [.quebraGalho()])
+        defer { bench.end() }
+        let state = WakeTestState(), page = makePage(bench, state)
+        state.setSnapshot(WindowsWakeTestSnapshot())
+        await page.show(welcome: false)
+        let off = SettingsLine.row("Testar a voz", "Para testar, ligue “Ouvir quando eu chamar o Versailles”.")
+        #expect(await page.lines.contains(off))
+        #expect(await page.lines.contains(.button("wake.test", "Testar", enabled: false)))
+        await page.take("wake.enabled\t1")
+        #expect(await !page.lines.contains(off))
+    }
+
     @Test func recognizedWordsAndLowVoiceAdviceComeFromTheCommonRule() async throws {
         let bench = try Bench(saved: [.quebraGalho()])
         defer { bench.end() }

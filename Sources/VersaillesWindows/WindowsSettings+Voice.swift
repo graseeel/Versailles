@@ -568,14 +568,14 @@ extension WindowsSettings {
         lines += modelLines(hearing.phase, damaged: hearing.damaged)
         lines += [
             .row(text("Manter a voz sempre pronta", "Keep voice always ready"),
-                 text("Responde mais rápido ao apertar o atalho, mas ocupa cerca de 710 MB de memória o tempo todo. Desligado, a memória volta após 60 segundos sem uso.",
-                      "Responds faster when you press the shortcut, but keeps about 710 MB of memory in use. When off, memory is freed after 60 seconds idle.")),
+                 text("Responde mais rápido ao apertar o atalho, mas a voz ocupa memória o tempo todo. Desligado, a memória volta após 60 segundos sem uso.",
+                      "Responds faster when you press the shortcut, but the voice takes up memory all the time. When off, memory is freed after 60 seconds idle.")),
             .toggle("voice.alwaysReady", VoiceModelResidency.keepVoiceModelLoaded(in: defaults)),
             .row(text("Quem fez estas vozes", "Who made these voices"),
                  text("Parakeet v3: NVIDIA, convertida pelo projeto sherpa-onnx. Fluid Speech Pro: FluidVoice, feita sobre ela.",
                       "Parakeet v3: NVIDIA, converted by the sherpa-onnx project. Fluid Speech Pro: FluidVoice, built on it.")),
             .button("voice.credit", "CC BY 4.0", .link),
-            .note(text("A voz em uso ocupa de 0,8 a 1,2 GB de memória.", "The voice in use takes 0.8 to 1.2 GB of memory.")),
+            .note(voiceMemoryNote),
             .group(text("Voz pela internet", "Voice over the internet")),
         ] + speechLines
         lines += [
@@ -829,12 +829,20 @@ extension WindowsSettings {
         return [.row(""), .status(.bad, WakeSettingsText.unavailable(reason, preferredLanguages: languages, on: .windows))]
     }
 
+    var voiceMemoryNote: String {
+        text("Com a Parakeet v3 em uso, o Versailles ocupa de 700 a 950 MB de memória.",
+             "With Parakeet v3 in use, Versailles takes 700 to 950 MB of memory.")
+    }
+
     private func wakeTestLines(_ settings: WakeSettings) -> [SettingsLine] {
         let snapshot = hearing.wakeTest, test = snapshot.test
         let name = settings.phrases.first ?? "Versailles"
+        let toggle = WakeSettingsText.toggle(preferredLanguages: languages)
+        let hint = settings.isEnabled || snapshot.isTesting || snapshot.canTest
+            ? WakeSettingsText.testHint(isTesting: snapshot.isTesting, name: name, preferredLanguages: languages)
+            : text("Para testar, ligue “\(toggle)”.", "To test it, turn on “\(toggle)”.")
         var lines: [SettingsLine] = [
-            .row(WakeSettingsText.testTitle(preferredLanguages: languages),
-                 WakeSettingsText.testHint(isTesting: snapshot.isTesting, name: name, preferredLanguages: languages)),
+            .row(WakeSettingsText.testTitle(preferredLanguages: languages), hint),
             .button("wake.test", WakeSettingsText.testButton(isTesting: snapshot.isTesting, preferredLanguages: languages),
                     enabled: snapshot.isTesting || snapshot.canTest),
         ]

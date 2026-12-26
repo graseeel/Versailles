@@ -174,14 +174,15 @@ extension SettingsLine {
             let editsVoiceProvider = ["speech.enabled", "speech.model", "tts.enabled", "tts.model", "tts.voice"].contains(id)
             let lhs = editsVoiceProvider ? linesOutsideProviders(before) : before
             let rhs = editsVoiceProvider ? linesOutsideProviders(after) : after
-            // There is something to restore now, and "Enviar ou publicar" holds the line below it: `WindowsConfirmationsPageTests`.
+            // There is something to restore now, "Enviar ou publicar" holds the line below it: `WindowsConfirmationsPageTests`,
+            // and the test of the name no longer asks for its switch: `WindowsWakeTestTests`.
             if id == "words" {
                 let withoutWord = rhs.filter { $0 != .row(value) && $0.id != "words.remove:\(value)" }
                 let onlyWords = zip(lhs, withoutWord).allSatisfy { $0 == $1 || $0.id == "words" }
                 #expect(lhs.count == withoutWord.count && onlyWords, "\(id)")
             } else {
                 let isAlone = zip(lhs, rhs).allSatisfy { $0 == $1 || [id, "confirm.restore", "privacy.report", "privacy.log.delete"].contains($0.id) }
-                #expect(lhs.count == rhs.count && (isAlone || id == "confirm.sendOrPublish"), "\(id)")
+                #expect(lhs.count == rhs.count && (isAlone || ["confirm.sendOrPublish", "wake.enabled"].contains(id)), "\(id)")
             }
             if case let .toggle(_, on, _) = line { await bench.settings.take("\(id)\t\(on ? "1" : "0")") }
         }

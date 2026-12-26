@@ -794,7 +794,7 @@ extension WindowsSettings {
                     lines.append(.note(reason))
                 }
                 lines += [.group(text("Voz neste computador", "Voice on this computer"))] + modelLines(hearing.phase, damaged: hearing.damaged)
-                lines.append(.note(text("A voz em uso ocupa de 0,8 a 1,2 GB de memória.", "The voice in use takes 0.8 to 1.2 GB of memory.")))
+                lines.append(.note(voiceMemoryNote))
             } else {
                 // Decision 1: below 5.5 GiB on Windows, explain why in one sentence; allow cloud voice if enabled, else skip.
                 let reason = lowMemoryReason ?? text(

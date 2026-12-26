@@ -44,6 +44,18 @@ struct WindowsReportSettingsTests {
         return (bench, log, trace)
     }
 
+    @Test(arguments: [true, false]) func privacyPageNamesOnlyTheButtonsTheReportHas(_ canSend: Bool) async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let endpoint = URL(string: "https://reports.example.test/failures")!
+        let sender = try canSend ? HTTPFailureReportSender(endpoint: endpoint, transport: MockHTTPTransport()) : nil
+        let (bench, _, _) = try makeBench(directory: directory, sender: sender)
+        defer { bench.end() }
+        let words = SettingsLine.encode(await bench.settings.privacyPage)
+        #expect(words.contains("Veja tudo antes de copiar, salvar ou enviar.") == canSend)
+        #expect(words.contains("Veja tudo antes de copiar ou salvar.") == !canSend)
+    }
+
     @Test func deleteAndTurnOffRemoveAllFourLogFilesAndKeepUnrelated() async throws {
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

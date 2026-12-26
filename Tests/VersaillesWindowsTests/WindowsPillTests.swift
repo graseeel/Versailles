@@ -214,7 +214,7 @@ extension WindowsPillTests {
     @Test func thePillSaysInPlainWordsWhatIsBeingDone() async throws {
         let host = WindowsUIHost(languages: ["pt-BR"])
         defer { host.stop() }
-        let session = WindowsSessionAssembly(uiHost: host)
+        let session = WindowsSessionAssembly(uiHost: host, voicesFolder: folderWithNoVoices())
         await session.overlay.show(state: .acting, detail: #"open "Notepad""#)
         let said = await ShownPill.says { $0.contains("Notepad") }
         #expect(said == "Agindo\n" + appText("Abrindo Notepad", "Opening Notepad"))

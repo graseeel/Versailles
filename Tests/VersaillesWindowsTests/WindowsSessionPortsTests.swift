@@ -21,7 +21,12 @@ struct WindowsSessionPortsTests {
     }
 
     @Test func aSessionHasWhatTheCodeConnects() async throws {
-        let bench = try await SessionBench([.jev(), .anthropic()]), session = await bench.assembly.makeSession()
+        let bench = try await SessionBench([.jev(), .anthropic()])
+        // What hears "para" is connected only where there is a voice model, and whether this computer has one is not the test's.
+        var hooks = WindowsSessionAssembly.TestHooks()
+        hooks.stopRecognizer = WindowsOnDeviceParakeetProvider(inference: HearsOnly(text: ""))
+        bench.assembly.use(hooks)
+        let session = await bench.assembly.makeSession()
         let dependencies = try #require(find(SessionCoordinator.Dependencies.self, in: session))
         let engine = try #require(find(TurnRouterEngine.self, in: dependencies.router))
         let voice = try #require(find(VoicePipeline.Dependencies.self, in: dependencies.voice))

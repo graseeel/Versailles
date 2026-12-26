@@ -59,7 +59,7 @@ struct WindowsEarlyCallTests {
 
     /// The stop of that pill, through the app: the call that comes to open is turned down.
     @Test(.timeLimit(.minutes(1))) @MainActor func stoppingItTurnsDownTheCall() async throws {
-        let assembly = WindowsSessionAssembly(secrets: InMemorySecretStore())
+        let assembly = WindowsSessionAssembly(secrets: InMemorySecretStore(), voicesFolder: folderWithNoVoices())
         assembly.applyWakeNow(WakeSettings(isEnabled: false))
         let controller = try #require(assembly.wakeOnMainForTest.controller)
         controller.callHeard("abra a calculadora")

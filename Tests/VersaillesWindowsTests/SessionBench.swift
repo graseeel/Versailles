@@ -13,6 +13,15 @@ func folderWithNoVoices() -> URL {
     FileManager.default.temporaryDirectory.appendingPathComponent("versailles-win-tests-\(UUID().uuidString)", isDirectory: true)
 }
 
+extension WindowsSessionAssembly {
+    /// The app ends, and with it the process, a moment before the listening after a request closes its microphone. A test goes on: it waits
+    /// for that, however busy the main actor is, before it lets the recording go.
+    func stopAndClose() async {
+        await stop()
+        while await !wakeStateForTest().idle, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+}
+
 /// A session put together as the app does, with settings of its own in a temporary folder. Nobody is really asked.
 final class SessionBench {
     private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("versailles-win-tests-\(UUID().uuidString)", isDirectory: true)
@@ -45,7 +54,7 @@ final class SessionBench {
     private static func open(store: ConfigurationStore, secrets: any SecretStore, transport: any HTTPTransport,
                              presence: (@MainActor @Sendable () -> SessionPresence)? = nil) async throws
         -> (assembly: WindowsSessionAssembly, router: InvokedRouter) {
-        let assembly = WindowsSessionAssembly(secrets: secrets, transport: transport, configurationStore: store, presence: presence)
+        let assembly = WindowsSessionAssembly(secrets: secrets, transport: transport, configurationStore: store, voicesFolder: folderWithNoVoices(), presence: presence)
         let router = try #require(await assembly.makeRouter(registry: assembly.buildRegistry()) as? InvokedRouter)
         return (assembly, router)
     }

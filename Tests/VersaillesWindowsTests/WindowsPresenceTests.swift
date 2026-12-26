@@ -158,7 +158,7 @@ struct WindowsPresenceTests {
         let assembly = WindowsSessionAssembly(
             secrets: InMemorySecretStore(),
             microphone: WindowsAudioInput(device: device.opened),
-            presence: { harness.makePresence() }
+            voicesFolder: folderWithNoVoices(), presence: { harness.makePresence() }
         )
         await assembly.start()
         defer { Task { await assembly.stop() } }

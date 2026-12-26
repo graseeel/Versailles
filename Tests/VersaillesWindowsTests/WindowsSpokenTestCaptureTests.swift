@@ -62,7 +62,7 @@ private struct CaptureBench {
         assembly = WindowsSessionAssembly(
             secrets: InMemorySecretStore(),
             configurationStore: ConfigurationStore(fileURL: folder.appendingPathComponent("providers.json")),
-            microphone: input
+            microphone: input, voicesFolder: folderWithNoVoices()
         )
         var hooks = WindowsSessionAssembly.TestHooks()
         hooks.recognizer = recognizer

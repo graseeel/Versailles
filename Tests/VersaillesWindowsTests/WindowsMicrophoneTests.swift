@@ -192,7 +192,7 @@ struct WindowsMicrophoneTests {
 
     /// The key, the sound and what joins one microphone to the next: it was the time of day, which Windows sets right now and then.
     @Test func theAppHasOneClock() throws {
-        let assembly = WindowsSessionAssembly()
+        let assembly = WindowsSessionAssembly(voicesFolder: folderWithNoVoices())
         let before = WindowsAudioInput.hostTimeNanos()
         assembly.tail.endAtTheRelease()
         #expect(try (before...WindowsAudioInput.hostTimeNanos()).contains(#require(assembly.tail.releasedAt)))
@@ -298,7 +298,7 @@ struct WindowsMicrophoneTests {
         await #expect(throws: VersaillesError.system(operation: "audio.input", code: WindowsAudioInput.noSoundErrorCode)) {
             for try await _ in stream {}
         }
-        let assembly = WindowsSessionAssembly()
+        let assembly = WindowsSessionAssembly(voicesFolder: folderWithNoVoices())
         let msg = assembly.describeVoiceFailure(
             VersaillesError.system(operation: "audio.input", code: WindowsAudioInput.noSoundErrorCode),
             preferredLanguages: ["pt-BR"]
@@ -323,7 +323,7 @@ struct WindowsMicrophoneTests {
                                         noMicrophone: code == Int32(VERSAILLES_WIN_AUDIO_ERR_NO_DEVICE))
             }
         )
-        let assembly = WindowsSessionAssembly(secrets: InMemorySecretStore(), microphone: input)
+        let assembly = WindowsSessionAssembly(secrets: InMemorySecretStore(), microphone: input, voicesFolder: folderWithNoVoices())
         let recognizer = FakeSpeechToText(script: [])
         let pipeline = VoicePipeline(dependencies: .init(audioInput: input, speechToText: recognizer))
         let eventBus = EventBus()
@@ -479,7 +479,7 @@ struct WindowsMicrophoneTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let device = FakeWindowsMicrophone()
-        let assembly = WindowsSessionAssembly(secrets: InMemorySecretStore(), microphone: WindowsAudioInput(device: device.opened))
+        let assembly = WindowsSessionAssembly(secrets: InMemorySecretStore(), microphone: WindowsAudioInput(device: device.opened), voicesFolder: folderWithNoVoices())
         let memory = MicrophoneVoiceMemory(defaults: defaults, microphone: { "microfone-de-teste" })
         let now = Date()
         let recognizer = FakeSpeechToText(script: [.init(id: UUID(), text: "teste", isFinal: true, locale: "pt-BR",
@@ -511,7 +511,7 @@ struct WindowsMicrophoneTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let recording = AgentTestWAV(samples: Array(repeating: 8_000, count: 6_400))
-        let assembly = WindowsSessionAssembly(secrets: InMemorySecretStore(), microphone: AgentTestAudioInput(recording: recording))
+        let assembly = WindowsSessionAssembly(secrets: InMemorySecretStore(), microphone: AgentTestAudioInput(recording: recording), voicesFolder: folderWithNoVoices())
         let memory = MicrophoneVoiceMemory(defaults: defaults, microphone: { "microfone-de-teste" })
         let now = Date()
         var hooks = WindowsSessionAssembly.TestHooks()

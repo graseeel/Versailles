@@ -183,7 +183,7 @@ import WinSDK
         try welcome.save(state)
         let assembly = WindowsSessionAssembly(
             secrets: InMemorySecretStore(),
-            configurationStore: ConfigurationStore(fileURL: folder.appendingPathComponent("providers.json")), historySites: sites)
+            configurationStore: ConfigurationStore(fileURL: folder.appendingPathComponent("providers.json")), voicesFolder: folderWithNoVoices(), historySites: sites)
 
         _ = assembly.namedApplications()
         await sites.rebuild()

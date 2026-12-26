@@ -226,7 +226,7 @@ struct WindowsBargeInRecordingTests {
 
         func end() async {
             await session.stop()
-            await assembly.stop()
+            await assembly.stopAndClose()
             clock.letGo()
             try? FileManager.default.removeItem(at: folder)
         }

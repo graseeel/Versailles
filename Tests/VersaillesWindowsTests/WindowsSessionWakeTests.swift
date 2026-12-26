@@ -129,7 +129,7 @@ struct WindowsSessionWakeTests {
         assembly.applyWakeNow(WakeSettings(isEnabled: false, followUpEnabled: false))
         await waitWhile { !assembly.wakeStateForTest().idle }
         #expect(assembly.wakeStateForTest().idle)
-        await assembly.stop()
+        await assembly.stopAndClose()
         await recording.stop()
     }
 

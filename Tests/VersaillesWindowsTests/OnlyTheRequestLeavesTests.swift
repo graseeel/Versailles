@@ -172,7 +172,7 @@ struct OnlyTheRequestLeavesTests {
         await talking.value
         #expect(internet.sent == 1, "the request, and nothing after it")
         #expect(assembly.wakeStateForTest().idle, "and nobody listens any more")
-        await assembly.stop()
+        await assembly.stopAndClose()
         await recording.stop()
     }
 

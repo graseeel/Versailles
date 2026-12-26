@@ -5,7 +5,7 @@ import VersaillesProviders
 @testable import VersaillesRuntime
 
 /// A stream the test feeds one element at a time: ``send(_:)`` returns once the consumer is done with it.
-private final class PacedStream<Element: Sendable>: @unchecked Sendable {
+final class PacedStream<Element: Sendable>: @unchecked Sendable {
     private struct State {
         var element: Element?
         var consumer: CheckedContinuation<Element?, Never>?
@@ -62,7 +62,7 @@ private func eventually(_ condition: () async -> Bool) async -> Bool {
     return await condition()
 }
 
-private final class RoomMicrophone: WakeAudioSource, @unchecked Sendable {
+final class RoomMicrophone: WakeAudioSource, @unchecked Sendable {
     let current = Box<PacedStream<WakeAudioFrame>?>(nil)
     func startWakeListening() async throws -> AsyncStream<WakeAudioFrame> {
         let paced = PacedStream<WakeAudioFrame>()
@@ -75,7 +75,7 @@ private final class RoomMicrophone: WakeAudioSource, @unchecked Sendable {
     }
 }
 
-private final class RoomSession: SpeechToTextSession, @unchecked Sendable {
+final class RoomSession: SpeechToTextSession, @unchecked Sendable {
     /// When the first audio it was given begins: the pre-roll is part of it.
     let hearsFrom = Box<Duration?>(nil)
     let heardUntil = Box(Duration.zero)
@@ -101,7 +101,7 @@ private final class RoomSession: SpeechToTextSession, @unchecked Sendable {
     }
 }
 
-private final class RoomRecognizer: WakeRecognizer, @unchecked Sendable {
+final class RoomRecognizer: WakeRecognizer, @unchecked Sendable {
     let isOnDevice = true
     let sessions = Box<[RoomSession]>([])
     func makeWakeSession(locale: String, format: AudioFormat, contextualPhrases: [String]) async throws -> any SpeechToTextSession {
@@ -113,7 +113,7 @@ private final class RoomRecognizer: WakeRecognizer, @unchecked Sendable {
 
 /// A room with a sound that does not stop and somebody in it: the real listener, a microphone and a recognizer that hear
 /// the same words, and time by hand.
-private final class Room {
+final class Room {
     static let step = Duration.milliseconds(80)
     /// Apple's recognizer writes in blocks: the first after two of these, then one at a time (measured with real audio).
     static let block = Duration.milliseconds(960)
@@ -129,15 +129,19 @@ private final class Room {
     let voice: Float
     var words: [Word] = []
     private(set) var openedAt: Duration?
+    private var frames: [WakeAudioFrame] = []
 
-    init(voice: Float, sound: @escaping (Duration) -> Float) {
+    /// `window`: whether the listening goes on after a request without the name.
+    init(voice: Float, window: Bool = true, soundPlaying: (@Sendable () async -> Bool?)? = nil,
+         mayRunAtAPause: (@Sendable (String) -> Bool)? = nil, sound: @escaping (Duration) -> Float) {
         self.voice = voice
         self.sound = sound
         listener = WakeListener(
-            settings: WakeSettings(isEnabled: true, phrases: ["Versailles", "Oi Versailles"], preferredLanguages: ["pt-BR"]),
+            settings: WakeSettings(isEnabled: true, phrases: ["Versailles", "Oi Versailles"], followUpEnabled: window,
+                                   preferredLanguages: ["pt-BR"]),
             audio: microphone, recognizer: recognizer, handler: handler, locale: "pt-BR",
-            configuration: WakeListenerConfiguration(tickInterval: nil), clock: clock,
-            onRefusal: { [refusals] refusal in refusals.update { $0.append(refusal) } },
+            configuration: WakeListenerConfiguration(tickInterval: nil), clock: clock, soundPlaying: soundPlaying,
+            onRefusal: { [refusals] refusal in refusals.update { $0.append(refusal) } }, mayRunAtAPause: mayRunAtAPause,
             onReport: { [reports] report in reports.update { $0.append(report) } })
     }
 
@@ -157,14 +161,16 @@ private final class Room {
         }
     }
 
-    /// Says `sentence` from `start`, a word after the other; "…" is a pause of 600 ms and "·" one of 350 ms. Returns when it ends.
+    /// Says `sentence` from `start`, a word after the other; "…" is a pause of 600 ms, "·" one of 350 ms and "300" one of that many.
+    /// `pace`: how much longer each word takes. Returns when it ends.
     @discardableResult
-    func say(_ sentence: String, at start: Duration, loudness: Float = 1) -> Duration {
+    func say(_ sentence: String, at start: Duration, loudness: Float = 1, pace: Double = 1) -> Duration {
         var at = start
         for word in sentence.split(separator: " ").map(String.init) {
             if word == "…" { at += .milliseconds(600); continue }
             if word == "·" { at += .milliseconds(350); continue }
-            let end = at + .milliseconds(max(200, word.count * 75))
+            if let pause = Int(word) { at += .milliseconds(pause - 40); continue }
+            let end = at + .milliseconds(max(200, word.count * 75)) * pace
             words.append(Word(text: word, from: at, to: end, loudness: loudness))
             at = end + .milliseconds(40)
         }
@@ -198,13 +204,9 @@ private final class Room {
     func run(until end: Duration) async {
         var steps = 0
         while time.value < end, openedAt == nil {
-            time.update { $0 += Self.step }
-            clock.advance(by: Self.step)
-            // The time of a buffer is when it ends.
-            let chunk = AudioChunk(format: AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16),
-                                   data: Data(count: 2_560), hostTimeNanos: UInt64(time.value / .nanoseconds(1)))
-            await microphone.current.value?.send(WakeAudioFrame(chunk: chunk, level: level(at: time.value)))
-            await hear()
+            let frame = nextFrame()
+            await microphone.current.value?.send(frame)
+            await hear(at: time.value)
             steps += 1
             if steps.isMultiple(of: 2) { await listener.tick() }
             // The call is on its way to the app: time waits for it.
@@ -213,17 +215,61 @@ private final class Room {
         }
     }
 
-    private func hear() async {
+    private func nextFrame() -> WakeAudioFrame {
+        time.update { $0 += Self.step }
+        clock.advance(by: Self.step)
+        // The time of a buffer is when it ends, rounded as a real clock rounds it: up in one, down in the next.
+        let rounded = UInt64(Int(time.value / Self.step) % 2)
+        let chunk = AudioChunk(format: AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16),
+                               data: Data(count: 2_560), hostTimeNanos: UInt64(time.value / .nanoseconds(1)) + rounded)
+        return WakeAudioFrame(chunk: chunk, level: level(at: time.value))
+    }
+
+    /// Lets time pass until `end` as in the app: each call runs for `request`, and the listening comes back with all that was heard
+    /// since its last word, as `MicrophoneTail` keeps it. `isTaken`: whether the app does what it is asked.
+    func live(until end: Duration, request: Duration = .milliseconds(480), isTaken: Bool = true) async -> [(call: WakeActivation, at: Duration)] {
+        var calls: [(call: WakeActivation, at: Duration)] = [], steps = 0
+        while time.value < end {
+            let frame = nextFrame()
+            if await listener.state == .busy {
+                frames.append(frame)
+                guard let last = calls.last, time.value - last.at >= request else { continue }
+                if isTaken { await listener.requestFinished() } else { await listener.requestDismissed() }
+                await listener.settle()
+                _ = await eventually { self.microphone.current.value != nil }
+                let missed = frames
+                frames = []
+                for var frame in missed {
+                    let at = Duration.nanoseconds(Int64(frame.chunk.hostTimeNanos))
+                    frame.age = max(.zero, time.value - at)
+                    await microphone.current.value?.send(frame)
+                    await hear(at: at)
+                }
+            } else {
+                await microphone.current.value?.send(frame)
+                await hear(at: time.value)
+            }
+            steps += 1
+            if steps.isMultiple(of: 2) { await listener.tick() }
+            guard await listener.state == .busy else { continue }
+            _ = await eventually { self.handler.activations.value.count > calls.count }
+            if let call = handler.activations.value.last { calls.append((call, time.value)) }
+            await listener.settle()
+        }
+        return calls
+    }
+
+    private func hear(at now: Duration) async {
         guard await listener.state == .recognizing else { return }
         _ = await eventually { self.recognizer.sessions.value.last?.isOver.value == false }
         guard let session = recognizer.sessions.value.last, !session.isOver.value else { return }
         // Given all the audio up to now, or time by hand would run ahead of it.
-        _ = await eventually { session.heardUntil.value >= self.time.value || session.isFinishing.value || session.isOver.value }
+        _ = await eventually { session.heardUntil.value >= now || session.isFinishing.value || session.isOver.value }
         guard let hearsFrom = session.hearsFrom.value else { return }
         let isFinal = session.isFinishing.value
-        let blocks = Int((time.value - hearsFrom) / Self.block)
+        let blocks = Int((now - hearsFrom) / Self.block)
         guard isFinal || blocks >= 2 else { return }
-        let written = isFinal ? time.value : hearsFrom + Self.block * blocks
+        let written = isFinal ? now : hearsFrom + Self.block * blocks
         let heard = words.filter { $0.from >= hearsFrom && $0.to <= written }.map(\.text).joined(separator: " ")
         guard !heard.isEmpty, isFinal || heard != session.lastText else { return }
         session.lastText = heard

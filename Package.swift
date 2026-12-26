@@ -157,6 +157,7 @@ let sharedTests: [String] = [
     "VersaillesMacTests/Wake/MentionOfTheVoiceTestTests.swift",
     "VersaillesMacTests/Wake/NameInTheSoundCallTests.swift",
     "VersaillesMacTests/Wake/OrderWithItsTargetTests.swift",
+    "VersaillesMacTests/Wake/RestOfTheSentenceTests.swift",
     "VersaillesMacTests/Wake/SecondReaderTests.swift",
     "VersaillesMacTests/Wake/VideoInTheOpenWindowTests.swift",
     "VersaillesMacTests/Wake/WakeControllerTests.swift",

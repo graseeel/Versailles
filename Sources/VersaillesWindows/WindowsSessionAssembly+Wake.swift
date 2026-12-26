@@ -240,6 +240,11 @@ extension WindowsSessionAssembly {
                                              locale: WakeSettings.recognizerLocale())
             },
             nameSound: SoundOfTheName.inTheApp(),
+            requestAtAPause: { [weak self] in
+                guard let self, let fastPath = self.stateLock.withLock({ self.fastPath }) else { return nil }
+                return RequestAtAPause(fastPath: fastPath, applicationNames: { [catalog = self.catalog] in catalog.snapshot().map(\.displayName) },
+                                       locale: WakeSettings.recognizerLocale())
+            },
             clock: clock,
             closesMicrophoneFirst: UserDefaults.standard.bool(forKey: WakeController.closesMicrophoneFirstKey),
             tail: tail,
@@ -501,8 +506,11 @@ extension WindowsSessionAssembly {
                 isJudgedRequest: call.isJudgedRequest, wordTimes: call.wordTimes)
             transcript.measured = call.measured
             transcript.goesOn = call.goesOn
+            transcript.continuesLastAction = call.continuesLastAction
             uiHost?.hideInvocation()
             await session.runTurn(transcript: transcript)
+            let hasOpened = await session.lastTurnDid.hasOpened
+            wakeOnMain.controller?.lastRequestOpened = hasOpened
             // "Para" ends "Which one?" too. With nothing running to stop, the window goes on.
             let stops = StopPhrases.stopsTheAssistant(request)
             if stops {

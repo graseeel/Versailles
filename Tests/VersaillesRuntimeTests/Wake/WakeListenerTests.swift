@@ -69,12 +69,14 @@ final class FakeWakeAudio: WakeAudioSource, @unchecked Sendable {
 
     var isOpen: Bool { frames.value != nil }
 
-    /// 20 ms of audio at `level`, which ended at `time`; the first byte marks the buffer.
+    /// 20 ms of audio at `level`, which ended at `time`, `age` ago; the first byte marks the buffer.
     @discardableResult
-    func send(level: Float, marker: UInt8 = 0, at time: UInt64 = 0) -> Bool {
+    func send(level: Float, marker: UInt8 = 0, at time: UInt64 = 0, age: Duration = .zero) -> Bool {
         guard let frames = frames.value else { return false }
         let chunk = AudioChunk(format: format16k, data: Data(repeating: marker, count: 640), hostTimeNanos: time)
-        frames.give(WakeAudioFrame(chunk: chunk, level: level))
+        var frame = WakeAudioFrame(chunk: chunk, level: level)
+        frame.age = age
+        frames.give(frame)
         return true
     }
 
@@ -85,17 +87,25 @@ final class FakeWakeSession: SpeechToTextSession, @unchecked Sendable {
     let appended = Box<[AudioChunk]>([])
     let finished = Box(false)
     let cancelled = Box(false)
+    /// It closes its input and goes away only when this is false.
+    let isSlow = Box(false)
     let transcripts: AsyncThrowingStream<Transcript, Error>
     private let texts = WatchedStream<Transcript>()
 
     init() { transcripts = AsyncThrowingStream(unfolding: { [texts] in await texts.next() }) }
 
     func append(_ chunk: AudioChunk) async throws { appended.update { $0.append(chunk) } }
-    func finishInput() async throws { finished.value = true }
+    func finishInput() async throws {
+        finished.value = true
+        await untilItIsQuick()
+    }
     func cancel() async {
         cancelled.value = true
         texts.finish()
+        await untilItIsQuick()
     }
+    /// As a real one, it takes its time also when whoever waits was cancelled.
+    private func untilItIsQuick() async { if isSlow.value { await Task { [isSlow] in _ = await SignalWait.poll { !isSlow.value } }.value } }
 
     func say(_ text: String, isFinal: Bool, wordTimes: [UInt64]? = nil) {
         let now = Date()

@@ -80,6 +80,8 @@ final class AppComposition {
     private lazy var conversationEnd = ConversationEnd(of: assembly.recentRequest.conversation)
     /// The open invocation was called by voice, and whether a request came of it.
     private var calledByVoice = false
+    /// For the rest of a sentence whose start ran at a pause.
+    private var lastTurnDid: SessionCoordinator.TurnDone?
     private var requestMade = false
     /// The last opening was the setup's spoken test (`SpokenTest`).
     private var practice = false
@@ -409,6 +411,11 @@ final class AppComposition {
             isOrder: isAnOrderHeardWrong,
             actsAtOnce: isDoneAtOnce,
             nameSound: SoundOfTheName.inTheApp(),
+            requestAtAPause: { [installedApplications] in
+                RequestAtAPause(fastPath: RoutingServices(registry: ProviderRegistry(), applications: installedApplications).fastPath,
+                                applicationNames: { installedApplications.snapshot().map(\.displayName) },
+                                locale: WakeSettings.recognizerLocale())
+            },
             closesMicrophoneFirst: UserDefaults.standard.bool(forKey: WakeController.closesMicrophoneFirstKey),
             tail: assembly.tail,
             knownVoiceLevel: { MicrophoneVoiceMemory().level }), presence: wakePresence)
@@ -657,6 +664,7 @@ final class AppComposition {
                     synthesis: synthesis ?? AppleTextToSpeechProvider(), silent: model.silent || voiceTest != nil,
                     events: events, answerShortcut: answerShortcut)
                 currentToStop = current
+                if activation?.continuesLastAction == true, let lastTurnDid { await current.goesOn(with: lastTurnDid) }
                 if let voiceTest { await observe(current, events: events, for: voiceTest) }
                 guard let pipeline = await current.invocationVoicePipeline else {
                     ShortcutTrace.log("invocation stopped: session has no voice pipeline", level: .error)
@@ -668,7 +676,8 @@ final class AppComposition {
                 if let heard {
                     voice = HeardVoice(request: heard, origin: activation?.origin ?? .shortcut, locale: WakeSettings.recognizerLocale(),
                                        soundWhileSaid: activation?.soundWhileSaid, isJudgedRequest: activation?.isJudgedRequest ?? false,
-                                       measured: activation?.measured, goesOn: activation?.goesOn)
+                                       measured: activation?.measured, goesOn: activation?.goesOn,
+                                       continuesLastAction: activation?.continuesLastAction ?? false)
                 } else {
                     // The panel opened because the person called: what it hears is a request, not side conversation.
                     // Called only by the sound of the name, it has the authority of the open window.
@@ -1229,6 +1238,8 @@ final class AppComposition {
         stoppingSession = current
         defer { if stoppingSession === current { stoppingSession = nil } }
         await answering?.settle()
+        lastTurnDid = await current.lastTurnDid
+        wake?.lastRequestOpened = lastTurnDid?.hasOpened == true
         await current.stop()
         guard session === current else { return }
         // The pill keeps the error on screen; its own close calls back here. The shortcut then only closes it:

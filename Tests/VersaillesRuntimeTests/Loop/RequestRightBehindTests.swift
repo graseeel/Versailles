@@ -117,4 +117,37 @@ struct RequestRightBehindTests {
         #expect(await router.routedContexts.last?.history.count == (continues ? 1 : 0))
         await harness.coordinator.stop()
     }
+
+    @Test("a turn tells whether its app opened", arguments: [ActionOutcome.success, .failed(reason: "não veio para a frente")])
+    func whetherItOpened(outcome: ActionOutcome) async {
+        let step = LoopTestFixtures.step(.openApplication(name: "Notas"), origin: .fastPath)
+        let harness = LoopTestHarness(observer: FakeObserver(), router: FakeTurnRouter { _, _ in .local(steps: [step], spokenReply: nil) },
+                                      executor: FakeStepExecutor { step in
+            ActionExecutionResult(step: step, outcome: outcome, duration: .zero, effectApplied: outcome == .success)
+        })
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("abre o Notas"))
+        #expect(await harness.coordinator.lastTurnDid.hasOpened == (outcome == .success))
+        await harness.coordinator.stop()
+    }
+
+    /// On the Mac each call by name has a session of its own.
+    @Test(arguments: [true, false])
+    func noSessionDoesAgainWhatTheOneBeforeDid(isTold: Bool) async throws {
+        let step = LoopTestFixtures.step(Self.pause, origin: .fastPath), journal = ActionJournal()
+        func session() -> LoopTestHarness {
+            LoopTestHarness(observer: FakeObserver(), router: FakeTurnRouter { _, _ in .local(steps: [step], spokenReply: nil) }, executor: FakeStepExecutor { step in
+                ActionExecutionResult(step: step, outcome: .success, duration: .zero, effectApplied: true)
+            }, journal: journal)
+        }
+        let first = session(), second = session()
+        await first.coordinator.runTurn(transcript: LoopTestFixtures.transcript("pausa a música"))
+        let done = await first.coordinator.lastTurnDid
+        await first.coordinator.stop()
+        var whole = LoopTestFixtures.transcript("pausa a música quando acabar")
+        whole.continuesLastAction = true
+        if isTold { await second.coordinator.goesOn(with: done) }
+        await second.coordinator.runTurn(transcript: whole)
+        #expect(await second.executor.executedSteps.count == (isTold ? 0 : 1))
+        await second.coordinator.stop()
+    }
 }

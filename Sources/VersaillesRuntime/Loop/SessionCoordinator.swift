@@ -628,6 +628,15 @@ public actor SessionCoordinator {
     private var turnStepsDoneWhileSpeaking: [Action] = []
     /// The local steps this turn did.
     private var turnLocalSteps: [Action] = []
+
+    /// What a turn did, for the session that goes on with it (`Transcript.continuesLastAction`): on the Mac each call has its own.
+    public struct TurnDone: Sendable {
+        fileprivate var steps: [Action], baseline: UUID?
+        public var hasOpened: Bool { steps.contains { if case .openApplication = $0 { true } else { false } } }
+    }
+    public var lastTurnDid: TurnDone { TurnDone(steps: turnLocalSteps, baseline: turnJournalBaseline) }
+    public func goesOn(with turn: TurnDone) { (turnLocalSteps, turnJournalBaseline) = (turn.steps, turn.baseline) }
+
     /// M8: the kind of new item the turn's request asks for, when it asks for one (`NewItemRequest.requestedKind`).
     private var turnRequestedNewItem: NewItemKind?
     /// M8: a step of this turn sent Cmd+N (the request's own or the planner's) and it went through.

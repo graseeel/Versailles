@@ -213,7 +213,7 @@ struct UnwrittenNameTests {
             case .voiceRose(let rise):
                 rises += 1
                 _ = machine.handle(.voiceRose(rise))
-            case nil: break
+            case .voicePaused, .voiceWentOn, nil: break
             }
             if !isTold, case .recognizing = machine.state {
                 isTold = true

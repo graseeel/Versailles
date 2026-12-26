@@ -724,6 +724,16 @@ public struct LiveSpeechCoordinator: Sendable {
         return requests
     }
 
+    /// The requests in `partial`, after which the person paused.
+    mutating func atThePause(_ partial: Transcript) -> [LiveSpeechRequest] {
+        var partial = partial
+        partial.endsSegment = true
+        return ingest(partial) + poll()
+    }
+
+    /// Every word of the last partial was handed over.
+    var hasReadEverything: Bool { segmenter.consumedWords.count == LiveSpeechTokens(lastPartial).words.count }
+
     private func date(of instant: ContinuousClock.Instant) -> Date {
         start.date.addingTimeInterval(start.instant.duration(to: instant) / .seconds(1))
     }
@@ -1266,8 +1276,12 @@ public struct LiveSpeechCoordinator: Sendable {
         // A clause turn the local path never understood: the final cutting it longer asks for something else
         // ("take me to X" ran, the final says "take me to the news site").
         if clause.action == nil, clause.intent == nil, finalEnd > sameLength { return nil }
-        let differing = zip(words[start..<sameLength], clause.segment.words).filter { $0 != $1 }.count
-        return differing <= 1 ? sameLength : nil
+        let differing = zip(words[start..<sameLength], clause.segment.words).filter { $0 != $1 }.map(\.0)
+        // Nor is it misheard when it denies ("don't" is two words here), or asks for another action.
+        let isAnotherRequest = differing.contains {
+            $0 == "don" || WithheldRequestData.negations.contains($0) || LiveSpeechSegmenter.actionVerbs.contains($0)
+        }
+        return differing.count <= 1 && !isAnotherRequest ? sameLength : nil
     }
 
     /// What already ran, in the person's terms, then why nothing more runs.

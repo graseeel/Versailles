@@ -147,8 +147,8 @@ final class WindowsWakeState {
         await controller.settled()
     }
 
-    /// Words said in a window that was turned off while they were on their way are nobody's.
-    func isLate(_ call: WakeActivation) -> Bool { call.source == .followUp && !chosen.followUpEnabled }
+    /// Words said in a window that was turned off while they were on their way are nobody's. The rest of a call by name needs no window.
+    func isLate(_ call: WakeActivation) -> Bool { call.source == .followUp && call.goesOnWith == nil && !chosen.followUpEnabled }
 
     func shutdown() {
         (isLent, windowPaused) = (false, false)

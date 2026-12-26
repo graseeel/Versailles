@@ -133,6 +133,9 @@ struct WindowsWakeStateTests {
         #expect(opened.value.isEmpty)
         #expect(wake.isLate(WakeActivation(source: .followUp, phrase: nil, request: "abre a calculadora")))
         #expect(!wake.isLate(WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "abre a calculadora")))
+        var rest = WakeActivation(source: .followUp, phrase: nil, request: "e fecha o Edge")
+        rest.goesOnWith = "abre a calculadora"
+        #expect(!wake.isLate(rest), "its name was said with what ran at the pause")
     }
 
     @Test("turned off while a request runs, no window comes, and the request is left alone")

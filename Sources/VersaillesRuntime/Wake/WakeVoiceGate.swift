@@ -33,6 +33,9 @@ public struct WakeVoiceGateConfiguration: Hashable, Sendable {
     public var riseFactor: Float
     /// Below hold for this long and then speech again: a new sentence, though the voice did not end.
     public var shortPause: Duration
+    /// As quiet as the room for this long: a pause, which may turn out to be the end. Counted from the first buffer with no voice at
+    /// all, so with 85 ms in each the person has been silent for 170 to 255 ms.
+    public var settle: Duration
 
     public init(
         minimumOnsetLevel: Float = 0.012,
@@ -47,7 +50,8 @@ public struct WakeVoiceGateConfiguration: Hashable, Sendable {
         initialNoiseFloor: Float = 0.004,
         floorWindow: Duration = .milliseconds(800),
         riseFactor: Float = 1.8,
-        shortPause: Duration = .milliseconds(250)
+        shortPause: Duration = .milliseconds(250),
+        settle: Duration = .milliseconds(160)
     ) {
         self.minimumOnsetLevel = minimumOnsetLevel
         self.quietRoomFactor = quietRoomFactor
@@ -62,6 +66,7 @@ public struct WakeVoiceGateConfiguration: Hashable, Sendable {
         self.floorWindow = floorWindow
         self.riseFactor = riseFactor
         self.shortPause = shortPause
+        self.settle = settle
     }
 }
 
@@ -71,6 +76,11 @@ public enum WakeGateEvent: Hashable, Sendable {
     case voiceEnded
     /// The sound goes on, and somebody started to speak over it, or again after a short pause.
     case voiceRose(WakeRise)
+    /// The person is silent, and the voice did not end yet (``WakeVoiceGateConfiguration/settle``). ``voiceEnded`` follows, or one
+    /// of the other two.
+    case voicePaused
+    /// A sound after ``voicePaused``, also one too low to count as voice.
+    case voiceWentOn
 }
 
 /// The start of new speech inside a sound that goes on.
@@ -138,6 +148,13 @@ public struct WakeVoiceGate: Sendable {
     private var peakBefore: Float = 0
     /// When the last voice fell silent, before the hangover.
     public private(set) var quietSince: ContinuousClock.Instant?
+    /// Since when the room is all there is to hear, and the highest level since then.
+    private var settling: (since: ContinuousClock.Instant, peak: Float)?
+    /// When the pause that was told began; nil when there is none.
+    public private(set) var pausedSince: ContinuousClock.Instant?
+    /// What was said ran at a pause, and until then a sound is still the same sentence, however short: "não" may be all of it. No
+    /// ``reset()`` forgets this.
+    var goesOnUntil: ContinuousClock.Instant?
 
     public init(configuration: WakeVoiceGateConfiguration = WakeVoiceGateConfiguration()) {
         self.configuration = configuration
@@ -158,6 +175,9 @@ public struct WakeVoiceGate: Sendable {
             noiseFloor * configuration.holdFactor)
     }
 
+    /// Below this nobody speaks, not even low: a "não" under ``holdLevel`` is still heard here.
+    private var roomLevel: Float { max(noiseFloor * configuration.holdFactor, configuration.lowestOnsetLevel / 2) }
+
     public var levels: WakeGateLevels { WakeGateLevels(floor: noiseFloor, onset: onsetLevel, hold: holdLevel) }
 
     /// Feeds one buffer's RMS level heard at `now`; returns a change, if any.
@@ -168,9 +188,10 @@ public struct WakeVoiceGate: Sendable {
         let began = lastHeard ?? now
         let rise = rise(level, at: now)
         if isVoiceActive {
+            let pause = pause(level, from: began, at: now)
             if level >= holdLevel {
                 belowHoldSince = nil
-                return rise.map(WakeGateEvent.voiceRose)
+                return rise.map(WakeGateEvent.voiceRose) ?? pause
             }
             let since = belowHoldSince ?? now
             belowHoldSince = since
@@ -180,18 +201,20 @@ public struct WakeVoiceGate: Sendable {
                 quietSince = since
                 belowHoldSince = nil
                 aboveOnsetSince = nil
+                forgetPause()
                 return .voiceEnded
             }
-            return nil
+            return pause
         }
 
-        guard level >= onsetLevel else {
+        let goesOn = goesOnUntil.map { (aboveOnsetSince ?? began) < $0 } == true
+        guard level >= (goesOn ? roomLevel : onsetLevel) else {
             aboveOnsetSince = nil
             return nil
         }
         let since = aboveOnsetSince ?? began
         aboveOnsetSince = since
-        guard now - since >= configuration.minimumVoiceDuration else { return nil }
+        guard goesOn || now - since >= configuration.minimumVoiceDuration else { return nil }
         isVoiceActive = true
         voiceBegan = since
         aboveOnsetSince = nil
@@ -202,8 +225,32 @@ public struct WakeVoiceGate: Sendable {
         return .voiceStarted
     }
 
+    /// A pause that begins to count, or that a sound ended.
+    private mutating func pause(_ level: Float, from began: ContinuousClock.Instant, at now: ContinuousClock.Instant) -> WakeGateEvent? {
+        guard level < roomLevel else {
+            defer { forgetPause() }
+            return pausedSince == nil ? nil : .voiceWentOn
+        }
+        // The first buffer still had the end of a word, as the floor it went down to now shows.
+        let quiet: (since: ContinuousClock.Instant, peak: Float) = if let settling, settling.peak < roomLevel {
+            (settling.since, max(settling.peak, level))
+        } else {
+            (began, level)
+        }
+        settling = quiet
+        guard pausedSince == nil, configuration.settle < configuration.hangover, now - quiet.since >= configuration.settle else { return nil }
+        pausedSince = quiet.since
+        return .voicePaused
+    }
+
+    private mutating func forgetPause() {
+        settling = nil
+        pausedSince = nil
+    }
+
     /// Forgets voice in progress (after the microphone was stopped), keeping the learned floor.
     public mutating func reset() {
+        forgetPause()
         isVoiceActive = false
         aboveOnsetSince = nil
         belowHoldSince = nil
@@ -329,6 +376,11 @@ public struct WakePreRollBuffer: Sendable {
             seconds -= Self.seconds(of: chunks[start])
         }
         return Array(chunks[start...])
+    }
+
+    /// What was heard from `moment` on. A buffer counts by its middle: the clock rounds where one ends and the next begins.
+    func since(_ moment: UInt64) -> [AudioChunk] {
+        chunks.filter { $0.hostTimeNanos > moment + UInt64(Self.seconds(of: $0) * 5e8) }
     }
 
     /// Hands over everything buffered, oldest first, and empties the buffer.

@@ -813,13 +813,13 @@ struct LoopTestHarness {
         recentRequest: RecentRequest = RecentRequest(),
         gateContextEnrichmentProvider: (any StepGateContextEnrichmentProvider)? = nil,
         clipboardChanges: (@Sendable () -> Int)? = nil,
-        system: HostSystem = .mac
+        system: HostSystem = .mac,
+        journal: ActionJournal = ActionJournal()
     ) {
         let (activityStream, activityContinuation) = AsyncStream.makeStream(
             of: UserInputEvent.self,
             bufferingPolicy: .bufferingNewest(64)
         )
-        let journal = ActionJournal()
         let eventBus = EventBus()
         self.time = time
         self.observer = observer

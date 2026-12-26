@@ -79,6 +79,8 @@ public final class WakeController {
         /// either, a call is what is written.
         public var actsAtOnce: (@Sendable (String) -> Bool)?
         public var nameSound: (any NameSoundScoring)?
+        /// What may run before the silence that ends a sentence. Nil: nothing does.
+        public var requestAtAPause: (@Sendable () -> RequestAtAPause?)?
         public var clock: any WakeClock
         /// The wake microphone waits at most this for the request's.
         public var handoverLimit: Duration
@@ -128,6 +130,7 @@ public final class WakeController {
             isOrder: (@Sendable (String) -> Bool)? = nil,
             actsAtOnce: (@Sendable (String) -> Bool)? = nil,
             nameSound: (any NameSoundScoring)? = nil,
+            requestAtAPause: (@Sendable () -> RequestAtAPause?)? = nil,
             clock: any WakeClock = ContinuousWakeClock(),
             handoverLimit: Duration = .seconds(3),
             afterSpeech: Duration = .milliseconds(400),
@@ -159,6 +162,7 @@ public final class WakeController {
             self.isOrder = isOrder
             self.actsAtOnce = actsAtOnce
             self.nameSound = nameSound
+            self.requestAtAPause = requestAtAPause
             self.clock = clock
             self.handoverLimit = handoverLimit
             self.afterSpeech = afterSpeech
@@ -235,6 +239,8 @@ public final class WakeController {
     /// Tells a report of the current listener from one of a listener already released.
     private var listenerID = 0
     public private(set) var requestRunning = false
+    /// Whether the last request opened an app, for what is said right after "abre o Notas" ran.
+    public var lastRequestOpened = true
     /// The typing field is open. Nothing runs meanwhile, and the name calls.
     private var isTyped = false
     /// Counts the requests started, to tell one that began while a call was being judged.
@@ -408,6 +414,8 @@ public final class WakeController {
     private func makeListener(locale: String) -> WakeListener {
         listenerID += 1
         let id = listenerID
+        var mayRunAtAPause: (@Sendable (String) -> Bool)?
+        if let rules = environment.requestAtAPause { mayRunAtAPause = { rules()?.mayRun($0) == true } }
         return WakeListener(
             settings: settings, audio: environment.makeAudio(), recognizer: environment.makeRecognizer(),
             handler: Handler(controller: self), locale: locale, clock: environment.clock,
@@ -421,6 +429,7 @@ public final class WakeController {
             },
             knownVoiceLevel: environment.knownVoiceLevel,
             nameSound: environment.nameSound, actsAtOnce: environment.actsAtOnce,
+            mayRunAtAPause: mayRunAtAPause,
             onReport: { [weak self] report in
                 switch report {
                 case .left(let state, let reason, let time, let levels):
@@ -908,6 +917,19 @@ public final class WakeController {
             requestRunning = true
             finishRequest(madeRequest: false)
             return false
+        }
+        if let done = activation.goesOnWith, let said = activation.request {
+            guard case let .request(rest, continues)? = environment.requestAtAPause?()?.rest(of: done, in: said, opened: lastRequestOpened) else {
+                ShortcutTrace.log("the rest of the sentence asks for nothing more", category: "wake")
+                requestRunning = true
+                finishRequest(madeRequest: false)
+                return false
+            }
+            // Once this Mac plays something, the name said before it no longer tells who speaks now.
+            if activation.soundWhileSaid != false { (activation.source, activation.phrase) = (.followUp, nil) }
+            // The sound has what ran too.
+            if rest != said { (activation.wordTimes, activation.sound) = (nil, nil) }
+            (activation.request, activation.continuesLastAction) = (rest, continues)
         }
         let words = activation.request?.split(separator: " ").count ?? 0
         ShortcutTrace.log("called source=\(activation.source.rawValue) byName=\(activation.phrase != nil) words=\(words)",

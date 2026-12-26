@@ -76,5 +76,6 @@ SafetyStepGate.taintTracker: Each gate makes its own, and each session has its o
 ScreenTree: UI Automation is asked for the page and what is inside it by itself, and keeps no list to look them up in.
 ScreenSource.isCaptureAllowed: There is no permission to take a picture. A screen out of reach says so in `ScreenSource.outOfReach`.
 ScreenSource.prepareCapture(_:): There is no permission to ask for, and nothing that is slow to start.
+SessionCoordinator.goesOn(): One session serves every call there, so it already knows what its last turn did.
 TaintTracker: Each gate makes its own, and each session has its own gate, as on the Mac.
 WakeListener.settle(): Test-only helper already called through WakeController.settleForTesting() in Windows tests.

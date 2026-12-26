@@ -141,6 +141,7 @@ enum Grader {
         case let .control(.answer(answer)): "answer \"\(answer.text)\""
         case let .answering(answer): "answering \"\(answer.text)\""
         case let .lineError(error): "lineError \(error.reason)"
+        case let .named(step): "\(step.verb) by name"
         }
     }
 

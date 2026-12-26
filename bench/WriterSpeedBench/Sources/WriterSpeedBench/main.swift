@@ -152,6 +152,7 @@ func canonical(_ step: PlannedStep) -> String {
     case let .control(.cannot(reason)): "cannot \"\(reason)\""
     case let .control(.answer(answer)), let .answering(answer): "answer \"\(answer.text)\""
     case let .lineError(error): "!error \(error.reason)"
+    case let .named(step): "\(step.verb) by name"
     }
 }
 

@@ -45,7 +45,7 @@ struct AgentTestScriptRoutingTests {
             switch item {
             case let .action(step): steps.append(step)
             case let .control(control): controls.append(control)
-            case .answering: break
+            case .answering, .named: break
             case let .lineError(error): Issue.record("line error \(error)")
             }
         }

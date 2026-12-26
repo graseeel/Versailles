@@ -84,6 +84,7 @@ private func whole(_ pair: Pair, _ engine: TurnRouterEngine, _ tally: Tally) asy
                 case .answering: break
                 case .control(.done): lines.append("done")
                 case .lineError: lines.append("(bad line)")
+                case let .named(step): lines.append("\(step.verb) by name")
                 }
                 if first == nil, !actions.isEmpty || verdict != nil { first = milliseconds(started.duration(to: .now)) }
             }

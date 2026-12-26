@@ -72,19 +72,16 @@ struct WindowsUpdateInstall: Sendable {
 
     func prepare(_ installer: URL, version: AppVersionNumber, size: Int, digest: String, list: Data, signature: Data) throws {
         try check(installer: installer, version: version, size: size, digest: digest, list: list, signature: signature)
-        do {
-            try folder.discardReady()
-            guard !folder.isSwapped(folder.ready) else { throw UpdateRefusal.swappedFolder }
-            try FileManager.default.createDirectory(at: folder.ready, withIntermediateDirectories: true)
-            let kept = folder.installer(named: installer.lastPathComponent)
-            try FileManager.default.copyItem(at: installer, to: kept)
-            try list.write(to: folder.ready.appending(path: installer.lastPathComponent + ".sha256"))
-            try signature.write(to: folder.ready.appending(path: installer.lastPathComponent + ".sha256.sig"))
-            try check(installer: kept, version: version, size: size, digest: digest, list: list, signature: signature)
-        } catch {
-            try? folder.discardReady()
-            throw error
-        }
+        // Put together beside, and moved whole: the app may be closed halfway, and a part of a version is not a ready one.
+        let whole = try folder.temporary()
+        defer { try? WindowsUpdateFolder.remove(whole) }
+        let kept = whole.appending(path: installer.lastPathComponent)
+        try FileManager.default.copyItem(at: installer, to: kept)
+        try list.write(to: whole.appending(path: installer.lastPathComponent + ".sha256"))
+        try signature.write(to: whole.appending(path: installer.lastPathComponent + ".sha256.sig"))
+        try check(installer: kept, version: version, size: size, digest: digest, list: list, signature: signature)
+        try folder.discardReady()
+        try Self.move(whole, to: folder.ready)
     }
 
     func readyVersion() throws -> AppVersionNumber? {

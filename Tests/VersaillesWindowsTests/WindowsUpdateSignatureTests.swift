@@ -172,6 +172,25 @@ import WinSDK
         #expect(try install.readyVersion() == nil, "and again after it is thrown away")
     }
 
+    /// The app may be closed at any moment of it, and half a version would be thrown away at the next opening and not brought again.
+    @Test func aVersionIsOnlyInItsPlaceOnceItIsWholeAndChecked() throws {
+        let folder = WindowsUpdateFolder(root: FileManager.default.temporaryDirectory.appending(path: "whole-" + UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: folder.root) }
+        let current = try #require(AppVersionNumber("0.0.2")), next = try #require(AppVersionNumber("0.0.3"))
+        let isThere = Locked<[Bool]>([])
+        let install = WindowsUpdateInstall(folder: folder, current: current, publicKey: [], app: folder.root) { _, _, _ in
+            isThere.update { $0.append(FileManager.default.fileExists(atPath: folder.ready.path)) }
+            return true
+        }
+        let name = UpdateFeed.fileName(of: next, on: .windows)
+        let file = try folder.temporary().appending(path: name), bytes = Data("instalador".utf8)
+        try bytes.write(to: file)
+        let digest = try #require(WindowsVoiceModels.sha256(file))
+        try install.prepare(file, version: next, size: bytes.count, digest: digest, list: Data("\(digest)  \(name)\n".utf8), signature: Data("x".utf8))
+        #expect(isThere.value == [false, false])
+        #expect(try install.readyVersion() == next)
+    }
+
     /// The user folder on another disk through a shortcut, a full disk, no permission: the app closed without a word.
     @Test func withNoFolderForUpdatesTheAppStillOpens() {
         func start(_ arguments: String...) -> Int32? {

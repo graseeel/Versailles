@@ -278,7 +278,7 @@ public final class LocalHTTPServer: @unchecked Sendable {
 
         let plainPath = path.split(separator: "?", maxSplits: 1).first.map(String.init) ?? path
         #if os(Windows)
-        if path == "/again" || path == "/pause" {
+        if path == "/again" || path == "/pause" || path == "/leaves" {
             // Bound a regression where the client waits for another chunk or opens a second connection.
             var timeout: UInt32 = 3000
             _ = withUnsafeBytes(of: &timeout) { bytes in
@@ -290,6 +290,14 @@ public final class LocalHTTPServer: @unchecked Sendable {
                 var byte: UInt8 = 0
                 let received = recvBytes(client, &byte, 1)
                 if received == 0 || (received < 0 && WSAGetLastError() == 10054) { signal() }
+                return
+            }
+            if path == "/leaves" {
+                // Lets the client keep the connection, then leaves. The client closes its side once it has noticed.
+                guard sendAll(Data("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".utf8), to: client) else { return }
+                _ = shutdown(client, SD_SEND)
+                var byte: UInt8 = 0
+                if recvBytes(client, &byte, 1) == 0 { signal() }
                 return
             }
             let headers = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nCache-Control: max-age=60\r\nSet-Cookie: test=one\r\n\r\n"
@@ -319,9 +327,6 @@ public final class LocalHTTPServer: @unchecked Sendable {
                 guard sendChunk(String(piece), to: client) else { return }
             }
             _ = sendAll(Data("0\r\n\r\n".utf8), to: client)
-        } else if path == "/leaves" {
-            // Lets the client keep the connection, then closes it.
-            _ = sendAll(Data("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".utf8), to: client)
         } else if path == "/size" {
             let count = request.components(separatedBy: "\r\n\r\n").last?.utf8.count ?? 0
             sendFixedResponse(status: 200, reason: "OK", body: String(count), to: client)

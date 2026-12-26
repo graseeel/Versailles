@@ -13,6 +13,7 @@ final class ScriptedStopSession: SpeechToTextSession, @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
     private var written = "", writtenTimes: [UInt64]?, unwritten: String?, asked = 0
+    private var lastEmpty: UInt64?
 
     init() {
         (transcripts, continuation) = AsyncThrowingStream.makeStream(of: Transcript.self)
@@ -38,7 +39,12 @@ final class ScriptedStopSession: SpeechToTextSession, @unchecked Sendable {
     /// The recognizer fails by itself.
     func die() { continuation.finish(throwing: VersaillesError.providerUnavailable("recognizer")) }
 
-    func append(_ chunk: AudioChunk) async throws {}
+    /// The host time of the last chunk with no audio in it that it was given.
+    var emptyChunkTaken: UInt64? { lock.withLock { lastEmpty } }
+
+    func append(_ chunk: AudioChunk) async throws {
+        if chunk.data.isEmpty { lock.withLock { lastEmpty = chunk.hostTimeNanos } }
+    }
     func finishInput() async throws {
         let (text, times) = lock.withLock { () -> (String, [UInt64]?) in
             asked += 1

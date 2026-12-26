@@ -119,6 +119,16 @@ struct AnswerListeningTests {
             }
         }
 
+        /// Gives the audio and returns once the listener is done with all of it, however busy the machine. It takes one chunk
+        /// at a time, so when the empty one after the last reaches the recognizer, what came before was decided.
+        func hear(_ chunks: [AudioChunk]) async {
+            for chunk in chunks { audio.deliver(chunk) }
+            guard let last = chunks.last else { return }
+            let end = AudioChunk(format: last.format, data: Data(), hostTimeNanos: last.hostTimeNanos + 1)
+            audio.deliver(end)
+            await expect("the audio was heard") { $0.session.emptyChunkTaken == end.hostTimeNanos }
+        }
+
         /// Time enough for the last words to be the last ones, and for what they are to come out.
         func settle(expecting count: Int) async {
             time.advance(by: StopOnlyListener.unfinishedStopDelay)
@@ -166,12 +176,10 @@ struct AnswerListeningTests {
         let bench = try await Bench()
         await bench.listener.expectAnswer(ExpectedAnswer())
         if isWrittenInTime { await bench.say("Confirmar") }
-        for chunk in Self.sound(false, 400, from: 0) + Self.sound(true, 600, from: 400) + Self.sound(false, 680, from: 1_000) { bench.audio.deliver(chunk) }
-        try await Task.sleep(for: .milliseconds(50))
+        await bench.hear(Self.sound(false, 400, from: 0) + Self.sound(true, 600, from: 400) + Self.sound(false, 680, from: 1_000))
         #expect(bench.session.finalsAsked == 0, "the person may go on")
-        for chunk in Self.sound(false, 40, from: 1_680) { bench.audio.deliver(chunk) }
+        await bench.hear(Self.sound(false, 40, from: 1_680))
         if !isWrittenInTime {
-            try await Task.sleep(for: .milliseconds(50))
             #expect(bench.session.finalsAsked == 0, "no words yet")
             await bench.say("Confirmar")
             bench.audio.deliver(Self.sound(false, 20, from: 1_720)[0])
@@ -185,14 +193,11 @@ struct AnswerListeningTests {
     func aNoiseBefore() async throws {
         let bench = try await Bench()
         await bench.listener.expectAnswer(ExpectedAnswer())
-        for chunk in Self.sound(false, 400, from: 0) + Self.sound(true, 300, from: 400) + Self.sound(false, 800, from: 700) { bench.audio.deliver(chunk) }
-        try await Task.sleep(for: .milliseconds(50))
+        await bench.hear(Self.sound(false, 400, from: 0) + Self.sound(true, 300, from: 400) + Self.sound(false, 800, from: 700))
         bench.time.advance(by: .seconds(2))
-        bench.audio.deliver(Self.sound(false, 20, from: 1_500)[0])
-        try await Task.sleep(for: .milliseconds(50))
+        await bench.hear(Self.sound(false, 20, from: 1_500))
         await bench.say("confirmar")
-        bench.audio.deliver(Self.sound(false, 20, from: 1_520)[0])
-        try await Task.sleep(for: .milliseconds(50))
+        await bench.hear(Self.sound(false, 20, from: 1_520))
         #expect(bench.session.finalsAsked == 0)
         await bench.close()
     }

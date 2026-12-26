@@ -63,6 +63,7 @@ public enum ChatGPTSubscriptionError: Error, Hashable, Sendable {
             return switch system {
             case .mac: say("Não foi possível acessar o login salvo nas Chaves do Mac. Tente de novo.", "Couldn't access the sign-in saved in the Mac's keychain. Try again.")
             case .windows: say("Não foi possível acessar o login salvo no Gerenciador de Credenciais. Tente de novo.", "Couldn't access the sign-in saved in Credential Manager. Try again.")
+            case .linux: say("Não foi possível acessar o login salvo no chaveiro do sistema. Tente de novo.", "Couldn't access the sign-in saved in the system keyring. Try again.")
             }
         }
     }

@@ -121,6 +121,8 @@ public enum UpdateFeed {
         switch system {
         case .mac: "Versailles-\(version).dmg"
         case .windows: "Versailles-Setup-\(version).exe"
+        // PORT: nothing is published for Linux yet; `package-linux.sh` makes this file.
+        case .linux: "versailles_\(version)_amd64.deb"
         }
     }
 

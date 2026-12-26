@@ -206,6 +206,28 @@ struct ReviewFindingsTests {
         #expect(KnownApplications.isPasswordManager("com.apple.Passwords"))
     }
 
+    /// On Linux a program is known by its desktop file, which seldom names the company the way a bundle identifier does.
+    @Test func theProgramsOfLinuxAreInTheSameLists() {
+        for id in ["firefox_firefox", "google-chrome", "org.gnome.Epiphany", "chromium_chromium"] {
+            #expect(KnownApplications.isBrowser(id), "\(id)")
+        }
+        for id in ["org.gnome.Ptyxis", "org.gnome.Terminal", "org.kde.konsole", "debian-xterm"] {
+            #expect(KnownApplications.isTerminal(id), "\(id)")
+            #expect(RiskClassifier.explicitConfirmationReason(name: "x", bundleIdentifier: id) == .remoteCodeExecution)
+        }
+        for id in ["org.gnome.seahorse.Application", "org.keepassxc.KeePassXC", "com.bitwarden.desktop"] {
+            #expect(KnownApplications.isPasswordManager(id), "\(id)")
+        }
+        for id in ["snap-store_snap-store", "org.gnome.Software", "org.gnome.Settings", "org.gnome.DiskUtility"] {
+            #expect(RiskClassifier.changesTheSystem(id), "\(id)")
+        }
+        #expect(KnownApplications.isFileManager("org.gnome.Nautilus"))
+        for id in ["org.gnome.Calculator", "org.gnome.TextEditor", "org.gnome.Settings.Clone"] {
+            #expect(!KnownApplications.isBrowser(id) && !KnownApplications.isTerminal(id) && !KnownApplications.isFileManager(id), "\(id)")
+            #expect(!KnownApplications.isPasswordManager(id) && !RiskClassifier.changesTheSystem(id), "\(id)")
+        }
+    }
+
     // MARK: E9: setValue with a line break on the web
 
     @Test func setValueWithALineBreakOnTheWebIsLikeReturn() {

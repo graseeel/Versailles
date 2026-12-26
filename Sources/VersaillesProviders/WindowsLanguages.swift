@@ -1,4 +1,4 @@
-#if os(Windows)
+#if os(Windows) || os(Linux)
 import Foundation
 import VersaillesCore
 

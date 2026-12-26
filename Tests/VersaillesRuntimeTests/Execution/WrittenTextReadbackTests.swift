@@ -174,6 +174,15 @@ struct WrittenTextReadbackTests {
         #expect(failureReason(await set.setValue("Marina")).map(ActionExecutor.isTextNotKept) == true)
     }
 
+    @Test("A sum typed with its = is not looked for: the result takes its place, and may be the one already there")
+    func aSumLeavesItsResult() async {
+        let again = ReadBackHarness(target: field(value: "144"), answers: [.read(value: "144", isFocused: true)])
+        #expect(await again.type("12*12=").outcome == .success)
+        #expect(again.reader.readings.isEmpty)
+        let words = ReadBackHarness(answers: [.read(value: "", isFocused: false)])
+        #expect(failureReason(await words.type("total=")).map(ActionExecutor.isTextNotKept) == true, "words are looked for")
+    }
+
     @Test("Secure and masked fields are never read; neither is text with a Return, nor a direct-write piece")
     func fieldsThatAreNeverRead() async {
         let secure = ReadBackHarness(

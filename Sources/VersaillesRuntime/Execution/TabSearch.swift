@@ -213,7 +213,7 @@ public struct TabSearch: Sendable {
                 try await clock.sleep(Self.step)
             }
             guard let now = await surface.rows(listedWith: opened, in: app), await surface.isInFront(app),
-                  now.contains(chosen), system == .mac || now.indices.contains(index) && now[index] == chosen else { return .focusLost }
+                  now.contains(chosen), system != .windows || now.indices.contains(index) && now[index] == chosen else { return .focusLost }
             try await send(.press(Self.key("return")))
             return try await isInFront(chosen, field: opened, closing: closing, in: app) ? .switched : .unconfirmed
         } catch is CancellationError {

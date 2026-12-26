@@ -278,7 +278,7 @@ struct RequestIntent {
             let modifiers = Set(said.compactMap { Self.modifierWords[$0] })
             // "Delete" on the keyboard of a PC is the key called forward delete here.
             func says(_ key: String) -> Bool {
-                (system == .mac || key != "delete") && Set(said).contains(key) || Self.keyWords[key].map { !$0.isDisjoint(with: said) } == true
+                (system != .windows || key != "delete") && Set(said).contains(key) || Self.keyWords[key].map { !$0.isDisjoint(with: said) } == true
             }
             if modifiers == combo.modifiers, says(combo.key) { return true }
             return system == .windows && keysOfWindows(modifiers) == keysOfWindows(typed.modifiers) && says(typed.key)

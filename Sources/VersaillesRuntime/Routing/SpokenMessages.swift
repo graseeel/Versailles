@@ -18,7 +18,7 @@ public enum SpokenMessages: Sendable {
     private static func undoKeys(_ system: HostSystem, isSpoken: Bool = false) -> String {
         switch system {
         case .mac: isSpoken ? "Command Z" : "⌘Z"
-        case .windows: isSpoken ? "Control Z" : "Ctrl+Z"
+        case .windows, .linux: isSpoken ? "Control Z" : "Ctrl+Z"
         }
     }
 
@@ -728,6 +728,8 @@ public enum SpokenMessages: Sendable {
         // There it is not a command of a menu, so nothing is said about why.
         case .windows:
             pt ? "Não deu pra pôr a janela na \(side)." : "I couldn't put the window on the \(side)."
+        case .linux:
+            pt ? "Não deu pra pôr a janela na \(side): este programa não deixa." : "I couldn't put the window on the \(side): this program doesn't allow it."
         }
     }
 

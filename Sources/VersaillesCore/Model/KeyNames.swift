@@ -26,6 +26,7 @@ extension KeyCombo {
         switch system {
         case .mac: writtenOnAMac(english: english)
         case .windows: writtenOnWindows(english: english)
+        case .linux: writtenOnLinux(english: english)
         }
     }
 
@@ -35,13 +36,25 @@ extension KeyCombo {
         if modifiers.contains(.option) { parts.append("⌥") }
         if modifiers.contains(.shift) { parts.append("⇧") }
         if modifiers.contains(.command) { parts.append("⌘") }
+        return parts.joined() + keyWrittenOnAMac(english: english)
+    }
+
+    private func keyWrittenOnAMac(english: Bool) -> String {
         let names: [String: String] = [
             "return": "Return", "enter": "Enter", "delete": "Delete", "forward-delete": english ? "Forward Delete" : "Delete para a frente",
             "escape": "Esc", "tab": "Tab", "space": english ? "Space" : "Espaço", "up": "↑", "down": "↓", "left": "←", "right": "→",
             "home": "Home", "end": "End", "page-up": "Page Up", "page-down": "Page Down",
         ]
-        let name = names[key] ?? key.uppercased()
-        return parts.isEmpty ? name : parts.joined() + name
+        return names[key] ?? key.uppercased()
+    }
+
+    /// What is on the keys there: Command is typed as Ctrl.
+    private func writtenOnLinux(english: Bool) -> String {
+        var parts: [String] = []
+        if !modifiers.isDisjoint(with: [.control, .command]) { parts.append("Ctrl+") }
+        if modifiers.contains(.option) { parts.append("Alt+") }
+        if modifiers.contains(.shift) { parts.append("Shift+") }
+        return parts.joined() + keyWrittenOnAMac(english: english)
     }
 
     private func writtenOnWindows(english: Bool) -> String {

@@ -42,6 +42,7 @@ public enum CalculatorDemoResult: Sendable {
         case .windows:
             let last = bundleID?.lowercased().split(separator: "\\").last.map(String.init)
             return ["calculatorapp.exe", "calculator.exe", "calc.exe", "win32calc.exe", "microsoft.windowscalculator_8wekyb3d8bbwe!app"].contains(last)
+        case .linux: return false // PORT: the welcome of Linux has no demonstration yet.
         }
     }
 

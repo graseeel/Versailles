@@ -149,7 +149,7 @@ enum EverydayActionPolicy {
         if isNear, opensAFolder(combo, in: target.app) || startsRenaming(combo, target) { return true }
         if isNear, duplicatesAsAsked(combo, target, requestText) { return true }
         // On Windows Control goes to the application.
-        if isNear, target.system == .mac && arrangesWindows(combo) || onlyShows(combo, target) || isInText && changesTheLook(combo, target) { return true }
+        if isNear, target.system != .windows && arrangesWindows(combo) || onlyShows(combo, target) || isInText && changesTheLook(combo, target) { return true }
         if isNear, combo.key == "w", combo.modifiers == [.command, .option], target.app?.bundleID?.lowercased() == "com.apple.safari",
            RequestIntent(requestText).asksToCloseTheOtherTabs { return true }
 

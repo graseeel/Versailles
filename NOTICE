@@ -34,6 +34,12 @@ Fluid Speech Pro by FluidVoice (FluidVoice-Labs/fluid-speech-pro-onnx), built on
 https://creativecommons.org/licenses/by/4.0/
 They run in sherpa-onnx (https://github.com/k2-fsa/sherpa-onnx, Apache License 2.0) with ONNX Runtime (MIT License).
 
+Voices of the answers on Linux (not distributed in this repository; downloaded when the person asks)
+Cadu (Brazilian Portuguese, dedicated to the public domain with CC0) and Norman (American English, public domain),
+from the Piper voices (https://huggingface.co/rhasspy/piper-voices). They run in the ONNX Runtime above.
+How the words sound comes from the eSpeak NG program of the system, a separate program, with the pronunciation data that
+the piper-tts package brings (GNU GPL version 3 or later).
+
 Sotto (https://github.com/evertjr/Sotto), Copyright (c) 2026 Evert Junior,
 was studied as an integration reference under the MIT License. No source
 code was copied.

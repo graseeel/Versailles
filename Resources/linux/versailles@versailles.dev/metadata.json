@@ -1,0 +1,8 @@
+{
+  "uuid": "versailles@versailles.dev",
+  "name": "Versailles",
+  "description": "Lets the Versailles assistant see the windows, use the mouse and the keyboard and show its status. It obeys only the installed Versailles program.",
+  "shell-version": ["50"],
+  "url": "https://github.com/graseeel/Versailles",
+  "version": 1
+}

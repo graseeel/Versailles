@@ -48,4 +48,31 @@ struct NextRoundAhead: Sendable {
     let answer: PlannerAnswerAhead
     /// How many steps of `answer` the loop already has, this one included.
     let taken: Int
+    /// The application the step opened, once it ran.
+    var opened: AppRef?
+
+    func opening(_ app: AppRef?) -> Self {
+        var next = self
+        next.opened = app
+        return next
+    }
+
+    /// Whether `screen`, read while the wait after the step still runs, may already be what the step leaves. An application on its way
+    /// has the one from before in front, and then a window with nothing in it yet: the one call of the round is not spent on those.
+    func mayBeAsked(on screen: AccessibilitySnapshot) -> Bool {
+        guard case .openApplication = step.action else { return true }
+        guard let opened, SessionCoordinator.sameApplication(screen.app, opened) else { return false }
+        return screen.elements.contains { Self.isInside($0, ofWindowNamed: screen.windowTitle) } && !WaitingAnswers.isLoading(screen, since: nil)
+    }
+
+    /// Something to act on or to read that the application put in its window. The buttons, the name and the menus of the window are there
+    /// before anything else is, and stay alone where the application draws all of the rest by itself.
+    private static func isInside(_ element: ScreenElement, ofWindowNamed title: String?) -> Bool {
+        switch element.role {
+        case .menu, .menuBar, .menuItem: return false
+        case .button: return !PlayerOnScreen.windowButtonSubroles.contains(element.subrole ?? "")
+        case .staticText: return [element.value, element.title, element.label].contains { $0?.isEmpty == false && $0 != title }
+        default: return element.role.isControl
+        }
+    }
 }

@@ -427,7 +427,7 @@ public struct DecisionBatchBuilder: Sendable {
                 .compactMap { $0 }.joined(separator: " ")
         )
         return labelEvidence.contains("password") || labelEvidence.contains("senha")
-            || labelEvidence.contains("passcode") || labelEvidence.contains("pin")
+            || labelEvidence.contains("passcode")
     }
 
     private static func normalizedForMatching(_ text: String) -> String {

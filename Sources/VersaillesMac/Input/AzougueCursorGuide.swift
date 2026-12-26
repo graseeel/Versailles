@@ -6,7 +6,7 @@ import VersaillesPlatform
 /// Shows the Azougue cursor going to the point where the real mouse is about to click.
 ///
 /// It only calls the public API of ``AzougueCursor``. The cursor is a picture in click-through windows: the
-/// real cursor is moved by the input driver, after ``travel(to:)`` has returned.
+/// input driver can move the real cursor while the guide is still travelling.
 ///
 /// ``finish()`` closes those windows. The safety check treats any point covered by a window of ours as our own
 /// interface, so the executor calls it at the end of every step, before the next check.
@@ -25,7 +25,8 @@ public final class AzougueCursorGuide: PointerGuide {
         if position == nil { cursor.show(at: start) }
 
         let duration = PointerTravel.duration(distance: Double(hypot(target.x - start.x, target.y - start.y)))
-        let milliseconds = reducedMotion ? 0 : Int(duration / .milliseconds(1))
+        let stationary = start == target && cursor.travel == nil
+        let milliseconds = reducedMotion || stationary ? 0 : Int(duration / .milliseconds(1))
         cursor.move(to: target, milliseconds: milliseconds)
         position = target
         // One frame past the animation, so the cursor has been drawn at the point when the click goes out.
@@ -45,6 +46,10 @@ public final class AzougueCursorGuide: PointerGuide {
             position = target
         }
         cursor.typing()
+    }
+
+    public func waitForClickPulse() async {
+        await cursor.waitForClickPulse()
     }
 
     public func finish() async {

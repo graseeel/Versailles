@@ -32,6 +32,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// What the browsers remember of the sites the person goes to; it reads nothing until the welcome is over.
     let historySites: BrowserHistorySites
     public let journal = ActionJournal()
+    let pointerTrail = PointerTrail()
     public let recentRequest = RecentRequest()
     public let eventBus = EventBus()
     public let catalog: InstalledAppsCatalog

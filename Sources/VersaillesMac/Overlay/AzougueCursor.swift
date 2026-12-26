@@ -229,6 +229,7 @@ public final class AzougueCursor {
 
     public func click() {
         guard panel != nil, currentState != .typing else { return }
+        let offset = arrow.presentation()?.transform.m42 ?? 0
         move(to: point, milliseconds: 0)
         arrow.removeAllAnimations()
         currentState = .click
@@ -236,10 +237,22 @@ public final class AzougueCursor {
         ring.opacity = reduced ? 1 : 0
         ring.isHidden = false
         if !reduced {
-            animate(ring, "transform.scale", from: 0.2, to: 1, duration: 0.38, name: "expand")
-            animate(ring, "opacity", from: 1, to: 0, duration: 0.38, name: "fade")
+            if offset != 0 {
+                animate(arrow, "transform.translation.y", from: offset, to: 0, duration: 0.100, name: "land")
+            }
+            animate(ring, "transform.scale", from: 0.2, to: 1, duration: 0.2, name: "expand")
+            animate(ring, "opacity", from: 1, to: 0, duration: 0.2, name: "fade")
         }
-        settle(after: reduced ? 120 : 380)
+        settle(after: reduced ? 120 : 200)
+    }
+
+    func waitForClickPulse() async {
+        guard currentState == .click, !reduceMotion(), let settlement else { return }
+        await withTaskCancellationHandler {
+            await settlement.value
+        } onCancel: {
+            settlement.cancel()
+        }
     }
 
     private func settle(after milliseconds: Int) {
@@ -303,10 +316,15 @@ public final class AzougueCursor {
             travel.fromValue = origin
             travel.toValue = sprite.position
             travel.duration = duration
-            travel.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            travel.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0, 0.78, 1)
             sprite.add(travel, forKey: "travel")
             let tilt = (target.x - start.x) / hypot(target.x - start.x, target.y - start.y)
-            animate(arrow, "transform.rotation", from: -0.12 * tilt, to: 0, duration: duration, name: "lean")
+            let lean = CAKeyframeAnimation(keyPath: "transform.rotation")
+            lean.values = [0, -0.06 * tilt, 0]
+            lean.keyTimes = [0, 0.4, 1]
+            lean.timingFunctions = Array(repeating: CAMediaTimingFunction(name: .easeInEaseOut), count: 2)
+            lean.duration = duration
+            arrow.add(lean, forKey: "lean")
             settle(after: milliseconds)
         } else if !reduced {
             animate(arrow, "transform.translation.y", from: 0, to: -2, duration: 2, repeating: true, name: "float")

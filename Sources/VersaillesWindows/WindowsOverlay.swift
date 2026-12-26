@@ -396,9 +396,9 @@ public final class WindowsUIHost: @unchecked Sendable {
         withHandle { versailles_win_ui_overlay_pointer_intent($0, x, y) }
     }
 
-    /// `mode`: 0=hidden, 1=moving, 2=clicking, 3=typing.
-    public func pointerUpdate(x: Double, y: Double, mode: Int) {
-        withHandle { versailles_win_ui_pointer_update($0, x, y, Int32(mode)) }
+    /// `mode`: 0=hidden, 1=moving, 2=clicking, 3=typing. `settled` starts the small idle float.
+    public func pointerUpdate(x: Double, y: Double, mode: Int, angle: Double = 0, settled: Bool = false) {
+        withHandle { versailles_win_ui_pointer_update($0, x, y, Int32(mode), angle, settled ? 1 : 0) }
     }
 
     public func overlayConfirm(requestID: String, summary: String, risk: String, timeoutSeconds: Int) {
@@ -899,6 +899,7 @@ public actor WindowsPointerGuide: PointerGuide {
     private var current: Point?
     private var trip = 0
     private var typing = false
+    private var clicking = false
 
     public init(host: WindowsUIHost? = nil) {
         self.host = host
@@ -922,8 +923,8 @@ public actor WindowsPointerGuide: PointerGuide {
         self.onUpdate = onUpdate
     }
 
-    private func emit(x: Double, y: Double, mode: Int) {
-        host?.pointerUpdate(x: x, y: y, mode: mode)
+    private func emit(x: Double, y: Double, mode: Int, angle: Double = 0, settled: Bool = false) {
+        host?.pointerUpdate(x: x, y: y, mode: mode, angle: angle, settled: settled)
         onUpdate?(x, y, mode)
     }
 
@@ -932,29 +933,36 @@ public actor WindowsPointerGuide: PointerGuide {
         trip += 1
         let active = trip
         typing = false
+        clicking = false
         let origin = current ?? readCursor() ?? point
-        if !isReducedMotion() {
+        let stationary = origin == point
+        let reduced = isReducedMotion()
+        if !reduced, !stationary {
             let distance = hypot(point.x - origin.x, point.y - origin.y)
             let steps = max(1, Self.milliseconds(PointerTravel.duration(distance: distance)) / 16)
+            let tilt = (point.x - origin.x) / distance
             for step in 1...steps {
                 guard active == trip, !Task.isCancelled else { return }
-                let t = Double(step) / Double(steps)
+                let t = Self.easedProgress(Double(step) / Double(steps))
+                let leanProgress = t <= 0.4 ? t / 0.4 : (1 - t) / 0.6
                 draw(at: Point(x: origin.x + (point.x - origin.x) * t,
-                               y: origin.y + (point.y - origin.y) * t))
+                               y: origin.y + (point.y - origin.y) * t),
+                     angle: -0.06 * tilt * max(0, leanProgress))
                 do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
             }
         }
         guard active == trip, !Task.isCancelled else { return }
-        draw(at: point)
+        draw(at: point, settled: !reduced)
     }
 
-    private func draw(at point: Point) {
+    private func draw(at point: Point, angle: Double = 0, settled: Bool = false) {
         current = point
-        emit(x: point.x, y: point.y, mode: typing ? 3 : 1)
+        emit(x: point.x, y: point.y, mode: typing ? 3 : 1, angle: angle, settled: settled)
     }
 
     public func click() async {
         guard !Task.isCancelled, !typing, let current else { return }
+        clicking = true
         emit(x: current.x, y: current.y, mode: 2)
     }
 
@@ -963,19 +971,38 @@ public actor WindowsPointerGuide: PointerGuide {
             await travel(to: point)
         }
         guard !Task.isCancelled, let current else { return }
+        clicking = false
         typing = true
         emit(x: current.x, y: current.y, mode: 3)
+    }
+
+    public func waitForClickPulse() async {
+        guard clicking, !isReducedMotion() else { return }
+        do { try await Task.sleep(for: .milliseconds(200)) } catch { }
     }
 
     public func finish() async {
         trip += 1
         current = nil
         typing = false
+        clicking = false
         emit(x: 0, y: 0, mode: 0)
     }
 
     private static func milliseconds(_ duration: Duration) -> Int {
         let components = duration.components
         return Int(components.seconds * 1_000 + components.attoseconds / 1_000_000_000_000_000)
+    }
+
+    private static func easedProgress(_ value: Double) -> Double {
+        let target = min(1, max(0, value))
+        var low = 0.0, high = 1.0
+        for _ in 0..<12 {
+            let t = (low + high) / 2
+            let x = 3 * 0.22 * pow(1 - t, 2) * t + 3 * 0.78 * (1 - t) * pow(t, 2) + pow(t, 3)
+            if x < target { low = t } else { high = t }
+        }
+        let t = (low + high) / 2
+        return 3 * (1 - t) * pow(t, 2) + pow(t, 3)
     }
 }

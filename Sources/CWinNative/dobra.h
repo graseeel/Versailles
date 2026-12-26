@@ -630,10 +630,11 @@ inline void glassDrop(Graphics& g, REAL middle, REAL rest, REAL s, double time, 
 // ---------------------------------------------------------------------------
 
 // Its tip lands exactly on `tip`.
-inline void arrow(Graphics& g, PointF tip, REAL s) {
+inline void arrow(Graphics& g, PointF tip, REAL s, REAL rotationDegrees = 0) {
     const GraphicsState saved = g.Save();
     g.TranslateTransform(tip.X, tip.Y);
     g.ScaleTransform(s, s);
+    g.RotateTransform(rotationDegrees);
     GraphicsPath p;
     addQuad(p, {0, 0}, {1, -2}, {4, 0});
     p.AddLine(4, 0, 26, 17);

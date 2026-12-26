@@ -80,6 +80,7 @@ struct SpotlightInstalledApplicationSourceTests {
         #expect(events.values == ["first-end", "second-end"])
     }
 
+    @available(macOS 15.0, *)
     @Test(.timeLimit(.minutes(5))) func cancellingQueuedScanSkipsItsBodyAndReleasesNext() async throws {
         let serializer = SpotlightScanSerializer()
         let gate = SerializerTestGate()
@@ -93,7 +94,8 @@ struct SpotlightInstalledApplicationSourceTests {
             }
         }
         await gate.waitUntilFirstStarted()
-        let cancelled = Task {
+        let order = OneAtATimeExecutor()
+        let cancelled = Task(executorPreference: order) {
             try await serializer.scan {
                 events.append("cancelled-ran")
                 return []
@@ -105,6 +107,8 @@ struct SpotlightInstalledApplicationSourceTests {
                 return []
             }
         }
+        // Cancelled only once it waits its turn: a scan cancelled on its way in can still start.
+        await Task(executorPreference: order) {}.value
         cancelled.cancel()
         await gate.open()
         _ = try await first.value
@@ -475,6 +479,17 @@ private final class LockedEvents: @unchecked Sendable {
 
     func append(_ event: String) {
         lock.withLock { stored.append(event) }
+    }
+}
+
+/// Runs on one queue: a task given to it second starts only after the first one has reached its first wait.
+@available(macOS 15.0, *)
+private final class OneAtATimeExecutor: TaskExecutor {
+    private let queue = DispatchQueue(label: "test.one-at-a-time")
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let job = UnownedJob(job)
+        queue.async { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
     }
 }
 

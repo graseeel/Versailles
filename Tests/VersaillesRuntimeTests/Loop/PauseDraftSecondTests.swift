@@ -16,6 +16,34 @@ struct PauseDraftSecondTests {
         first.screen(elements, title: title, generation: generation)
     }
 
+    /// A menu opened while the person spoke, and no focus is known: Return picks from the menu.
+    @Test func returnDoesNotGoToAMenuThatOpened() async {
+        let button = S.element("b", .button, "AXButton", label: "Organizar", y: 300)
+        let menu = [S.element("m", .menu, "AXMenu", y: 0, width: 200, height: 100),
+                    S.element("i", .menuItem, "AXMenuItem", label: "Apagar tudo", y: 0, width: 200, parent: "m", depth: 2)]
+        for realGate in [false, true] {
+            let session = first.makeSession([.text("press return\ndone\n"), .text("done\n")], realGate: realGate)
+            await first.run(session, on: update([button], 1), then: update([button] + menu, 2))
+            #expect(await session.verbs.isEmpty, "real gate \(realGate)")
+        }
+    }
+
+    // MARK: 4. What is said at the end
+
+    static let endings = ["não faz isso", "espera", "não, a outra", "não", "cancela", "deixa pra lá", "a do bruno", "peraí", "mentira"]
+
+    @Test(arguments: endings, [", ", " ", ". "])
+    func whatIsSaidAtTheEndNeverLeavesTheEarlierDraftActing(ending: String, joint: String) async {
+        let button = S.element("b", .button, "AXButton", label: "Arquivar", y: 300)
+        let session = first.makeSession([.text("click @b\ndone\n"), .text("done\n")])
+        await session.observer.setObservation(update([button], 1))
+        await session.coordinator.beginPanelSpeech(handsOverPartials: true)
+        await session.coordinator.speculate(partial: first.spoken("arquiva a nota da ana"))
+        #expect(await waitUntil { session.generator.starts == 1 })
+        await session.coordinator.runTurn(transcript: first.spoken("Arquiva a nota da Ana\(joint)\(ending).", final: true))
+        #expect(await session.verbs.isEmpty, "\(session.log.events.map(\.logLine))")
+    }
+
     // MARK: 3. Calls to the model
 
     /// Three drafts, the last one taken and cut (its answer was about the earlier screen), then the round that plans again.

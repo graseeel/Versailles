@@ -34,6 +34,8 @@ actor NameListening {
         /// The microphone of the request gives sound: until then the one of the name stays open.
         var requestMicrophoneOpened: @Sendable () async -> Void = {}
         var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+        /// When each piece of sound was heard.
+        var clock: any WakeClock = ContinuousWakeClock()
     }
 
     /// Between two requests of a conversation the session rests for a moment.
@@ -97,7 +99,7 @@ actor NameListening {
         tail.keep(true)
         let made = WakeListener(
             settings: settings, audio: app.microphone(), recognizer: wanted, handler: Handler(names: self), locale: locale,
-            soundPlaying: app.soundPlaying, isOrder: app.isOrder, tail: tail,
+            clock: app.clock, soundPlaying: app.soundPlaying, isOrder: app.isOrder, tail: tail,
             handingOver: { [app] call in
                 // With the request already heard, no other microphone opens.
                 guard call.request == nil else { return nil }

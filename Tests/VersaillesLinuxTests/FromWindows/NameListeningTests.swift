@@ -150,6 +150,7 @@ private final class Room: @unchecked Sendable {
         app.whoSaid = { _ in who }
         app.nameSound = nameScore.map(SameScore.init)
         app.actsAtOnce = { $0.hasPrefix("abre ") }
+        app.clock = StoppedClock()
         app.sleep = { [self] time in
             if time >= .seconds(5) { change { $0.waits.append(Int(time.components.seconds)) } }
             await Task.yield()
@@ -157,8 +158,8 @@ private final class Room: @unchecked Sendable {
         names = NameListening(app: app, tail: tail)
     }
 
-    /// What was heard a while ago counts as silence only when somebody looked then. With all the suites running, the look may take
-    /// longer than any count of turns; with sound playing there is no silence to wait for.
+    /// What was heard a while ago counts as silence only when somebody looked then. With sound
+    /// playing there is no silence to wait for.
     func readWhatPlays() async {
         _ = tail.take(AudioChunk(format: Self.format, data: Data(count: 640), hostTimeNanos: 1), level: 0, from: .wake, keeps: true, isRead: false)
         while !isPlaying, tail.mayHaveSounded(since: 0), !Task.isCancelled { await Task.yield() }
@@ -176,6 +177,12 @@ private final class Room: @unchecked Sendable {
     }
 
     func until(_ isSo: (State) -> Bool) async { while !isSo(state), !Task.isCancelled { await Task.yield() } }
+
+    /// The ages of the pieces say when each was heard: a computer that stops for a moment does not make the sentence longer.
+    private struct StoppedClock: WakeClock {
+        let now = ContinuousClock.now
+        func sleep(for _: Duration) async throws { try await Task.sleep(for: .seconds(3_600)) }
+    }
 
     private struct SameScore: NameSoundScoring {
         let score: Float

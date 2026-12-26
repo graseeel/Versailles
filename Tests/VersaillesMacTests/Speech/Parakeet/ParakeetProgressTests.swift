@@ -10,11 +10,12 @@ struct ParakeetProgressTests {
     private static let window = ParakeetWindowing.windowSamples, stride = ParakeetWindowing.strideSamples
     private static let second = 16_000
 
-    /// Partials up to `limit` of audio.
-    private func session(_ reader: WindowedReader, partialsUpTo limit: Duration? = .zero, words: PersonalWords = PersonalWords(),
-                         clock: RecordingClock = RecordingClock()) -> ParakeetSpeechSession {
+    /// Partials up to `limit` of audio, and windows ahead of the final up to `aheadLimit`.
+    private func session(_ reader: WindowedReader, partialsUpTo limit: Duration? = .zero, aheadUpTo aheadLimit: Duration? = nil,
+                         words: PersonalWords = PersonalWords(), clock: RecordingClock = RecordingClock()) -> ParakeetSpeechSession {
         var policy = ParakeetPartialPolicy.standard
         if let limit { policy.maximumAudio = limit }
+        if let aheadLimit { policy.maximumAhead = aheadLimit }
         return ParakeetSpeechSession(locale: "pt-BR", format: Self.format, providerID: "parakeet-local", inference: reader,
                                      partials: policy, words: words, clock: clock)
     }
@@ -138,6 +139,49 @@ struct ParakeetProgressTests {
         try await session.finishInput()
         #expect(try await finals(session).map(\.text) == [whole(audio).text])
         #expect(reader.started.count == 4)
+    }
+
+    /// Each failure loads the model again: after two, all that is missing is left to the final.
+    @Test func afterTwoFailuresNothingMoreIsReadAhead() async throws {
+        let reader = WindowedReader(failing: [0, 1]), session = session(reader), audio = WindowedReader.voice(60 * Self.second)
+        try await say(audio, to: session) { said in
+            let tried = said <= Self.window ? 0 : said < 30 * Self.second ? 1 : 2
+            try await waitUntil("\(tried) windows begin") { reader.started.count >= tried } trying: { try await nudge(session) }
+            try await settle(session)
+            #expect(reader.started.count == tried, "\(said / Self.second) s")
+        }
+        try await session.finishInput()
+        #expect(try await finals(session).map(\.text) == [whole(audio).text])
+        #expect(Array(reader.started.dropFirst(2)) == ParakeetWindowing.windows(totalSamples: audio.count))
+    }
+
+    /// The model left during a long silence. The one that comes back lets go of the window the other read, waits for as
+    /// long as one lasts and reads all of them.
+    @Test func aModelLoadedAgainStartsOver() async throws {
+        let reader = WindowedReader(), session = session(reader), audio = WindowedReader.voice(60 * Self.second)
+        try await say(audio, to: session) { said in
+            if said == 16 * Self.second {
+                try await wait(for: 1, reader, session)
+                reader.loadAgain()
+            }
+            if said > 43 * Self.second { try await wait(for: 1 + ended(said), reader, session) } else { try await settle(session) }
+        }
+        try await session.finishInput()
+        #expect(try await finals(session).map(\.text) == [whole(audio).text])
+        #expect(reader.started == [ParakeetWindowing.window(0)] + ParakeetWindowing.windows(totalSamples: audio.count))
+    }
+
+    /// A microphone forgotten open does not keep the model reading for as long as it stays so.
+    @Test func pastItsLimitTheRestIsLeftToTheFinal() async throws {
+        let reader = WindowedReader(), session = session(reader, aheadUpTo: .seconds(40)), audio = WindowedReader.voice(60 * Self.second)
+        try await say(audio, to: session) { said in
+            try await wait(for: min(2, ended(said)), reader, session)
+            try await settle(session)
+        }
+        #expect(reader.started.count == 2)
+        try await session.finishInput()
+        #expect(try await finals(session).map(\.text) == [whole(audio).text])
+        #expect(reader.started == ParakeetWindowing.windows(totalSamples: audio.count))
     }
 
     @Test func aReleaseDuringAWindowWaitsForItAndDoesNotReadItAgain() async throws {

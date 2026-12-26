@@ -35,12 +35,12 @@ final class WindowedReader: ParakeetWindowReading, ParakeetRuntime {
         var gates: [Int: CheckedContinuation<Void, Never>] = [:]
         var released: Set<Int> = []
         weak var progress: ParakeetProgress?
+        var load = UUID()
     }
 
     private final class Decoder: @unchecked Sendable {
         var value: UInt32
         init(_ value: UInt32) { self.value = value }
-        convenience init(after progress: ParakeetProgress) { self.init((progress.windows.decoder as? Decoder)?.value ?? 1) }
     }
 
     private let log = OSAllocatedUnfairLock(initialState: Log())
@@ -62,6 +62,11 @@ final class WindowedReader: ParakeetWindowReading, ParakeetRuntime {
     /// Whether anybody still has what the windows read ahead left.
     var isKept: Bool { log.withLock { $0.progress != nil } }
     func isHeld(_ index: Int) -> Bool { log.withLock { $0.gates[index] != nil } }
+    /// As when the model leaves the memory and comes back.
+    func loadAgain() { log.withLock { $0.load = UUID() } }
+    private func decoder(after progress: ParakeetProgress, words: PersonalWords, over samples: [Float]?) -> Decoder {
+        Decoder(progress.resume(by: .init(load: log.withLock { $0.load }, words: words), over: samples) ?? 1)
+    }
     /// Before the window begins too: it will not wait.
     func release(_ index: Int) {
         log.withLock {
@@ -82,9 +87,10 @@ final class WindowedReader: ParakeetWindowReading, ParakeetRuntime {
     }
 
     func read(_ samples: [Float], words: PersonalWords, progress: ParakeetProgress) async throws -> ParakeetReading {
-        let decoder = Decoder(after: progress)
+        let decoder = self.decoder(after: progress, words: words, over: samples)
         let pieces = try await ParakeetWindowing.decodeUtterance(
-            totalSamples: samples.count, progress: progress, decoder: { Decoder(decoder.value) }
+            totalSamples: samples.count, progress: progress,
+            fingerprint: { ParakeetWindowing.fingerprint(samples[$0]) }, decoder: { decoder.value }
         ) { range, isLast, startFrame in
             try await self.decode(samples[range], at: range, isLast: isLast, startFrame: startFrame, words: words, decoder: decoder)
         }
@@ -98,8 +104,11 @@ final class WindowedReader: ParakeetWindowReading, ParakeetRuntime {
 
     func readAhead(_ window: [Float], words: PersonalWords, progress: ParakeetProgress) async throws {
         log.withLock { $0.progress = progress }
-        let decoder = Decoder(after: progress)
-        try await ParakeetWindowing.decodeNextWindow(of: progress, decoder: { Decoder(decoder.value) }) { range, startFrame in
+        let next = progress.count, decoder = self.decoder(after: progress, words: words, over: nil)
+        guard progress.count == next else { return }
+        try await ParakeetWindowing.decodeNextWindow(
+            of: progress, fingerprint: { _ in ParakeetWindowing.fingerprint(window[...]) }, decoder: { decoder.value }
+        ) { range, startFrame in
             #expect(window.count == range.count)
             return try await self.decode(window[...], at: range, isLast: false, startFrame: startFrame, words: words, decoder: decoder)
         }

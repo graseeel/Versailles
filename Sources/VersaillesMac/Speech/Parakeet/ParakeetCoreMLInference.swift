@@ -326,7 +326,7 @@ actor ParakeetCoreMLInference {
 /// `@unchecked Sendable` justification: `MLModel` is not annotated `Sendable`, but the four models
 /// are `let`s that are never mutated after `init`, and Core ML documents `prediction` as safe to
 /// call concurrently. All per-utterance state (decoder LSTM, `MLMultiArray` scratch buffers,
-/// prediction options) is created inside `read`, or copied from its `ParakeetProgress`, and never stored on `self`, so
+/// prediction options) is created inside `read`, from the numbers in its `ParakeetProgress`, and never stored on `self`, so
 /// concurrent calls (possible through actor reentrancy in `ParakeetCoreMLInference`) share nothing mutable but
 /// `prepared`, which has its lock.
 private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
@@ -336,6 +336,8 @@ private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
     private let joint: MLModel
     private let tokenizer: ParakeetTokenizer
     private let pureDecoder = ParakeetTDTDecoder()
+    /// A load may land on other units, which may hear a doubtful sound otherwise: one reading never mixes two.
+    private let loadID = UUID()
     /// Samples given to the last word, whose end the model does not say.
     private static let lastWord = 7_200
     /// The last list read, ready for use: it only changes when the person edits it.
@@ -382,9 +384,17 @@ private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
     }
 
     func readAhead(_ window: [Float], words: PersonalWords, progress: ParakeetProgress) async throws {
-        var state = try ParakeetDecoderState(after: progress)
+        let next = progress.count
+        var state = try DecoderState()
         let list = list(words)
-        try await ParakeetWindowing.decodeNextWindow(of: progress, decoder: { try state.copied() }) { _, startFrame in
+        if let carried: ParakeetCarriedState = progress.resume(by: .init(load: loadID, words: words), over: nil) {
+            state = try DecoderState(carried)
+        }
+        // What was kept was let go, and `window` is not the first one: the session starts over.
+        guard progress.count == next else { return }
+        try await ParakeetWindowing.decodeNextWindow(
+            of: progress, fingerprint: { _ in ParakeetWindowing.fingerprint(window[...]) }, decoder: { try state.carried() }
+        ) { _, startFrame in
             try await runWindow(window[...], isLast: false, startFrame: startFrame, list: list, state: &state)
         }
     }
@@ -392,10 +402,14 @@ private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
     func read(_ input: [Float], words: PersonalWords, progress: ParakeetProgress) async throws -> ParakeetReading {
         guard !input.isEmpty else { return ParakeetReading(text: "") }
         let samples = input.count < 16_000 ? input + Array(repeating: 0, count: 16_000 - input.count) : input
-        var state = try ParakeetDecoderState(after: progress)
+        var state = try DecoderState()
         let list = list(words)
+        if let carried: ParakeetCarriedState = progress.resume(by: .init(load: loadID, words: words), over: samples) {
+            state = try DecoderState(carried)
+        }
         let merged = try await ParakeetWindowing.decodeUtterance(
-            totalSamples: samples.count, progress: progress, decoder: { try state.copied() }
+            totalSamples: samples.count, progress: progress,
+            fingerprint: { ParakeetWindowing.fingerprint(samples[$0]) }, decoder: { try state.carried() }
         ) { range, isLast, startFrame in
             try await runWindow(samples[range], isLast: isLast, startFrame: startFrame, list: list, state: &state)
         }
@@ -413,7 +427,7 @@ private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
         isLast: Bool,
         startFrame: Int,
         list: ParakeetWordList?,
-        state: inout ParakeetDecoderState
+        state: inout DecoderState
     ) async throws -> ParakeetWindowDecoding {
         let actualLength = min(ParakeetWindowing.modelSamples, ((samples.count + 1279) / 1280) * 1280)
         var audio = Array(samples)
@@ -446,7 +460,7 @@ private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
         isLast: Bool,
         startFrame: Int,
         list: ParakeetWordList?,
-        state: inout ParakeetDecoderState
+        state: inout DecoderState
     ) throws -> ParakeetWindowDecoding {
         guard frameCount > 1 else { return .init(tokens: [], timeJump: 0) }
         let view = try EncoderFrames(frames)
@@ -592,11 +606,38 @@ private extension MLMultiArray {
     }
 }
 
-/// What the decoder carries from one piece to the next. The model writes `hidden` and `cell` in place.
-///
-/// `@unchecked Sendable` justification: each reading works on arrays of its own, and the ones kept in a
-/// `ParakeetProgress` are never written, only copied (`copied()`).
-struct ParakeetDecoderState: @unchecked Sendable {
+extension MLMultiArray {
+    /// Its numbers in order. The model may give an array with gaps between the rows.
+    func numbers() throws -> [Float] {
+        guard dataType == .float32 else { throw VersaillesError.providerUnavailable("Invalid Parakeet decoder tensor") }
+        let first = dataPointer.assumingMemoryBound(to: Float.self)
+        var places = [0]
+        for (length, step) in zip(shape, strides) {
+            places = places.flatMap { place in (0..<length.intValue).map { place + $0 * step.intValue } }
+        }
+        return places.map { first[$0] }
+    }
+
+    /// A new array with these numbers.
+    static func holding(_ numbers: [Float], shape: [NSNumber]) throws -> MLMultiArray {
+        let array = try MLMultiArray(shape: shape, dataType: .float32)
+        guard array.count == numbers.count else { throw VersaillesError.providerUnavailable("Invalid Parakeet decoder tensor") }
+        array.dataPointer.assumingMemoryBound(to: Float.self).update(from: numbers, count: numbers.count)
+        return array
+    }
+}
+
+/// What a `DecoderState` holds between two windows, as plain numbers: the model writes over its arrays in place, and may
+/// be unloaded before anyone goes on from here.
+struct ParakeetCarriedState: Equatable, Sendable {
+    var hidden: [Float]
+    var cell: [Float]
+    var lastToken: Int?
+    /// The part of the last prediction that the next step reads.
+    var projection: [Float]?
+}
+
+struct DecoderState {
     var hidden: MLMultiArray
     var cell: MLMultiArray
     var lastToken: Int?
@@ -608,23 +649,27 @@ struct ParakeetDecoderState: @unchecked Sendable {
         cell.dataPointer.assumingMemoryBound(to: Float.self).initialize(repeating: 0, count: cell.count)
     }
 
-    /// Goes on from the windows already read, or starts.
-    init(after progress: ParakeetProgress) throws {
-        self = try (progress.windows.decoder as? ParakeetDecoderState)?.copied() ?? ParakeetDecoderState()
+    init(_ carried: ParakeetCarriedState) throws {
+        hidden = try .holding(carried.hidden, shape: [2, 1, 640])
+        cell = try .holding(carried.cell, shape: [2, 1, 640])
+        lastToken = carried.lastToken
+        if let projection = carried.projection {
+            let array = try MLMultiArray.holding(projection, shape: [1, 640, 1])
+            cachedPrediction = try MLDictionaryFeatureProvider(dictionary: ["decoder": MLFeatureValue(multiArray: array)])
+        }
     }
 
-    /// The same, sharing no array. Of the last prediction, only the part the next step reads: the whole answer would keep
-    /// arrays of the model, which may be unloaded before anyone goes on from here.
-    func copied() throws -> ParakeetDecoderState {
-        var own = self
-        own.hidden = try hidden.copied()
-        own.cell = try cell.copied()
-        if let projection = cachedPrediction?.featureValue(for: "decoder")?.multiArrayValue {
-            let kept = try MLMultiArray(shape: [1, 640, 1], dataType: .float32)
-            try copy(projection, to: kept, hiddenSize: 640)
-            own.cachedPrediction = try MLDictionaryFeatureProvider(dictionary: ["decoder": MLFeatureValue(multiArray: kept)])
+    func carried() throws -> ParakeetCarriedState {
+        var carried = ParakeetCarriedState(hidden: try hidden.numbers(), cell: try cell.numbers(), lastToken: lastToken)
+        if let cachedPrediction {
+            guard let given = cachedPrediction.featureValue(for: "decoder")?.multiArrayValue else {
+                throw VersaillesError.providerUnavailable("Parakeet decoder returned no projection")
+            }
+            let projection = try MLMultiArray(shape: [1, 640, 1], dataType: .float32)
+            try copy(given, to: projection, hiddenSize: 640)
+            carried.projection = try projection.numbers()
         }
-        return own
+        return carried
     }
 }
 

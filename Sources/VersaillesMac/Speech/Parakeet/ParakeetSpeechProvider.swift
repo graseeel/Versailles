@@ -139,6 +139,9 @@ struct ParakeetPartialPolicy: Sendable {
     /// Past this much audio, no more partials (each would cost more than it gives); the final still comes, and each
     /// window that ends is read for it meanwhile.
     var maximumAudio: Duration = .seconds(30)
+    /// Past this much, what is left waits for the final again: a microphone forgotten open beside a television would keep
+    /// the model reading, and in memory, for as long as it stayed so.
+    var maximumAhead: Duration = .seconds(600)
     /// A partial that took `t` delays the next one by at least `t × loadFactor`: a slow Mac spends at most about
     /// a third of the time on partials.
     var loadFactor: Double = 3
@@ -223,6 +226,8 @@ actor ParakeetSpeechSession: SpeechToTextSession {
     private var aheadTask: Task<Void, Never>?
     /// How much audio there has to be before the next one is looked at.
     private var samplesBeforeNextAhead = 0
+    /// How many of them came to nothing in this utterance.
+    private var aheadMisses = 0
     /// Samples already covered by the last partial (or found silent).
     private var samplesAtLastPartial = 0
     private var partialIntervalSamples = 16_000
@@ -282,8 +287,9 @@ actor ParakeetSpeechSession: SpeechToTextSession {
     /// Past `maximumAudio` nothing more is published, but the final needs each window that ends, whatever is said next:
     /// read now, it is not waited for at the release. One at a time, and never beside a partial.
     private func readAheadIfDue() {
-        guard let windowed, let partials, partialTask == nil, aheadTask == nil,
+        guard let windowed, let partials, partialTask == nil, aheadTask == nil, aheadMisses < 2,
               samples.count > ParakeetPartialPolicy.samples(partials.maximumAudio),
+              samples.count <= ParakeetPartialPolicy.samples(partials.maximumAhead),
               samples.count >= samplesBeforeNextAhead, samples.count - samplesAtLastPartial >= loadSamples else { return }
         let range = windowed.nextWindow(after: progress)
         guard samples.count > range.upperBound else { return }
@@ -298,9 +304,15 @@ actor ParakeetSpeechSession: SpeechToTextSession {
             // One that fails is read by the final, which says so if it fails too.
             let took = await clock.measure { try? await windowed.readAhead(window, words: words, progress: progress) }
             self.aheadTask = nil
-            // A slow Mac rests between two, as between partials. After a failure, for as long as a window lasts.
-            self.samplesBeforeNextAhead = start + (windowed.nextWindow(after: progress) != range
-                ? Int(Double(ParakeetPartialPolicy.samples(took)) * partials.loadFactor) : range.count)
+            guard windowed.nextWindow(after: progress).lowerBound > range.lowerBound else {
+                // The model failed, or is not the one that read the others and they were let go. Tried once more, after as
+                // long as a window lasts; then all that is missing is left to the final.
+                self.aheadMisses += 1
+                self.samplesBeforeNextAhead = start + range.count
+                return
+            }
+            // A slow Mac rests between two, as between partials.
+            self.samplesBeforeNextAhead = start + Int(Double(ParakeetPartialPolicy.samples(took)) * partials.loadFactor)
         }
     }
 
@@ -445,6 +457,7 @@ actor ParakeetSpeechSession: SpeechToTextSession {
         // A window being read ahead is one the final needs: it ends, instead of being read again.
         await aheadTask?.value
         samplesBeforeNextAhead = 0
+        aheadMisses = 0
         samplesAtLastPartial = 0
         samplesAtLastPause = 0
         lastPartialText = ""

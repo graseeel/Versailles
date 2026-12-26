@@ -228,6 +228,66 @@ struct ParakeetUnitTests {
         #expect(reader.started.dropFirst(2) == ParakeetWindowing.windows(totalSamples: audio.count).dropFirst())
     }
 
+    enum Doubt: CaseIterable, Sendable {
+        case anotherSound, oneSampleOff, oneSampleLater, endingWithAWindow, otherWords, loadedAgain
+        case noState, oneWindowTooMany, notCompared, readOutOfPlace
+    }
+
+    /// What was kept is only used when it is what this model, with these words, would find again in this audio. On any
+    /// doubt all of it is read, and says what a full reading says.
+    @Test(arguments: Doubt.allCases) func onAnyDoubtEverythingIsReadAgain(doubt: Doubt) async throws {
+        let said = WindowedReader.voice(600_000), reader = WindowedReader(), progress = ParakeetProgress()
+        _ = try await reader.read(said, words: PersonalWords(), progress: progress)
+        #expect(progress.count == 2)
+        var audio = said, words = PersonalWords()
+        switch doubt {
+        case .anotherSound: audio = WindowedReader.voice(600_000, seed: 2)
+        case .oneSampleOff: audio[100_000] += 0.001
+        case .oneSampleLater: audio.removeFirst()
+        case .endingWithAWindow: audio.removeLast(audio.count - ParakeetWindowing.window(1).upperBound)
+        case .otherWords: words = PersonalWords(["GitHub"])
+        case .loadedAgain: reader.loadAgain()
+        case .noState: progress.windows.decoder = nil
+        case .oneWindowTooMany: progress.windows.pieces.append([])
+        case .notCompared: progress.windows.audio[1] = nil
+        case .readOutOfPlace:
+            progress.windows = ParakeetReadWindows()
+            try await reader.readAhead(Array(said[ParakeetWindowing.window(1)]), words: words, progress: progress)
+        }
+        let before = reader.started.count
+        let reading = try await reader.read(audio, words: words, progress: progress)
+        let whole = try await WindowedReader().read(audio, words: words)
+        #expect(reading.text == whole.text)
+        #expect(reading.confidence == whole.confidence)
+        #expect(reading.wordMarks == whole.wordMarks)
+        #expect(Array(reader.started.dropFirst(before)) == ParakeetWindowing.windows(totalSamples: audio.count))
+    }
+
+    /// A state that cannot be kept costs the next reading its time, and this one nothing.
+    @Test func aStateThatCannotBeKeptDoesNotEndTheReading() async throws {
+        let progress = ParakeetProgress()
+        let pieces = try await ParakeetWindowing.decodeUtterance(
+            totalSamples: 300_000, progress: progress, fingerprint: { $0.lowerBound },
+            decoder: { throw VersaillesError.providerUnavailable("test") }
+        ) { _, _, _ in .init(tokens: [.init(id: 1, frame: 100, probability: 1)], timeJump: 0) }
+        #expect(!pieces.isEmpty)
+        #expect(progress.count == 1 && progress.windows.decoder == nil)
+    }
+
+    /// Core ML may give an array with gaps between the rows: here two rows of three, four apart.
+    @Test func theNumbersOfAnArrayComeInOrderWhateverItsLayout() throws {
+        let memory = UnsafeMutablePointer<Float>.allocate(capacity: 8)
+        defer { memory.deallocate() }
+        for index in 0..<8 { memory[index] = Float(index) }
+        let array = try MLMultiArray(dataPointer: memory, shape: [2, 1, 3], dataType: .float32, strides: [4, 4, 1], deallocator: nil)
+        let numbers = try array.numbers()
+        #expect(numbers == [0, 1, 2, 4, 5, 6])
+        #expect(try MLMultiArray.holding(numbers, shape: [2, 1, 3]).numbers() == numbers)
+        #expect(throws: VersaillesError.self) { _ = try MLMultiArray.holding(numbers, shape: [2, 1, 4]) }
+        let whole = try MLMultiArray(shape: [1], dataType: .int32)
+        #expect(throws: VersaillesError.self) { _ = try whole.numbers() }
+    }
+
     /// The model writes the decoder's arrays in place, and its last answer is read at the next step.
     @Test func whatTheDecoderCarriesIsCopiedNotShared() throws {
         func filled(_ shape: [NSNumber], _ value: Float) throws -> MLMultiArray {
@@ -237,17 +297,15 @@ struct ParakeetUnitTests {
         }
         // The projection as the graph may give it: the pieces along the last axis.
         let projection = try filled([1, 1, 640], 3)
-        var state = try ParakeetDecoderState()
+        var state = try DecoderState()
         (state.hidden, state.cell, state.lastToken) = (try filled([2, 1, 640], 1), try filled([2, 1, 640], 2), 7)
         state.cachedPrediction = try MLDictionaryFeatureProvider(dictionary: [
             "decoder": MLFeatureValue(multiArray: projection), "h_out": MLFeatureValue(multiArray: state.hidden),
         ])
-        let progress = ParakeetProgress()
-        progress.windows = ParakeetReadWindows(pieces: [[]], timeJump: 0, decoder: try state.copied())
-        let next = try ParakeetDecoderState(after: progress)
+        let carried = try state.carried(), next = try DecoderState(carried)
         for array in [state.hidden, state.cell, projection, next.hidden, next.cell] { array[5] = -1 }
 
-        let again = try ParakeetDecoderState(after: progress)
+        let again = try DecoderState(carried)
         #expect(again.lastToken == 7)
         #expect(again.hidden[5].floatValue == 6 && again.hidden[1_279].floatValue == 1_280)
         #expect(again.cell[5].floatValue == 7 && again.cell[1_279].floatValue == 1_281)

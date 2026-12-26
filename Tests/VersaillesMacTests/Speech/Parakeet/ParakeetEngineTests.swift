@@ -166,11 +166,13 @@ struct ParakeetInferenceTests {
         #expect(loads.count == 1)
     }
 
-    /// The windows already read are still good for the model that comes after: unloaded for being idle, or dropped for
-    /// an error of its own.
-    @Test(.timeLimit(.minutes(5)), arguments: [false, true]) func aModelLoadedAgainGoesOnFromTheWindowsAlreadyRead(fails: Bool) async throws {
-        let loads = Counter(), reader = WindowedReader(failing: fails ? [1] : [])
-        let inference = ParakeetCoreMLInference(idleTimeout: UnexercisedClocks.idleTimeout) { loads.increment(); return reader }
+    /// The model that comes after, unloaded for being idle or dropped for an error of its own, may be on other units: it
+    /// reads all of it, so a text is never half of one and half of the other.
+    @Test(.timeLimit(.minutes(5)), arguments: [false, true]) func aModelLoadedAgainReadsEverythingItself(fails: Bool) async throws {
+        let loads = Counter(), first = WindowedReader(failing: fails ? [1] : []), second = WindowedReader()
+        let inference = ParakeetCoreMLInference(idleTimeout: UnexercisedClocks.idleTimeout) {
+            loads.increment() == 1 ? first : second
+        }
         let audio = WindowedReader.voice(600_000), windows = ParakeetWindowing.windows(totalSamples: audio.count)
         let progress = ParakeetProgress()
         try await inference.readAhead(Array(audio[windows[0]]), words: PersonalWords(), progress: progress)
@@ -185,7 +187,7 @@ struct ParakeetInferenceTests {
         let reading = try await inference.read(audio, words: PersonalWords(), progress: progress)
         #expect(try await reading.text == WindowedReader().read(audio).text)
         #expect(loads.count == 2)
-        #expect(Array(reader.started.suffix(2)) == Array(windows.dropFirst()))
+        #expect(second.started == windows)
     }
 
     @Test(.timeLimit(.minutes(5))) func cancellingWarmUpDuringLoadReturnsPromptlyAndLoadsNothing() async throws {

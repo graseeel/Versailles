@@ -256,6 +256,13 @@ targets += [
 ]
 #endif
 
+// CI only. A kept build must look at the content of the files, not at their dates: a checkout gives every file a new date.
+if Context.environment["VERSAILLES_KEPT_BUILD"] == "1" {
+    for target in targets {
+        target.swiftSettings = (target.swiftSettings ?? []) + [.unsafeFlags(["-enable-incremental-file-hashing"])]
+    }
+}
+
 let package = Package(
     name: "Versailles",
     platforms: [.macOS(.v14)],

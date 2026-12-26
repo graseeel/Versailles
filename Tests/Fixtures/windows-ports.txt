@@ -67,7 +67,9 @@ OnboardingFlow.setGlobalShortcut(): The Shortcut page saves it with the settings
 OnboardingFlow.testConnection(): The Providers page tests the provider being edited by itself.
 OnboardingFlow.testProviderConnection(): The Providers page tests the provider being edited by itself.
 OnboardingFlow.testProviderWithRealCall(): The Providers page tests the provider being edited by itself.
+ParakeetProgress: The engine of Windows reads the whole audio each time and keeps no windows, so there is nothing to carry.
 ParakeetTranscribing.read(_:words:): This recognizer takes no list of words: the engine puts the saved ones in each reading by itself.
+ParakeetWindowReading: The engine of Windows reads the whole audio each time, so the session never reads ahead.
 PlatformProviderFactories: What the Mac adds to the common ones is Apple's voice.
 ProviderRegistry.register(): The voice of this computer goes in front of the ones over the internet in `makeVoice`, and not in the registry.
 SafetyStepGate.taintTracker: Each gate makes its own, and each session has its own gate, as on the Mac.

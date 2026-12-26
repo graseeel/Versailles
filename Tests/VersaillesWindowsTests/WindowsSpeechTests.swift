@@ -223,8 +223,13 @@ struct WindowsSpeechAsyncLifetimeTests: @unchecked Sendable {
         }
 
         let text = "A short invented reply for the cancellation lifetime test."
+        // Armed first: a synthesis that started before went through the gate, and nobody was held.
+        try #require(versailles_win_tts_test_arm(phase) == 1)
         let task = Task.detached { Self.synthesize(text, voice: voice.displayName, cancel: cancel.raw) }
-        let held = versailles_win_tts_test_hold(phase, 10_000)
+        // Waited for on a thread of its own: here it would keep one of the few that also have to run the synthesis.
+        let held = await withCheckedContinuation { reached in
+            Thread.detachNewThread { reached.resume(returning: versailles_win_tts_test_held(10_000)) }
+        }
         #expect(held == 1, "the selected phase was not reached")
         versailles_win_tts_cancel_signal(cancel.raw)
         let status = await withTaskGroup(of: Int32?.self) { group -> Int32? in

@@ -169,8 +169,9 @@ extension WindowsPillTests {
         for (x, y) in [(0, 0), (1, 1), (333, 222), (GetSystemMetrics(SM_CXSCREEN) - 1, GetSystemMetrics(SM_CYSCREEN) - 1)] as [(Int32, Int32)] {
             try await driver.execute(.moveMouse(to: Point(x: Double(x), y: Double(y))))
             var place = POINT()
-            GetCursorPos(&place)
-            #expect(place.x == x && place.y == y)
+            let read = GetCursorPos(&place)
+            #expect(read && place.x == x && place.y == y,
+                    "requested (\(x), \(y)), read (\(place.x), \(place.y)), GetCursorPos returned \(read)")
         }
     }
 

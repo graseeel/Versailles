@@ -163,6 +163,11 @@ import VersaillesTestSupport
     #expect(!StopPhraseRecognizer.isStopPhrase("prepare o relatório"))
 }
 
+@Test func temporaryCodeWithUppercaseAccentIsRedacted() {
+    let output = PrivacyRedactor().redactText("CÓDIGO: 123456")
+    #expect(output.text == "<redacted:otp>")
+}
+
 @Test func privacyRedactorRedactsSecretsCardsAndCredentialedURLs() {
     let secret = Secret("exact-secret-value-123")
     let input = """

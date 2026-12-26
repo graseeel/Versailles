@@ -134,7 +134,7 @@ struct EndOfTextKeysTests {
                 let driver = FakeInputDriver()
                 #expect(await Self.press(combo, in: app, by: reader, driver, target: target, system: system) == .success, "\(system) \(combo)")
                 #expect(driver.recordedPrimitives() == [.press(combo)], "\(system) \(combo)")
-                if system == .mac {
+                if system != .windows {
                     #expect(reader.recordedQueries().isEmpty, "\(combo)")
                     #expect(reader.recordedActions().isEmpty, "\(combo)")
                 } else {

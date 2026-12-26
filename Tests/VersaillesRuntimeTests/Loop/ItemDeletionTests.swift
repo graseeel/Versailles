@@ -297,7 +297,7 @@ private actor Router: TurnRouter, ScreenlessRouting {
     private(set) var askedModel = 0
     init(_ steps: [ActionStep]? = nil, on system: HostSystem) {
         self.steps = steps
-        engine = TurnRouterEngine(plannerPromptBuilder: PlannerPromptBuilder(configuration: PlannerPromptConfiguration(isWindows: system == .windows)))
+        engine = TurnRouterEngine(plannerPromptBuilder: PlannerPromptBuilder(configuration: PlannerPromptConfiguration(isWindows: system == .windows, isLinux: system == .linux)))
     }
 
     nonisolated func screenNeed(_ transcript: Transcript, context: RoutingContext) -> ScreenNeed { engine.screenNeed(transcript, context: context) }

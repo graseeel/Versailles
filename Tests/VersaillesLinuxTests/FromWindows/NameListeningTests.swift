@@ -129,12 +129,13 @@ private final class Room: @unchecked Sendable {
     private var current = State()
     private var frames: AsyncStream<WakeAudioFrame>.Continuation?
     private(set) var names: NameListening!
-    private let tail: MicrophoneTail
+    private let tail: MicrophoneTail, isPlaying: Bool
     var state: State { lock.withLock { current } }
     func change(_ change: (inout State) -> Void) { lock.withLock { change(&current) } }
 
     init(hears words: String, hasMicrophone: Bool = true, nameScore: Float? = nil, isPlaying: Bool = false, who: MeasuredVoice? = nil) {
         current.hasMicrophone = hasMicrophone
+        self.isPlaying = isPlaying
         tail = MicrophoneTail(now: { 0 }, soundPlaying: { isPlaying })
         var app = NameListening.App(
             recognizer: { [self] in state.hasModel ? Recognizer(room: self, words: words) : nil },
@@ -156,10 +157,11 @@ private final class Room: @unchecked Sendable {
         names = NameListening(app: app, tail: tail)
     }
 
-    /// What was heard a while ago counts as silence only when somebody looked then.
+    /// What was heard a while ago counts as silence only when somebody looked then. With all the suites running, the look may take
+    /// longer than any count of turns; with sound playing there is no silence to wait for.
     func readWhatPlays() async {
         _ = tail.take(AudioChunk(format: Self.format, data: Data(count: 640), hostTimeNanos: 1), level: 0, from: .wake, keeps: true, isRead: false)
-        for _ in 0..<10_000 where tail.mayHaveSounded(since: 0) { await Task.yield() }
+        while !isPlaying, tail.mayHaveSounded(since: 0), !Task.isCancelled { await Task.yield() }
     }
 
     /// 400 ms of the room, 600 ms of a voice and two seconds of the room again, all heard by now: the ages stand for a clock.

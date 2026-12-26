@@ -58,11 +58,13 @@ private func evaluate(_ action: Action, origin: ActionOrigin, flows: Set<Sensiti
 @Test func confirmationSaysReturnWillBePressedAndHowManyTimes() {
     let field = messagingField().id
     let once = evaluate(.typeText(text: "oi\n", into: .element(field)), origin: .planner)
-    #expect(once.summary.contains(localizedText("apertar Return", "press Return")))
+    // The gate names the key as the keyboard of this system does.
+    let key = SystemNames.on(.current).returnKey
+    #expect(once.summary.contains(localizedText("apertar \(key)", "press \(key)")))
     #expect(!once.summary.contains(localizedText("vezes", "times")))
 
     let thrice = evaluate(.typeText(text: "a\nb\r\nc\r", into: .element(field)), origin: .planner)
-    #expect(thrice.summary.contains(localizedText("apertar Return 3 vezes", "press Return 3 times")))
+    #expect(thrice.summary.contains(localizedText("apertar \(key) 3 vezes", "press \(key) 3 times")))
     // The text is shown on one line, never with its line breaks.
     #expect(!thrice.summary.contains("a\nb"))
 }
@@ -72,12 +74,13 @@ private func evaluate(_ action: Action, origin: ActionOrigin, flows: Set<Sensiti
     let plain = evaluate(.typeText(text: "oi", into: .element(field)), origin: .user)
     #expect(plain.risk == .low)
     #expect(plain.verdict == .allow)
-    #expect(!plain.summary.contains("Return"))
+    let key = SystemNames.on(.current).returnKey
+    #expect(!plain.summary.contains(key))
 
     // setValue writes the break as text and presses no key.
     let value = evaluate(.setValue(field, value: "oi\n"), origin: .user)
     #expect(value.risk == .low)
-    #expect(!value.summary.contains("Return"))
+    #expect(!value.summary.contains(key))
 }
 
 /// A change in the person's own text types only what is another, and none of its line breaks is a Return where that may send it.
@@ -88,12 +91,12 @@ private func evaluate(_ action: Action, origin: ActionOrigin, flows: Set<Sensiti
         step.textPlacement = placement
         return SafetyGate().evaluate(step: step, context: lineBreakContext(flows: flows), taint: taint)
     }
-    let theirs = judged(.instead(of: draft), better)
-    #expect(theirs.verdict == .allow && theirs.risk == .low && !theirs.reasons.contains(.send) && !theirs.summary.contains("Return"))
+    let theirs = judged(.instead(of: draft), better), key = SystemNames.on(.current).returnKey
+    #expect(theirs.verdict == .allow && theirs.risk == .low && !theirs.reasons.contains(.send) && !theirs.summary.contains(key))
     // The same words as a text of its own, or in the place of the assistant's, do press it.
     for placement in [nil, TextPlacement.replacing(draft), .after(draft)] {
         let new = judged(placement, better)
-        #expect(new.verdict == .confirm && new.reasons.contains(.send) && new.summary.contains("Return"))
+        #expect(new.verdict == .confirm && new.reasons.contains(.send) && new.summary.contains(key))
     }
     // All of the new text is still looked at, whatever part of it is typed.
     let card = judged(.instead(of: "o cartao 4111 1111 1111 1111\nobrigado"), "o cartão 4111 1111 1111 1111\nobrigado")

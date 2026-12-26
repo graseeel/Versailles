@@ -135,12 +135,13 @@ struct SessionCoordinatorR5Tests {
         )
         let collector = await EventCollector(bus: harness.eventBus)
         let turn = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("devagar")) }
-        // Deterministic order: the gate parks, the watchdog fires, runTurn returns
-        // with the voice latch still unreleased (proof by order, not the clock).
+        // Deterministic order: the gate parks, the watchdog fires, the notice enters the voice, its own time
+        // passes and runTurn returns with the voice latch still unreleased (proof by order, not the clock).
         #expect(await gateLatch.waitUntilEntered())
         await harness.time.expireWatchdog()
-        await turn.value
         #expect(await speakLatch.waitUntilEntered(), "terminal notice should have entered the parked voice")
+        harness.time.advance(by: SessionCoordinator.noticeLimit)
+        await turn.value
         #expect(await executor.executedSteps.isEmpty)
         #expect(await collector.waitFor { events in
             events.contains { if case .assistantSpeech = $0 { return true }; return false }

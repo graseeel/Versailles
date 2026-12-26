@@ -26,8 +26,12 @@ struct JevRealCallTests {
     "msg":"Input should be a valid dictionary or object to extract fields from","input":"SENSITIVE-INPUT-ECHO"}]}
     """
 
+    static func defaultTimeout(on system: HostSystem = .current) -> Duration {
+        system == .windows ? .seconds(60) : .seconds(5)
+    }
+
     private func tester(
-        _ transport: any HTTPTransport, timeout: Duration = .seconds(5)
+        _ transport: any HTTPTransport, timeout: Duration = Self.defaultTimeout()
     ) async throws -> ProviderConnectionTester {
         let secrets = InMemorySecretStore()
         try await secrets.setSecret(Secret(Self.jevKey), for: SecretRef(name: "provider.jev.apiKey"))
@@ -79,6 +83,15 @@ struct JevRealCallTests {
         #expect(question["type"] as? String == "noul")
         #expect(question["criteria"] == nil)
         #expect(sentObject["state"] as? String == "ping")
+    }
+
+    @Test func defaultTimeoutIsLongerOnlyOnWindows() async throws {
+        #expect(Self.defaultTimeout(on: .mac) == .seconds(5))
+        #expect(Self.defaultTimeout(on: .windows) == .seconds(60))
+        let transport = StubTransport { _ in HTTPResponse(statusCode: 200, body: Data(Self.okBody.utf8)) }
+        let report = await (try await tester(transport)).testJevWithRealCall(ConfiguredProvider.jev())
+        #expect(report.isSuccess)
+        #expect(transport.recordedRequests().first?.timeout == Self.defaultTimeout())
     }
 
     // MARK: - Status mapping over a real loopback server

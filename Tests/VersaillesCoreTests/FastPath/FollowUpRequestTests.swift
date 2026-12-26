@@ -8,9 +8,9 @@ struct FollowUpRequestTests {
     private static let down = "scroll focused 0,-400"
     private static let undo = "press cmd+z", zoomIn = "press cmd+equal"
 
-    private func evaluate(_ text: String, after line: String? = nil, locale: String = "pt-BR", origin: RequestOrigin = .openMicrophone) -> FastPathDecision {
+    private func evaluate(_ text: String, after line: String? = nil, locale: String = "pt-BR", origin: RequestOrigin = .openMicrophone, system: HostSystem = .current) -> FastPathDecision {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
-        return FastPathEngine().evaluate(
+        return FastPathEngine(system: system).evaluate(
             transcript: Transcript(id: UUID(), text: text, isFinal: true, locale: locale, startedAt: now, updatedAt: now,
                                    providerID: "apple-speech", origin: origin),
             sessionOpen: true, snapshot: nil, lastActionLine: line)
@@ -88,7 +88,7 @@ struct FollowUpRequestTests {
 
     @Test(arguments: ["pt-BR", "en-US"])
     func whatIsCounted(locale: String) throws {
-        let redo = try Action.press(KeyCombo(key: "z", modifiers: [.command, .shift])).line
+        let redo = try Action.press(#require(CommonCommand.redo.keys().first)).line
         for said in Self.once {
             for named in ["heard", "media", "alone"] {
                 #expect(evaluate(said, after: "track next \(named)", locale: locale).intent == .media(.next), "\(said)")
@@ -100,6 +100,30 @@ struct FollowUpRequestTests {
             }
         }
         for line in ["track next media", Self.undo] { #expect(evaluate("mais", after: line).route == .ignore) }
+    }
+
+    @Test func redoFollowsOnlyItsOwnSystem() {
+        let cases: [(system: HostSystem, own: String, other: String, otherSpoken: String)] = [
+            (.mac, "press shift+cmd+z", "press cmd+y", "aperta command y"),
+            (.windows, "press cmd+y", "press shift+cmd+z", "aperta control shift z"),
+        ]
+        for entry in cases {
+            let otherPressed = evaluate(entry.otherSpoken, origin: .shortcut, system: entry.system)
+            #expect(otherPressed.actionLines == [entry.other], "\(entry.system)")
+            #expect(FollowUpRequest.line(of: otherPressed, saying: entry.otherSpoken, on: entry.system) == nil, "\(entry.system)")
+            #expect(!FollowUpRequest.isKept(entry.other, on: entry.system), "\(entry.system)")
+            #expect(FollowUpRequest.isKept(entry.own, on: entry.system), "\(entry.system)")
+            for (redoWord, repeatWord, locale) in [("refaz", "de novo", "pt-BR"), ("redo", "again", "en-US")] {
+                let redone = evaluate(redoWord, locale: locale, system: entry.system)
+                #expect(FollowUpRequest.line(of: redone, saying: redoWord, on: entry.system) == entry.own, "\(entry.system) \(redoWord)")
+                let repeatedOwn = evaluate(repeatWord, after: entry.own, locale: locale, system: entry.system)
+                #expect(repeatedOwn.actionLines == [entry.own], "\(entry.system) \(repeatWord)")
+                #expect(repeatedOwn.onlyMovesTheScreen(saying: repeatWord, after: entry.own, on: entry.system), "\(entry.system) \(repeatWord)")
+                let repeatedOther = evaluate(repeatWord, after: entry.other, locale: locale, system: entry.system)
+                #expect(repeatedOther.actionLines == [entry.other], "\(entry.system) \(repeatWord) after \(entry.other)")
+                #expect(!repeatedOther.onlyMovesTheScreen(saying: repeatWord, after: entry.other, on: entry.system), "\(entry.system) \(repeatWord)")
+            }
+        }
     }
 
     // MARK: - What a request leaves

@@ -42,14 +42,39 @@ struct ReasoningEffortLadderTests {
 
     """
 
-    private func openAI(effort: String?, _ transport: SequencedTransport) -> OpenAICompatibleGenerator {
+    private func openAI(
+        effort: String?, _ transport: SequencedTransport, memory: GeneratorSupport.EffortMemory = .init()
+    ) -> OpenAICompatibleGenerator {
         OpenAICompatibleGenerator(
             configuration: .init(
                 baseURL: URL(string: "https://api.quebragalho.dev/v1")!, model: "gpt-6-luna", apiKey: Self.key,
                 reasoningEffort: effort
             ),
-            transport: transport
+            transport: transport,
+            effortMemory: memory
         )
+    }
+
+    /// The memory outlives the generators, so a 400 that had a passing cause must not lower the model for good.
+    @Test func aRefusalIsForgottenAfterAWhileAndUsingItDoesNotRenewIt() async throws {
+        let calls = GeneratorSupport.EffortMemory.callsPerRefusal
+        let transport = SequencedTransport(
+            steps: [Self.refusal] + Array(repeating: .sse(Self.openAIAnswer), count: calls + 3)
+        )
+        let generator = openAI(effort: "none", transport)
+        for _ in 0..<(calls + 3) {
+            _ = try await run(generator.generate(request()))
+        }
+        let sent = bodies(transport).map { $0["reasoning_effort"] as? String }
+        #expect(sent == ["none"] + Array(repeating: "low", count: calls + 1) + ["none", "none"])
+    }
+
+    @Test func aRememberedRefusalIsNotCarriedToAnotherLadder() async throws {
+        let memory = GeneratorSupport.EffortMemory()
+        let transport = SequencedTransport(steps: [Self.refusal, .sse(Self.openAIAnswer), .sse(Self.openAIAnswer)])
+        _ = try await run(openAI(effort: "none", transport, memory: memory).generate(request()))
+        _ = try await run(openAI(effort: "low", transport, memory: memory).generate(request()))
+        #expect(bodies(transport).map { $0["reasoning_effort"] as? String } == ["none", "low", "low"])
     }
 
     @Test func openAICompatibleFallsFromNoneToLowToNothingAndRemembersIt() async throws {
@@ -88,7 +113,8 @@ struct ReasoningEffortLadderTests {
 
     private func gemini(_ transport: SequencedTransport) -> GeminiGenerator {
         GeminiGenerator(
-            configuration: .init(model: "gemini-3.1-flash-lite", apiKey: Self.key), transport: transport
+            configuration: .init(model: "gemini-3.1-flash-lite", apiKey: Self.key), transport: transport,
+            effortMemory: .init()
         )
     }
 
@@ -198,7 +224,8 @@ struct ReasoningEffortLadderTests {
 
     private func chatGPT(_ transport: SequencedTransport) -> ChatGPTSubscriptionGenerator {
         ChatGPTSubscriptionGenerator(
-            configuration: .init(model: "gpt-6.2-sol"), tokens: StaticTokens(), transport: transport
+            configuration: .init(model: "gpt-6.2-sol"), tokens: StaticTokens(), transport: transport,
+            effortMemory: .init()
         )
     }
 

@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(VersaillesMac)
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 @testable import VersaillesRuntime
 
 @Suite("The sound of the name: the arithmetic")
@@ -82,6 +86,7 @@ struct SoundOfTheNameTests {
         }
     }
 
+    #if canImport(Darwin)
     /// Counted in the time of the processor, which other tests running at the same moment do not make longer.
     @Test func howLongADecisionTakes() throws {
         let sound = SoundOfTheName(file: Self.weights), voice = Self.voice(Self.start)
@@ -95,6 +100,7 @@ struct SoundOfTheNameTests {
         // Of a build without optimization. The app's takes well under a millisecond.
         #expect(times[20] < 100)
     }
+    #endif
 
     @Test func nothingWithoutTheWeights() {
         let missing = SoundOfTheName(file: Self.root.appendingPathComponent("Resources/NameSound/none.f16"))
@@ -103,6 +109,25 @@ struct SoundOfTheNameTests {
         #expect(SoundOfTheName.inTheApp(Bundle(for: Here.self)) == nil, "built from the source, only the words count")
     }
     private final class Here {}
+
+    @Test func inTheAppWithTheWeightsBesideIt() throws {
+        let app = FileManager.default.temporaryDirectory.appendingPathComponent("José's app \(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: app) }
+        try FileManager.default.copyItem(at: Self.weights, to: app.appendingPathComponent("versailles.f16"))
+        let bundle = try #require(Bundle(url: app))
+        let sound = try #require(SoundOfTheName.inTheApp(bundle))
+        #expect(sound.load())
+    }
+
+    /// Nothing else would tell that they are missing: the app would go on, by the words only.
+    @Test("each package brings the weights", arguments: ["package-app.sh", "package-windows.ps1"])
+    func inThePackage(script: String) throws {
+        let name = SoundOfTheName.resource.name + "." + SoundOfTheName.resource.type
+        let text = try String(contentsOf: Self.root.appendingPathComponent("scripts/\(script)"), encoding: .utf8)
+        let copies = text.split(whereSeparator: \.isNewline).filter { !$0.hasPrefix("#") && $0.components(separatedBy: name).count == 3 }
+        #expect(copies.count == 1, "one line that copies \(name) under the same name")
+    }
 
     /// Every weight the same: the arithmetic takes them, and hears the name in anything.
     @Test func otherWeightsOfTheSameSizeAreNotUsed() throws {

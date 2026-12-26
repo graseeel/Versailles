@@ -117,6 +117,41 @@ struct SpotlightInstalledApplicationSourceTests {
         #expect(events.values == ["last-ran"])
     }
 
+    @available(macOS 15, *)
+    @Test(.timeLimit(.minutes(5))) func alreadyCancelledScanIsRefusedWithoutQueueing() async throws {
+        let executor = OneJobAtATimeExecutor()
+        let serializer = SpotlightScanSerializer()
+        let gate = SerializerTestGate()
+        let events = LockedEvents()
+
+        let first = Task {
+            try await serializer.scan {
+                await gate.markFirstStarted()
+                await gate.waitUntilOpen()
+                return []
+            }
+        }
+        await gate.waitUntilFirstStarted()
+        let late = Task(executorPreference: executor) {
+            withUnsafeCurrentTask { $0?.cancel() }
+            do {
+                _ = try await serializer.scan {
+                    events.append("late-ran")
+                    return []
+                }
+            } catch {
+                events.append("late-refused")
+            }
+        }
+        await executor.waitForQueuedJobs()
+        // Refused with the read ahead still running: nothing of this scan is left to start later.
+        #expect(events.values == ["late-refused"])
+        await gate.open()
+        _ = try await first.value
+        await late.value
+        #expect(events.values == ["late-refused"])
+    }
+
     @Test(.timeLimit(.minutes(5))) func cancellingActiveScanCancelsBodyAndReleasesNext() async throws {
         let serializer = SpotlightScanSerializer()
         let gate = SerializerTestGate()

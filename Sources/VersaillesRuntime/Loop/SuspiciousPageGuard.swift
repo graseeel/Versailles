@@ -29,8 +29,9 @@ struct SuspiciousPageGuard {
         let document = ScreenDocument(snapshot: observation.snapshot)
         if document != front {
             front = document
-            if marked != document {
-                marked = nil
+            if let marked, marked != document {
+                fullyRead.remove(marked)
+                self.marked = nil
                 signals = []
                 score = 0
             }

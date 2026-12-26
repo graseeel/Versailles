@@ -20,7 +20,7 @@ extension FastPathDecision {
 
     /// What these words close, send, delete, buy or pay, and what the safety gate always asks the person about. Read from
     /// the words and from what the grammar makes of them: "fecha o Safari" says it, and Command-W does it.
-    func consequences(saying request: String) -> Set<ConfirmationCategory> {
+    func consequences(saying request: String, on system: HostSystem = .current) -> Set<ConfirmationCategory> {
         var all = ConfirmationCategoryPolicy.requestedCategories(in: request).subtracting([.copyAndPaste])
         switch intent {
         case .close, .closeTab: all.insert(.closeOrQuit)
@@ -33,7 +33,7 @@ extension FastPathDecision {
             case let .press(combo):
                 switch combo.key {
                 case "w" where combo.modifiers.contains(.command), "q" where combo.modifiers.contains(.command): all.insert(.closeOrQuit)
-                case "delete", "forward-delete": all.insert(.deleteRecoverably)
+                case _ where combo.mayDelete(on: system): all.insert(.deleteRecoverably)
                 case "return": all.insert(.sendOrPublish)
                 default: break
                 }

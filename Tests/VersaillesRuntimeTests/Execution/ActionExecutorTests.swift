@@ -991,12 +991,12 @@ struct RunningApplicationIdentityTests {
 
     private let system = AppRef(bundleID: "com.example.system.files", name: "Arquivos", pid: 90)
 
-    private func open(_ name: String, running: [AppRef]) async -> (ActionExecutionResult, [String]) {
+    private func open(_ name: String, running: [AppRef], on host: HostSystem = .current) async -> (ActionExecutionResult, [String]) {
         let apps = FakeApplicationController(runningApplications: running)
         let executor = ActionExecutor(
             input: FakeInputDriver(), applications: apps, accessibility: FakeAccessibilityReader(),
             eventBus: EventBus(), configuration: ActionExecutorConfiguration(), applicationResolver: EmptyCatalog(),
-            clock: RecordingClock(), style: { ActionStyle(typingMode: .fastTyping, visibility: .background) }
+            clock: RecordingClock(), style: { ActionStyle(typingMode: .fastTyping, visibility: .background) }, system: host
         )
         let result = await executor.executeStep(
             ActionStep(id: UUID(), action: .openApplication(name: name), origin: .fastPath),
@@ -1009,6 +1009,30 @@ struct RunningApplicationIdentityTests {
         let (result, opened) = await open("com.example.system.files", running: [system])
         #expect(result.outcome == .success)
         #expect(opened == ["com.example.system.files"])
+    }
+
+    /// "Abre a pasta downloads" was refused before Windows was asked: a folder is no application of the catalog. Only the ones of the table are opened.
+    @Test func aFolderThatWindowsKnowsByNameIsOpened() async {
+        for place in Set(FastPathConfig.windowsSystemFolders.values) {
+            let (result, opened) = await open(place, running: [], on: .windows)
+            #expect(result.outcome == .success && opened == [place], "\(place)")
+            #expect(await open(place, running: [], on: .mac).1.isEmpty, "\(place)")
+        }
+        for other in ["shell:Startup", "shell:downloads\\conta.exe", #"C:\Windows\System32\cmd.exe"#] {
+            #expect(await open(other, running: [], on: .windows).1.isEmpty, "\(other)")
+        }
+    }
+
+    /// The address comes from the table, by the name of the page; one written by the model, or anywhere else, opens nothing.
+    @Test func aPageOfTheSettingsOpensByItsNameAndNeverByAnAddress() async {
+        for (name, address) in [("configurações do wi-fi", "ms-settings:network-wifi"), ("display settings", "ms-settings:display")] {
+            let (result, opened) = await open(name, running: [], on: .windows)
+            #expect(result.outcome == .success && opened == [address], "\(name): \(opened)")
+            #expect(await open(name, running: [], on: .mac).1.isEmpty, "\(name)")
+        }
+        for other in ["ms-settings:network-wifi", "ms-settings:", "configurações do Chrome", "configurações do ms-settings:display"] {
+            #expect(await open(other, running: [], on: .windows).1.isEmpty, "\(other)")
+        }
     }
 
     @Test func anIdentifierOrNameOfNothingRunningIsStillRefused() async {

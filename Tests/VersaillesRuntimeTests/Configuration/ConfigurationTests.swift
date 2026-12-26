@@ -545,11 +545,16 @@ struct ConfigurationTests {
         let existingStore = ConfigurationStore(fileURL: existingURL)
 
         let beforeMode = (try FileManager.default.attributesOfItem(atPath: existingDir.path)[.posixPermissions] as? NSNumber)?.intValue
+#if !os(Windows)
+        // POSIX mode bits do not round-trip through corelibs-foundation on Windows.
         #expect(beforeMode == 0o755)
+#endif
 
         try existingStore.save(.defaults)
         let afterMode = (try FileManager.default.attributesOfItem(atPath: existingDir.path)[.posixPermissions] as? NSNumber)?.intValue
+#if !os(Windows)
         #expect(afterMode == 0o700)
+#endif
         let originalBytes = try Data(contentsOf: existingURL)
 
         #expect(throws: VersaillesError.self) {

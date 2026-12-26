@@ -114,8 +114,8 @@ struct WakeSettingsTests {
     }
 
     @Test func settingsTextFollowsTheLanguageAndWarnsAboutTheMicrophone() {
-        let pt = WakeSettingsText.explanation(preferredLanguages: ["pt-BR"])
-        let en = WakeSettingsText.explanation(preferredLanguages: ["en-US"])
+        let pt = WakeSettingsText.explanation(preferredLanguages: ["pt-BR"], on: .mac)
+        let en = WakeSettingsText.explanation(preferredLanguages: ["en-US"], on: .mac)
         #expect(pt.contains("microfone fica ligado"))
         #expect(pt.contains("ponto laranja"))
         #expect(en.contains("microphone stays on"))

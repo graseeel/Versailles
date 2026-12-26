@@ -26,6 +26,7 @@ enum ActionVerbs {
     static let close = forms(["fechar", "dispensar"]).union(["close", "dismiss", "shut"])
     static let quit = forms(["sair", "encerrar"]).union(["quit", "exit", "terminate"])
     static let signOut = forms(["deslogar", "desconectar"]).union(["logout", "signout"])
+    static let lock = forms(["trancar"]).union(["bloquear", "bloqueia", "bloqueie", "bloqueiem", "lock"])
     static let discard = forms(["descartar"]).union(["discard"])
     static let copy = forms(["copiar"]).union(["copy"])
     static let paste = forms(["colar"]).union(["paste"])

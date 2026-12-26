@@ -1,0 +1,78 @@
+# What the Mac connects to the common code and Windows does not yet. The compiler misses nothing: a port left out answers something empty,
+# and what the person had goes away in silence. `WindowsPortsTests` reads the code of both and stops at any that is not here.
+#
+# This list only gets shorter: whoever connects a port takes its line out. A piece that is written and that nothing in the app gets to yet
+# connects nothing. A new one of the Mac comes in under the part of the work that owes it, or at the end with why it does not apply.
+# A line is `name: number`, as in the surveys of 24/12/2026 (T: screen and hands, V: voice, A: what one sees and sets up, D: defects seen);
+# `new` is one that only this test found. A name with spaces is a rule that the names in the code do not tell. Nothing checks it: whoever
+# makes it true takes it out.
+
+[0 base]
+
+[3 eyes]
+
+[3b picture]
+
+[4 hands and apps]
+
+[5 sound]
+
+[6 recognizer]
+
+[7 microphone, shortcut and speech]
+
+[8a conversation by the shortcut]
+
+[8b the name]
+
+[8c the rest of the voice, for whoever comes first]
+FailureReportVoice.appleModel: Windows has no Apple speech model; the report omits it.
+
+[9 what is seen]
+
+[10a providers and accounts]
+
+[10b voice, permissions and the welcome]
+
+[11 life of the app]
+
+[12 failure log and report]
+
+[does not apply]
+AccessibilityQuery.unlimited: UI Automation goes on from where it stopped, so no part of a page starts from its first element again.
+AgentTestRecorder.finish(paidCallLimitExceeded:): The Mac writes the default in full.
+AgentTestRecorder.finish(paidCalls:): The Mac writes the default in full.
+HardwareInfo.efficiencyCores: Only a line of the command tool reads it.
+HeardVoice: All static decision helpers are used on Windows; only the panel voice wrapper belongs to the Mac panel.
+InstalledAppEligibility: It tells apps from the helpers of macOS. The Start menu has only what a person opens.
+PaidCallLimitedTransport.limit: The Mac writes the default in full.
+InvocationConfiguration.typingTimeout: The Mac writes the default in full.
+InvocationConfiguration.voiceSkippedInOnboarding: A bar with no voice opens in the text mode of the same rule.
+InvocationLiveSpeech.endpointPending: The end of the speech ends no request there: the queue does, with the last part of it.
+InvocationLiveSpeech.grammar: It is set with `configure`. Only the test of the shortcut on the Mac sets it to hear and do nothing.
+InvocationLiveSpeech.ignoredClause: What was ignored is told with the microphone closed, and the next sentence starts anew.
+InvocationLiveSpeech.needsFinalTurn: No panel waits for the final to close.
+InvocationLiveSpeech.transcripts: Only the test of the shortcut on the Mac turns them off.
+InvocationLiveSpeech.utteranceEnded: No panel closes in the middle of a sentence. `giveUp` ends it.
+OnboardingFlow.connectionStatuses(): The Providers page reads them from `onboarding.json` by itself.
+OnboardingFlow.decisionKeyReadProblem(): The Providers page reads the key, and what stopped it, by itself.
+OnboardingFlow.demoCommand(): The app asks `OnboardingStrings` for the same sentence.
+OnboardingFlow.invalidateConnectionStatus(): The Providers page takes the record out by itself.
+OnboardingFlow.openSystemSettings(): Only the microphone has a page to open, and the app opens it by itself.
+OnboardingFlow.refreshDecisionKeyStatus(configuration:): The Providers page saves before it asks, so it is the saved one.
+OnboardingFlow.saveAPIKey(): The Providers page saves the key by itself.
+OnboardingFlow.saveProvidersConfiguration(): The Providers page saves it by itself.
+OnboardingFlow.setFastPathOnlyMode(): The Providers page and the welcome keep the choice by themselves.
+OnboardingFlow.setGlobalShortcut(): The Shortcut page saves it with the settings of Windows.
+OnboardingFlow.testConnection(): The Providers page tests the provider being edited by itself.
+OnboardingFlow.testProviderConnection(): The Providers page tests the provider being edited by itself.
+OnboardingFlow.testProviderWithRealCall(): The Providers page tests the provider being edited by itself.
+ParakeetTranscribing.read(_:words:): This recognizer takes no list of words: the engine puts the saved ones in each reading by itself.
+PlatformProviderFactories: What the Mac adds to the common ones is Apple's voice.
+ProviderRegistry.register(): The voice of this computer goes in front of the ones over the internet in `makeVoice`, and not in the registry.
+SafetyStepGate.taintTracker: Each gate makes its own, and each session has its own gate, as on the Mac.
+ScreenTree: UI Automation is asked for the page and what is inside it by itself, and keeps no list to look them up in.
+ScreenSource.isCaptureAllowed: There is no permission to take a picture. A screen out of reach says so in `ScreenSource.outOfReach`.
+ScreenSource.prepareCapture(_:): There is no permission to ask for, and nothing that is slow to start.
+TaintTracker: Each gate makes its own, and each session has its own gate, as on the Mac.
+WakeListener.settle(): Test-only helper already called through WakeController.settleForTesting() in Windows tests.

@@ -38,6 +38,49 @@ struct ElementIdentityTests {
         #expect(changed { $0.app?.pid = 8 } == "application")
     }
 
+    private static func display(_ name: String, _ body: (inout ScreenElement) -> Void = { _ in }) -> ScreenElement {
+        var display = ScreenElement(
+            id: ElementID(rawValue: "42,7,4,4"), role: .staticText, rawRole: "AXStaticText", title: name,
+            frame: Rect(x: 10, y: 80, width: 320, height: 70), app: AppRef(bundleID: "calculator", name: "Calculator", pid: 7))
+        body(&display)
+        return display
+    }
+
+    /// The names that Calculator on Windows gives its display while a sum is typed.
+    @Test(arguments: [
+        ("Display is 0", "Display is 8"), ("A exibição é 8", "A exibição é 85"), ("A exibição é 85", "A exibição é 2"), ("Display is 85", "Display is 2,380"),
+        ("A exibição é 28", "A exibição é 2.380"), ("Display is 3", "Display is 3 point"), ("Display is 3 point", "Display is 3.5"),
+        ("Display is 5", "Display is -5"), ("Display is 9", "Display is 1.2e+20"), ("0", "8"), ("A exibição é 1.000", "A exibição é 10\u{A0}000"),
+    ])
+    func aDisplayIsTheSameOneWithAnotherNumber(_ was: String, _ now: String) {
+        #expect(ElementIdentity.mismatch(approved: Self.display(was), live: Self.display(now)) == "title", "for a click or a deletion it is another one")
+        #expect(ElementIdentity.isDisplay(Self.display(was), nowShowing: Self.display(now)))
+    }
+
+    @Test(arguments: [
+        ("Display is 8", "Memory is 8"), ("Display is 8", "Display is"), ("Inbox", "Trash"), ("Message 3 of 10", "Message 4 of 10"),
+        ("R$ 50 for Ana Lima", "R$ 500 for Bia Reis"), ("R$ 50", "R$ 500 for Bia Reis"), ("Cannot divide by zero", "Display is 8"),
+    ])
+    func otherWordsAreAnotherElement(_ was: String, _ now: String) {
+        #expect(!ElementIdentity.isDisplay(Self.display(was), nowShowing: Self.display(now)))
+    }
+
+    @Test func aDisplayHasToBeTheVerySameElementInAllTheRest() {
+        let was = Self.display("Display is 8")
+        let others: [(inout ScreenElement) -> Void] = [
+            { $0.id = ElementID(rawValue: "42,7,4,5") }, { $0.app?.pid = 8 }, { $0.app = nil }, { $0.label = "Total" }, { $0.subrole = "AXSecureTextField" },
+            { $0.rawRole = "AXHeading" }, { $0.frame?.origin.y += 200 }, { $0.frame = nil },
+        ]
+        for (index, other) in others.enumerated() {
+            #expect(!ElementIdentity.isDisplay(was, nowShowing: Self.display("Display is 85", other)), "\(index)")
+        }
+        // Which row, which button and which field it is, the name says.
+        for (role, raw) in [(ElementRole.row, "AXRow"), (.cell, "AXCell"), (.button, "AXButton"), (.link, "AXLink"), (.textField, "AXTextField"), (.other, "AXTab")] {
+            let kind = { (one: inout ScreenElement) in (one.role, one.rawRole) = (role, raw) }
+            #expect(!ElementIdentity.isDisplay(Self.display("Item 3", kind), nowShowing: Self.display("Item 4", kind)), "\(raw)")
+        }
+    }
+
     @Test func positionToleratesSmallMovesOnly() {
         #expect(changed { $0.frame?.origin.y += 12 } == nil)
         #expect(changed { $0.frame?.origin.y += 13 } == "position")

@@ -1,12 +1,16 @@
-import AVFoundation
 import Foundation
 import VersaillesCore
+import VersaillesRuntime
+#if canImport(VersaillesMac)
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 
 /// A Mac that plays what the test says, with a clock that moves only when told. No sound is captured or made.
 final class FakeMusicMac: @unchecked Sendable {
     static let loudspeaker = SystemOutput(device: 1, input: 9, isHeadphones: false, gain: 0.5)
-    private typealias OnAudio = @Sendable (AVAudioPCMBuffer, Double) -> Void
+    private typealias OnAudio = @Sendable (PlayedAudio, Double) -> Void
 
     let time = Locked(1_000.0)
     let playing = Locked<Bool?>(true)
@@ -108,18 +112,14 @@ final class FakeMusicMac: @unchecked Sendable {
     func play(from start: Double, seconds: Double, _ filter: MusicFilter) {
         var first = Int((start * 16_000).rounded())
         let end = first + Int((seconds * 16_000).rounded())
-        let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 2)!
         while first < end {
             let frames = min(320, end - first)
-            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames))!
-            buffer.frameLength = AVAudioFrameCount(frames)
             let signal = signal.value
-            for index in 0..<frames {
-                let sample = givesZeros.value ? 0 : Self.music(first + index), both = signal?(first + index) ?? (sample, sample)
-                buffer.floatChannelData![0][index] = both.0
-                buffer.floatChannelData![1][index] = both.1
+            let sound = (first..<first + frames).map { index in
+                let sample = givesZeros.value ? 0 : Self.music(index)
+                return signal?(index) ?? (sample, sample)
             }
-            onAudio.value?(buffer, Double(first) / 16_000)
+            onAudio.value?(PlayedAudio(left: sound.map(\.0), right: sound.map(\.1)), Double(first) / 16_000)
             first += frames
         }
         filter.settle()
@@ -143,7 +143,7 @@ final class FakeMusicMac: @unchecked Sendable {
     static func heard(from start: Double, frames: Int, gain: Float = 0.5) -> AudioChunk {
         let first = Int((start * 16_000).rounded())
         let words = (0..<frames).map { PCMBufferAccess.pcm16(fromFloat: music(first + $0) * gain) }
-        return AudioChunk(format: WakeEngineAudioSource.format, data: words.withUnsafeBytes { Data($0) },
+        return AudioChunk(format: MicrophoneLane.format, data: words.withUnsafeBytes { Data($0) },
                           hostTimeNanos: UInt64(start * 1e9))
     }
 }
@@ -184,5 +184,5 @@ final class HeardAudio: Sendable {
     let chunks = Locked<[(chunk: AudioChunk, level: Float)]>([])
     var emit: @Sendable (AudioChunk, Float) -> Void { { chunk, level in self.chunks.update { $0.append((chunk, level)) } } }
     var samples: Int { chunks.value.reduce(0) { $0 + $1.chunk.data.count / 2 } }
-    var loudest: Float { chunks.value.map { RMSLevel.level(of: $0.chunk) }.max() ?? 0 }
+    var loudest: Float { chunks.value.map { ChunkRMSLevel.level(of: $0.chunk) }.max() ?? 0 }
 }

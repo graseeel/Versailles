@@ -240,6 +240,6 @@ struct SmallTalkTurnTests {
             if case let .unableToDecide(told, _) = decision { #expect((told == SpokenMessages.talkNeedsTextModel()) == (missing != nil)) }
             else { #expect(missing == nil, "\(said): \(decision)") }
         }
-        #expect(SpokenMessages.talkNeedsTextModel(preferredLanguages: ["pt-BR"]).contains("conecte um em Ajustes"))
+        #expect(SpokenMessages.talkNeedsTextModel(preferredLanguages: ["pt-BR"], on: .mac).contains("conecte um em Ajustes"))
     }
 }

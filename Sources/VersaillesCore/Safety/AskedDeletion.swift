@@ -183,7 +183,22 @@ public enum AskedDeletion {
             "org.telegram.desktop": Place(lists: [.conversation], keeps: false),
         ]
 
-        static func known(_ app: AppRef?) -> Place? { app?.bundleID.flatMap { all[$0.lowercased()] } }
+        /// Of Windows, by the name of the program. A file goes to the Recycle Bin, except where there is none, which only Windows knows
+        /// (`AccessibilityReader.deletesForGood`).
+        private static let ofWindows: [String: Place] = {
+            let files = Place(lists: [.file, .folder, .photo, .video, .recording, .song]), mail = Place(lists: [.message]), notes = Place(lists: [.note])
+            let photos = Place(lists: [.photo, .video]), chat = Place(lists: [.conversation], keeps: false)
+            return [
+                "explorer": files, "outlook": mail, "olk": mail, "hxoutlook": mail, "todo": Place(lists: [.reminder]),
+                "microsoft.notes": notes, "onenote": notes, "onenoteim": notes, "photos": photos, "microsoft.photos": photos,
+                "whatsapp": chat, "whatsapp.root": chat, "telegram": chat, "phoneexperiencehost": chat,
+            ]
+        }()
+
+        static func known(_ app: AppRef?) -> Place? {
+            guard let id = app?.bundleID?.lowercased() else { return nil }
+            return all[id] ?? KnownApplications.executableName(id).flatMap { ofWindows[$0] }
+        }
     }
 
     /// What tells a line of a list from another one, on a later reading of it.
@@ -212,7 +227,7 @@ public enum AskedDeletion {
     ]
 
     /// Whether what is deleted in `app` is known to stay somewhere.
-    public static func isKept(by app: AppRef?) -> Bool { Place.known(app)?.keeps == true }
+    public static func isKept(by app: AppRef?) -> Bool { Place.known(app)?.keeps == true || KnownApplications.isFileManager(app?.bundleID) }
 
     /// Whether a line of a list of `app` may be what `thing` is about: the PDF in a note is not the note, nor is a note a file. `names`: what the
     /// place and its commands are called, for an application nobody knows. In a chat the line is the whole conversation, never one message nor an item.
@@ -248,8 +263,11 @@ public enum AskedDeletion {
         // A window says how many there are after the name, or where: "Lixo – iCloud".
         guard let name, let title = name.split(whereSeparator: { "–—-(,•|".contains($0) }).first else { return false }
         let words = RequestIntent.words(SafetyTextAnalysis.normalized(String(title))).filter { !$0.allSatisfy(\.isNumber) }
-        guard let first = words.first else { return false }
-        if words.count == 1, isTrash(first) { return true }
+        // "Recycle Bin", "Reciclagem" in Portugal, and "Lixeira e mais 1 guia", which is how the Explorer calls a window with other tabs.
+        let place = words.first == "recycle" ? words.dropFirst() : words[...]
+        guard let first = place.first else { return false }
+        let otherTabs: Set<String> = ["e", "mais", "guia", "guias", "and", "more", "tab", "tabs"]
+        if isTrash(first) || first == "reciclagem", place.dropFirst().allSatisfy(otherTabs.contains) { return true }
         let gone: Set<String> = ["apagadas", "apagados", "excluidas", "excluidos", "deletados", "deletadas", "deleted"]
         let said: Set<String> = ["recentemente", "recently", "itens", "items", "mensagens", "messages", "notas", "notes", "fotos", "photos", "arquivos", "files", "emails"]
         return words.contains(where: gone.contains) && words.allSatisfy { gone.contains($0) || said.contains($0) }

@@ -30,6 +30,15 @@ public enum RiskClassifier {
             screenWasRead: screenWasRead
         )
 
+        // The button that a letter presses may be any of them, so it counts as the one that goes on.
+        if risk < .high, context.target.answersToALetter(step.action) {
+            let answer = DialogPurpose.ofReturn(context.target)?.risk
+                ?? (PermanentErasure.isAFormatWindow(context.target) ? (.high, [.permanentDelete])
+                    : isInstaller(context.target.app, window: context.target.windowTitle) ? (.high, [.install]) : (.medium, [.submit]))
+            risk = max(risk, answer.0)
+            reasons += answer.1
+        }
+
         // A click on something that says it is disabled is no reason to ask: rows and texts of a sidebar often say so and
         // take the click, and a greyed button refuses it (`ScreenElement.refusesClicks`), so the model tries another way.
         let isClick: Bool = {
@@ -53,10 +62,12 @@ public enum RiskClassifier {
                     || isOwnShortcutInOpenedApplication(combo, step: step, target: context.target) else { return false }
             return context.target.app != nil && !context.target.isShellSurface
         }()
-        // A media or volume key goes to no element: with nothing known to have the focus it is no riskier.
+        // A media or volume key goes to no element: with nothing known to have the focus it is no riskier. What arranges windows on Windows, or opens
+        // something of its own, waits for the same as the Mac's key that does it: `EverydayActionPolicy` lets it go for whoever is near.
         let systemKey: Bool = {
             guard step.origin != .untrusted, case let .press(combo) = step.action else { return false }
-            return combo.modifiers.isEmpty && KeyName(rawValue: combo.key)?.isSystemKey == true
+            guard let command = combo.windowsCommand else { return combo.isSystemKey }
+            return [.printScreen, .showDesktop, .startMenu, .hideApp, .minimizeWindow, .maximizeWindow].contains(command)
         }()
         if SafetyTextAnalysis.requiresResolvedTarget(step.action), targetUnavailable, !frontApplicationShortcut,
            !systemKey {
@@ -194,9 +205,11 @@ public enum RiskClassifier {
 
     /// Whether `app` installs software: the installer of the Mac, where a package opens, one that says "installer" in its name
     /// or identifier, or one whose name is the order itself ("Install Spotify"). "Audio MIDI Setup" and "Install Disk Creator" are
-    /// none.
-    static func isInstaller(_ app: AppRef?) -> Bool {
+    /// none. On Windows, whose installers are programs like any other, by the name of the file, and by `window` when it runs from where
+    /// it was downloaded or unpacked.
+    static func isInstaller(_ app: AppRef?, window: String? = nil) -> Bool {
         guard let app else { return false }
+        if let bundle = normalizedBundleIdentifier(app.bundleID), isInstallerOfWindows(bundle, window: window) { return true }
         if let bundle = normalizedBundleIdentifier(app.bundleID),
            installerBundleIdentifiers.contains(bundle) || bundle.hasPrefix("com.apple.installassistant") || bundle.split(separator: ".").contains(where: {
                $0.hasPrefix("installer") || $0.hasSuffix("installer") && !$0.hasSuffix("uninstaller")
@@ -206,11 +219,23 @@ public enum RiskClassifier {
         return name.count > 1 && ["install", "instalar"].contains(name[0]) && name != ["install", "disk", "creator"]
     }
 
+    /// The installer of the system, one that says so in its name ("ChromeSetup", "unins000"), one that unpacked itself as a `.tmp`, and one called
+    /// only by what it installs, which says it in its window ("Instalação do VLC").
+    private static func isInstallerOfWindows(_ identifier: String, window: String? = nil) -> Bool {
+        guard identifier.contains("\\") || identifier.hasSuffix(".exe"), let name = KnownApplications.executableName(identifier) else { return false }
+        if ["msiexec", "appinstaller", "wusa", "au_", "un_a"].contains(name) || name.hasSuffix(".tmp")
+            || ["setup", "install", "unins"].contains(where: name.contains) { return true }
+        guard ["\\downloads\\", "\\temp\\"].contains(where: identifier.contains), let window else { return false }
+        return !Set(RequestIntent.words(SafetyTextAnalysis.normalized(window))).isDisjoint(with: [
+            "setup", "installer", "installation", "install", "instalador", "instalacao", "instalar", "assistente", "wizard",
+        ])
+    }
+
     /// Whether pressing what is in `target` may take an installation further. The application decides, not the word on the
     /// button: "Continuar" and "Concordo" lead to the same place as "Instalar". Going back, giving up or printing the license
     /// installs nothing, choosing something in a list waits for a button, and the package goes to the Trash by the rule of it.
     static func advancesAnInstaller(_ target: TargetContext) -> Bool {
-        guard isInstaller(target.app) else { return false }
+        guard isInstaller(target.app, window: target.windowTitle) else { return false }
         guard let element = target.element else { return true }
         guard !choosing.contains(element.role), element.subrole != "AXCloseButton",
               !DeletionByOtherWords.isCommand(element) else { return false }
@@ -239,7 +264,7 @@ public enum RiskClassifier {
             if KnownApplications.isPasswordManager(candidateBundleID) {
                 return (.high, [.passwordManager])
             }
-            if installerBundleIdentifiers.contains(candidateBundleID) {
+            if installerBundleIdentifiers.contains(candidateBundleID) || isInstallerOfWindows(candidateBundleID) {
                 return (.high, [.install])
             }
         }
@@ -269,7 +294,12 @@ public enum RiskClassifier {
 
     /// Whether `application` is an installer or one of those tools: what is pressed in it is no ordinary button.
     static func changesTheSystem(_ application: String?) -> Bool {
-        normalizedBundleIdentifier(application).map { installerBundleIdentifiers.union(systemToolBundleIdentifiers).contains($0) } ?? false
+        normalizedBundleIdentifier(application).map { installerBundleIdentifiers.contains($0) || isInstallerOfWindows($0) || isSystemTool($0) } ?? false
+    }
+
+    private static func isSystemTool(_ bundle: String) -> Bool {
+        systemToolBundleIdentifiers.contains(bundle)
+            || KnownApplications.isExecutable(bundle, in: KnownApplications.systemToolExecutableNames)
     }
 
     /// Why an open-application step needs a confirmation even at low risk, or nil.
@@ -281,7 +311,7 @@ public enum RiskClassifier {
         if let bundle {
             // Terminals and script runners (`KnownApplications`, Review item E7) run arbitrary commands.
             if KnownApplications.runsCommands(bundle) { return .remoteCodeExecution }
-            if systemToolBundleIdentifiers.contains(bundle) { return .systemSettings }
+            if isSystemTool(bundle) { return .systemSettings }
             if bundle.contains("updater") { return .install }
         }
         let normalized = SafetyTextAnalysis.normalized(name)
@@ -354,7 +384,7 @@ public enum RiskClassifier {
             return (.low, [])
         }
         if url.scheme?.lowercased() == "file" {
-            if SafetyTextAnalysis.isExecutableFileURL(url) || context.target.sensitiveFlows.contains(.installation) {
+            if SafetyTextAnalysis.isExecutableFileURL(url, on: context.target.system) || context.target.sensitiveFlows.contains(.installation) {
                 return (.high, [.install])
             }
             return (.low, [])
@@ -393,12 +423,12 @@ public enum RiskClassifier {
               !SafetyTextAnalysis.normalizedShell(command).isEmpty else {
             return (.high, [.unresolvedEffectiveInput])
         }
-        return classifyShellCommand(command, policy: policy)
+        return classifyShellCommand(command, policy: policy, on: context.target.system)
     }
 
     /// Classifies one complete shell command line.
-    static func classifyShellCommand(_ command: String, policy: SafetyPolicy) -> (RiskLevel, [SafetyReason]) {
-        let blocked = AbsoluteBlockDetector.shellAbsoluteBlockReasons(command)
+    static func classifyShellCommand(_ command: String, policy: SafetyPolicy, on system: HostSystem = .current) -> (RiskLevel, [SafetyReason]) {
+        let blocked = AbsoluteBlockDetector.shellAbsoluteBlockReasons(command, on: system)
         guard blocked.isEmpty else { return (.blocked, blocked) }
 
         if SafetyTextAnalysis.isSimpleReadOnlyShellCommand(command, allowlist: policy.readOnlyShellAllowlist) {
@@ -430,13 +460,16 @@ public enum RiskClassifier {
         context: SafetyContext,
         policy: SafetyPolicy
     ) -> (RiskLevel, [SafetyReason]) {
+        // Nobody opens it again but the person, with their password: what was being done here stops.
+        if combo.windowsCommand == .lockScreen { return (.medium, []) }
         // A media or volume key types nothing, in a terminal too.
-        if combo.modifiers.isEmpty, KeyName(rawValue: combo.key)?.isSystemKey == true { return (.low, []) }
+        if combo.isSystemKey { return (.low, []) }
         // Individual keypresses can compose a shell command just like typeText fragments.
         // Evaluate the reconstructed final line before falling back to key-specific rules.
         if context.target.isShellSurface {
             return classifyShellInput(step: step, context: context, policy: policy)
         }
+        if ComputerPower.ended(by: step.action, context.target) != nil { return (.medium, [.possibleDataLoss]) }
         if SafetyTextAnalysis.isPaste(combo) {
             return classifyPaste(context: context)
         }
@@ -476,6 +509,9 @@ public enum RiskClassifier {
             // Finder: Cmd+Opt+Delete deletes immediately, Cmd+Shift+Delete and Cmd+Opt+Shift+Delete empty the
             // Trash; browsers use Cmd+Shift+Delete to clear history. None of it goes to the Trash (20/12/2026 23h15).
             return (.high, [.permanentDelete])
+        case "left-bracket" where combo.modifiers == [.command] && losesWhatWasWritten(context.target),
+             "right-bracket" where combo.modifiers == [.command] && losesWhatWasWritten(context.target):
+            return (.medium, [.possibleDataLoss])
         case "r" where combo.modifiers == [.command]:
             if context.target.sensitiveFlows.contains(.dataLoss) || elementAndWindowText(context).contains("unsaved") {
                 return (.medium, [.possibleDataLoss])
@@ -493,6 +529,13 @@ public enum RiskClassifier {
         default:
             return (.low, [])
         }
+    }
+
+    /// On Windows Alt+← leaves the page from inside a field of it, where on the Mac the same keys only move the cursor: what is written there
+    /// goes with it. The words of a search may be written again.
+    private static func losesWhatWasWritten(_ target: TargetContext) -> Bool {
+        target.system == .windows && target.isInsidePage && isTextInput(target.element) && target.element?.value?.isEmpty == false
+            && !SafetyTextAnalysis.isSearchField(target.element)
     }
 
     private static func classifyPaste(context: SafetyContext) -> (RiskLevel, [SafetyReason]) {
@@ -561,7 +604,8 @@ public enum RiskClassifier {
         }
         if case .press = step.action, let purpose = DialogPurpose.ofReturn(context.target) { return purpose.risk }
         // Return presses the default button of the window, whatever has the focus.
-        if isInstaller(context.target.app) { return (.high, [.install]) }
+        if isInstaller(context.target.app, window: context.target.windowTitle) { return (.high, [.install]) }
+        if PermanentErasure.isAFormatWindow(context.target) { return (.high, [.permanentDelete]) }
         let flows = context.target.sensitiveFlows
         if flows.contains(.messaging) {
             return (.high, [.send])
@@ -614,6 +658,17 @@ public enum RiskClassifier {
         }
 
         if isTab(context.target) { return (.low, []) }
+
+        // What is open closes with the computer, whatever the button is called.
+        if ComputerPower.ended(by: .performElementAction(context.target.element?.id ?? ElementID(rawValue: ""), name: "AXPress"), context.target) != nil {
+            return (.medium, [.possibleDataLoss])
+        }
+        if ComputerPower.onlyOpensItsMenu(context.target) { return (.low, []) }
+
+        // On Windows the Explorer is a terminal only where the step runs what is written, and the button there does what Return would.
+        if context.target.system == .windows, context.target.isShellSurface, KnownApplications.isFileManager(context.target.app?.bundleID) {
+            return (.high, [.unresolvedEffectiveInput])
+        }
 
         let fullText = SafetyTextAnalysis.elementText(context.target.element)
         // The name of an e-mail, a song or a file is content: a word in it ("enviado", "compra") is no command.
@@ -690,7 +745,7 @@ public enum RiskClassifier {
             "apagar dados", "apagar os dados", "apagar todos os dados", "excluir dados", "excluir os dados", "excluir todos os dados",
             "delete data", "delete all data", "erase data", "erase all data", "erase all content",
             "clear browsing data",
-        ]) {
+        ]) || context.target.system == .windows && containsAny(text, ["permanently delete"]) {
             return (.high, [.permanentDelete])
         }
 

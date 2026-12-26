@@ -20,7 +20,7 @@ private struct ShellDemoFixture {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         suite = "Versailles.demo-tests." + UUID().uuidString
         defaults = try #require(UserDefaults(suiteName: suite))
-        shortcut = GlobalShortcut {}
+        shortcut = GlobalShortcut(registersWithSystem: false) {}
         let permissions = FakePermissionsProvider(statuses: granted
             ? Dictionary(uniqueKeysWithValues: OnboardingFlow.minimumRequiredPermissions.map { ($0, .granted) })
             : [:])

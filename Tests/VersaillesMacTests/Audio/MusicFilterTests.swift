@@ -1,10 +1,16 @@
+#if canImport(AVFoundation)
 import AVFoundation
-import Foundation
 import os
+#endif
+import Foundation
 import Testing
 import VersaillesCore
 import VersaillesRuntime
+#if canImport(VersaillesMac)
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 
 @Suite("Audio: the music out of the microphone", .timeLimit(.minutes(2)))
 struct MusicFilterTests {
@@ -431,6 +437,7 @@ struct MusicFilterTests {
         #expect(heard.loudest < 0.001)
     }
 
+    #if canImport(AVFoundation)
     /// The resampler holds back some samples of the first buffer. Taken by the buffer's own time, what comes out of the
     /// second one is five samples late, and a canceller that knows the room has to learn it again at every listening.
     @Test func theTimeOfTheResampledAudioIsTheTimeItWasHeard() throws {
@@ -447,6 +454,7 @@ struct MusicFilterTests {
             end = begin + Double(frame.chunk.data.count / 2) / 16_000
         }
     }
+    #endif
 
     @Test func aHoleInTheMicrophoneIsFoundByTheClock() async {
         let (filter, lane) = start()
@@ -458,7 +466,7 @@ struct MusicFilterTests {
         heard.chunks.value = []
         for _ in 0..<3 { hear(lane, filter) }
         // The rest of a block from before the hole is the only thing out of place.
-        #expect(RMSLevel.level(of: heard.chunks.value[2].chunk) < 0.001)
+        #expect(ChunkRMSLevel.level(of: heard.chunks.value[2].chunk) < 0.001)
     }
 
     // MARK: A reference that does not come
@@ -660,7 +668,7 @@ struct MusicFilterTests {
         hear(request, filter)
         request.close()
         for _ in 0..<2 { hear(wake, filter) }
-        #expect(heard.chunks.value.count == 2 && RMSLevel.level(of: heard.chunks.value[1].chunk) < 0.001)
+        #expect(heard.chunks.value.count == 2 && ChunkRMSLevel.level(of: heard.chunks.value[1].chunk) < 0.001)
     }
 
     /// With the real timer: nobody has to look for it to start and to end.
@@ -735,8 +743,8 @@ struct MusicFilterTests {
         for _ in 0..<3 { hear(lane, filter, gain: 0.1) }
         #expect(mac.canceller.factors.value.count == 1)
         #expect(abs(mac.canceller.factors.value[0] - 0.2) < 0.001)
-        #expect(RMSLevel.level(of: heard.chunks.value[1].chunk) < 0.001, "the buffer before the change")
-        #expect(RMSLevel.level(of: heard.chunks.value[4].chunk) < 0.001)
+        #expect(ChunkRMSLevel.level(of: heard.chunks.value[1].chunk) < 0.001, "the buffer before the change")
+        #expect(ChunkRMSLevel.level(of: heard.chunks.value[4].chunk) < 0.001)
     }
 
     /// What `ListeningVolume` does: down to a fifth of the slider in five steps of 16 ms, each heard by the canceller as
@@ -762,7 +770,7 @@ struct MusicFilterTests {
         let factors = mac.canceller.factors.value
         #expect(factors.count == 5 && factors.allSatisfy { $0 < 1 })
         #expect(abs(factors.reduce(1, *) - 0.0484) < 0.001)
-        #expect(RMSLevel.level(of: heard.chunks.value.last!.chunk) < 0.001)
+        #expect(ChunkRMSLevel.level(of: heard.chunks.value.last!.chunk) < 0.001)
     }
 
     /// A loudspeaker that does not say its volume in decibels: the canceller learns again by itself.
@@ -783,11 +791,11 @@ struct MusicFilterTests {
         hear(lane, filter)
         mac.change(.init(device: 1, input: 9, isHeadphones: false, gain: 0), filter)
         for _ in 0..<2 { hear(lane, filter, gain: 0) }
-        #expect(RMSLevel.level(of: heard.chunks.value[2].chunk) == 0, "no music put in by the canceller")
+        #expect(ChunkRMSLevel.level(of: heard.chunks.value[2].chunk) == 0, "no music put in by the canceller")
         mac.change(FakeMusicMac.loudspeaker, filter)
         for _ in 0..<2 { hear(lane, filter) }
         #expect(mac.canceller.factors.value.isEmpty, "the same volume as before")
-        #expect(RMSLevel.level(of: heard.chunks.value[4].chunk) < 0.001)
+        #expect(ChunkRMSLevel.level(of: heard.chunks.value[4].chunk) < 0.001)
     }
 
     @Test func whatWasLearnedStaysForTheNextListeningAndGoesWithTheDevice() async {
@@ -929,6 +937,7 @@ struct MusicFilterTests {
         #expect(ring.coverage(of: ring.position(at: 30)!, frames: 320) == .ready)
     }
 
+    #if canImport(AVFoundation)
     @Test func whatCountsAsHeadphones() {
         func isHeadphones(_ terminal: UInt32?, _ source: UInt32? = nil, _ transport: UInt32? = nil) -> Bool {
             SystemOutput.isHeadphones(terminal: terminal, source: source, transport: transport)
@@ -982,7 +991,7 @@ struct MusicFilterTests {
         var chunks: [AudioChunk] = []
         for try await chunk in stream { chunks.append(chunk) }
         #expect(chunks.reduce(0) { $0 + $1.data.count / 2 } == 5 * frames)
-        #expect(chunks[1...3].allSatisfy { RMSLevel.level(of: $0) < 0.001 })
+        #expect(chunks[1...3].allSatisfy { ChunkRMSLevel.level(of: $0) < 0.001 })
         var heardLevels: [Float] = []
         for await level in levels {
             heardLevels.append(level)
@@ -1018,4 +1027,5 @@ struct MusicFilterTests {
         #expect(levels.count == 4)
         #expect(levels[0] > 0.05 && levels[1...].allSatisfy { $0 < 0.001 })
     }
+    #endif
 }

@@ -60,38 +60,44 @@ public struct ProviderConnectionStatus: Hashable, Sendable {
     }
 
     /// Short badge text in the person's language.
-    public var labelPtBR: String {
+    public var labelPtBR: String { label() }
+
+    public func label(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         switch state {
-        case .keySaved: return appText("Chave salva", "Key saved")
-        case .verified: return appText("Testado e funcionando", "Tested and working")
-        case .failed: return appText("Falhou no último teste", "Failed the last test")
+        case .keySaved: return appText("Chave salva", "Key saved", preferredLanguages: preferredLanguages)
+        case .verified: return appText("Testado e funcionando", "Tested and working", preferredLanguages: preferredLanguages)
+        case .failed: return appText("Falhou no último teste", "Failed the last test", preferredLanguages: preferredLanguages)
         }
     }
 
     /// Optional one-line explanation (tooltip/subtitle) derived from the closed code.
-    public var detailPtBR: String? {
+    public var detailPtBR: String? { detail() }
+
+    public func detail(preferredLanguages: [String] = Locale.preferredLanguages, on system: HostSystem = .current) -> String? {
+        func say(_ portuguese: String, _ english: String) -> String { appText(portuguese, english, preferredLanguages: preferredLanguages) }
+        let computer = SystemNames.on(system).computer
         switch state {
         case .keySaved:
-            return appText("A chave está guardada, mas ainda não foi testada.", "The key is saved but hasn't been tested yet.")
+            return say("A chave está guardada, mas ainda não foi testada.", "The key is saved but hasn't been tested yet.")
         case .verified:
             switch code {
-            case "paid_call_ok": return appText("Funcionou numa chamada real.", "It worked in a real call.")
-            case "local_only": return appText("Roda no próprio Mac.", "Runs on your Mac.")
-            default: return appText("A conexão respondeu.", "The connection responded.")
+            case "paid_call_ok": return say("Funcionou numa chamada real.", "It worked in a real call.")
+            case "local_only": return say("Roda no próprio \(computer).", "Runs on your \(computer).")
+            default: return say("A conexão respondeu.", "The connection responded.")
             }
         case .failed:
             switch code {
-            case "rejected_key": return appText("O provedor recusou a chave.", "The provider rejected the key.")
-            case "insufficient_balance": return appText("Sem saldo no provedor.", "No balance with the provider.")
-            case "request_rejected": return appText("O provedor recusou o pedido de teste.", "The provider rejected the test request.")
-            case "rate_limited": return appText("O provedor pediu para esperar. Tente de novo.", "The provider asked to wait. Try again.")
-            case "server_error": return appText("O servidor do provedor falhou. Tente de novo.", "The provider's server failed. Try again.")
-            case "timeout": return appText("O provedor demorou demais para responder.", "The provider took too long to respond.")
-            case "unreachable": return appText("Não foi possível falar com o servidor.", "Couldn't reach the server.")
-            case "endpoint_not_found": return appText("O endereço do provedor não foi encontrado.", "The provider's address wasn't found.")
-            case "invalid_configuration": return appText("A configuração do provedor está inválida.", "The provider's settings are invalid.")
-            case "missing_secret": return appText("Falta a chave.", "The key is missing.")
-            default: return appText("O teste não passou.", "The test didn't pass.")
+            case "rejected_key": return say("O provedor recusou a chave.", "The provider rejected the key.")
+            case "insufficient_balance": return say("Sem saldo no provedor.", "No balance with the provider.")
+            case "request_rejected": return say("O provedor recusou o pedido de teste.", "The provider rejected the test request.")
+            case "rate_limited": return say("O provedor pediu para esperar. Tente de novo.", "The provider asked to wait. Try again.")
+            case "server_error": return say("O servidor do provedor falhou. Tente de novo.", "The provider's server failed. Try again.")
+            case "timeout": return say("O provedor demorou demais para responder.", "The provider took too long to respond.")
+            case "unreachable": return say("Não foi possível falar com o servidor.", "Couldn't reach the server.")
+            case "endpoint_not_found": return say("O endereço do provedor não foi encontrado.", "The provider's address wasn't found.")
+            case "invalid_configuration": return say("A configuração do provedor está inválida.", "The provider's settings are invalid.")
+            case "missing_secret": return say("Falta a chave.", "The key is missing.")
+            default: return say("O teste não passou.", "The test didn't pass.")
             }
         }
     }
@@ -102,14 +108,18 @@ public extension ProviderConnectionStatus {
     /// `account` comes from `ChatGPTSession.account()`. When signed out (including after a 401
     /// or `invalid_grant`), it asks the person to sign in again instead of claiming "Connected".
     /// Other providers keep `labelPtBR`.
-    func labelPtBR(for entry: ConfiguredProvider, account: ChatGPTAccountState) -> String {
-        guard entry.type == .chatGPTSubscription else { return labelPtBR }
-        if case .signedOut = account { return appText("Entre com o ChatGPT", "Sign In with ChatGPT") }
-        guard state != .failed else { return labelPtBR }
+    func labelPtBR(
+        for entry: ConfiguredProvider, account: ChatGPTAccountState, preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        func say(_ portuguese: String, _ english: String) -> String { appText(portuguese, english, preferredLanguages: preferredLanguages) }
+        let plain = label(preferredLanguages: preferredLanguages)
+        guard entry.type == .chatGPTSubscription else { return plain }
+        if case .signedOut = account { return say("Entre com o ChatGPT", "Sign In with ChatGPT") }
+        guard state != .failed else { return plain }
         if case let .connected(email) = account {
-            return email.map { appText("Conectado como \($0)", "Connected as \($0)") } ?? appText("Conectado ao ChatGPT", "Connected to ChatGPT")
+            return email.map { say("Conectado como \($0)", "Connected as \($0)") } ?? say("Conectado ao ChatGPT", "Connected to ChatGPT")
         }
-        return labelPtBR
+        return plain
     }
 
     /// Tooltip text for `entry`, with the same substitution.

@@ -3,7 +3,11 @@ import Testing
 import VersaillesCore
 import VersaillesProviders
 @testable import VersaillesRuntime
+#if canImport(VersaillesMac)
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 
 @Suite("Wake: a sentence heard again by the chosen recognizer", .serialized, .timeLimit(.minutes(3)))
 @MainActor
@@ -24,10 +28,10 @@ struct SecondReaderTests {
                 makeAudio: { [audio] in audio }, makeRecognizer: { [recognizer] in recognizer }, unavailability: { _ in nil },
                 requestMicrophoneOpened: {}, assistantIsSpeaking: { false }, soundPlaying: { [playing] in playing.value },
                 clock: clock), presence: session.presence)
-            let fast = RoutingServices(registry: ProviderRegistry(), applications: InstalledAppsCatalog(initialApps: [
+            let fast = wakeFastPath(applications: InstalledAppsCatalog(initialApps: [
                 InstalledApp(displayName: "Safari", bundleID: "com.apple.Safari", path: "/Applications/Safari.app"),
                 InstalledApp(displayName: "Notas", bundleID: "com.apple.Notes", path: "/System/Applications/Notes.app"),
-            ])).fastPath
+            ]))
             controller.isForTheAssistant = { HeardVoice.isForTheAssistant($0, fastPath: fast, locale: "pt-BR", soundPlaying: $1) }
             controller.passesWhenNobodyCanTell = { HeardVoice.opensOrClosesByName($0, fastPath: fast, locale: "pt-BR") }
             controller.hearsCallsAgain = { [unowned self] in isChosen }
@@ -62,14 +66,20 @@ struct SecondReaderTests {
             await controller.settleForTesting()
         }
         /// Speaks until there is a recognizer for it.
-        func speak() async -> ScriptedWakeRecognizer.Session {
+        nonisolated func speak() async throws -> ScriptedWakeRecognizer.Session {
+            let listener = await controller.listenerForTesting
             let before = recognizer.sessions.value.count
             await waitWhile {
-                audio.say(level: 0.3)
-                clock.advance(by: .milliseconds(20))
-                return recognizer.sessions.value.count == before
+                guard recognizer.sessions.value.count == before else { return false }
+                if await listener?.state != .recognizing {
+                    audio.say(level: 0.3)
+                    clock.advance(by: .milliseconds(20))
+                }
+                return true
             }
-            return recognizer.sessions.value[before]
+            let session = recognizer.sessions.value.dropFirst(before).first
+            if session == nil { await turnOff() }
+            return try #require(session, "The voice did not start a new recognition session")
         }
     }
 
@@ -80,7 +90,7 @@ struct SecondReaderTests {
         var call = WakeActivation(source: name == nil ? .followUp : .wakePhrase, phrase: name, request: request, soundWhileSaid: sound)
         call.written = written
         call.wordTimes = [1, 2, 3]
-        call.sound = [AudioChunk(format: WakeEngineAudioSource.format, data: Data(count: 640), hostTimeNanos: 1)]
+        call.sound = [AudioChunk(format: AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16), data: Data(count: 640), hostTimeNanos: 1)]
         return call
     }
 
@@ -106,10 +116,10 @@ struct SecondReaderTests {
         await bench.turnOff()
     }
 
-    @Test func throughTheListening() async {
+    @Test func throughTheListening() async throws {
         bench.answers.value = "Versailles, abre o Safari."
         await bench.turnOn()
-        let session = await bench.speak()
+        let session = try await bench.speak()
         session.hear("Versailles, abre um", isFinal: false)
         await waitWhile { bench.shown.isEmpty }
         session.hear("Versailles, abre um app")
@@ -150,7 +160,7 @@ struct SecondReaderTests {
     func aMention(second: String, asked: [String?]) async throws {
         bench.answers.value = second
         await bench.turnOn()
-        let session = await bench.speak()
+        let session = try await bench.speak()
         session.hear("Versailles", isFinal: false)
         await waitWhile { bench.shown.isEmpty }
         #expect(bench.prepared.value <= 1)
@@ -179,10 +189,10 @@ struct SecondReaderTests {
     @Test("no name written, through the listening: only the name read by the second one opens the app", arguments: [
         ("Versailles, abre o Safari.", ["abre o Safari."]), ("Nessa abre o Safari.", []), ("Abre o Safari.", []), ("Versailles.", []),
     ])
-    func theNameWrittenAsSomethingElse(second: String, asked: [String]) async {
+    func theNameWrittenAsSomethingElse(second: String, asked: [String]) async throws {
         bench.answers.value = second
         await bench.turnOn()
-        let session = await bench.speak()
+        let session = try await bench.speak()
         session.hear("Nessa abre", isFinal: false)
         try? await Task.sleep(for: .milliseconds(20))
         #expect(bench.prepared.value == 0 && bench.reads.value.isEmpty, "nothing is loaded before the end")

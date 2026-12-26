@@ -1,4 +1,6 @@
+#if canImport(AVFoundation)
 import AVFoundation
+#endif
 import Foundation
 import VersaillesCore
 import VersaillesRuntime
@@ -54,6 +56,7 @@ final class MusicFilter: @unchecked Sendable {
         var unheard: @Sendable (PlayedSilence.Reading) -> String? = { _ in nil }
         var log: @Sendable (String, LogLevel) -> Void
 
+        #if canImport(AVFoundation)
         static let live = Environment(
             now: { AVAudioTime.seconds(forHostTime: mach_absolute_time()) },
             soundPlaying: { CoreAudioPlaybackProbe.anotherProcessIsPlaying() },
@@ -72,6 +75,7 @@ final class MusicFilter: @unchecked Sendable {
             },
             unheard: { CoreAudioPlaybackProbe.mayBeUnheard($0) },
             log: { ShortcutTrace.log($0, level: $1, category: "music") })
+        #endif
     }
 
     /// Whether the music is also taken out while the app only waits for its name, with another app sounding.

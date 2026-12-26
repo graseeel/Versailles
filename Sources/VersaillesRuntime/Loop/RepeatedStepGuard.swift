@@ -32,9 +32,9 @@ enum RepeatedStepGuard {
     /// run and no more, even with other steps in between; when they ask for one, only the repetition right away is refused.
     static func refuses(
         _ action: Action, scene: StepScene, focusTakesText: Bool, after last: Worked?, before: [Worked] = [], round: Int,
-        request: String
+        request: String, on system: HostSystem = .current
     ) -> Bool {
-        guard let last, let kind = kind(of: action, scene: scene, focusTakesText: focusTakesText),
+        guard let last, let kind = kind(of: action, scene: scene, focusTakesText: focusTakesText, on: system),
               let asked = timesAsked(request) else { return false }
         // "Marca o arroz e o feijão": the second box may come to stand where the first one was.
         if isBox(scene), clauses(of: request).count > 1 { return false }
@@ -69,12 +69,14 @@ enum RepeatedStepGuard {
             && zip(presses, (round - needed + 1)...).allSatisfy { $0.byModel && $0.action == last.action && $0.round == $1 }
     }
 
-    static func kind(of action: Action, scene: StepScene, focusTakesText: Bool) -> Kind? {
+    static func kind(of action: Action, scene: StepScene, focusTakesText: Bool, on system: HostSystem = .current) -> Kind? {
         switch action {
         case .openApplication, .openURL:
             return .onceIfItWorked
         case let .press(combo):
             let modifiers = Set(combo.modifiers)
+            // What deletes an item there is Del, and Ctrl+D in the Explorer and in the mail.
+            if system == .windows, !focusTakesText, combo.mayDelete(on: system) { return .once }
             guard modifiers.contains(.command) else {
                 return combo.key == "delete" && modifiers.isEmpty && !focusTakesText ? .once : nil
             }

@@ -7,17 +7,19 @@ import VersaillesCore
 ///
 /// Fixed words and the clock, chosen by the verbs of the person's own words: never what they said, nor anything of the screen.
 enum RequestHints {
-    /// `isInAField`: whether a field that takes text has the focus on the screen.
-    static func note(for request: String, isInAField: Bool = true, now: Date, calendar: Calendar) -> String? {
+    /// `isInAField`: whether a field that takes text has the focus on the screen. `system`: the words are of this
+    /// system — its keys, the application that keeps a reminder, a timer, an alarm and the person's own things, and
+    /// how a file is renamed there (F2 on Windows, where Return opens the file).
+    static func note(for request: String, isInAField: Bool = true, on system: HostSystem = .current, now: Date, calendar: Calendar) -> String? {
         let words = words(request)
         var hints: [String] = []
-        if keepsAnAddress(words) { hints.append(keepingTheAddress) } else if copies(words) { hints.append(copying) }
-        if writesToSomeone(words) || makesAMail(words) { hints.append(addressing) }
-        if callsToAnEvent(request, words) { hints.append(inviting) }
+        if keepsAnAddress(words) { hints.append(keepingTheAddress(on: system)) } else if copies(words) { hints.append(copying(on: system)) }
+        if writesToSomeone(words) || makesAMail(words) { hints.append(addressing(on: system)) }
+        if callsToAnEvent(request, words) { hints.append(inviting(on: system)) }
         let later = later(words), isEvent = later == nil && asksForAnEventInTime(words)
         switch later {
-        case .reminder(inTime: true): hints.append(clock(now, calendar) + inReminders + reminding + (saysAnotherDay(words) ? "" : dayAsked(words, now, calendar) ?? ""))
-        case .reminder(inTime: false): hints.append(inReminders + "Never say you cannot.")
+        case .reminder(inTime: true): hints.append(clock(now, calendar) + inReminders(on: system) + reminding(on: system) + (saysAnotherDay(words) ? "" : dayAsked(words, now, calendar) ?? ""))
+        case .reminder(inTime: false): hints.append(inReminders(on: system) + "Never say you cannot.")
         case .timer: hints.append("This is a timer" + inTheClock)
         case .alarm: hints.append("This is an alarm" + inTheClock)
         case nil: if isEvent { hints.append(scheduling) }
@@ -26,18 +28,18 @@ enum RequestHints {
             if correctsTheTime(request, words) { hints.append(lastOneCounts) }
         } else {
             let isTheirs = UncertainAnswer.isOfThePerson(request), isToBeTold = isToBeTold(request), isKnownHere = isToBeTold && !isTheirs && lookedUp.isDisjoint(with: words.filter { !courtesy.contains($0) }.dropFirst())
-            if isTheirs, isToBeTold { hints.append(theirThings) }
+            if isTheirs, isToBeTold { hints.append(theirThings(on: system)) }
             if asksWhatTimeOrDay(words) { hints.append(clock(now, calendar) + (isKnownHere ? tellingTheTime(words, now, calendar) : "")) }
-            if !isTheirs, asksTheWay(words) { hints.append(directions) }
+            if !isTheirs, asksTheWay(words) { hints.append(directions(on: system)) }
         }
         if later == nil, !isEvent, asksForAText(request, words), let asSaid = datesAsSaid(in: request, now: now, calendar: calendar) { hints.append(asSaid) }
-        if renamesAFile(words) { hints.append(renaming) }
+        if renamesAFile(words) { hints.append(renaming(on: system)) }
         if scrolls(words) { hints.append(scrolling) }
-        if writesAtTheStart(words) { hints.append(atTheStart) }
+        if writesAtTheStart(words) { hints.append(atTheStart(on: system)) }
         if WritingRequest.keepsAnAnswer(request) {
-            hints.append(isInAField ? answering : answering + inNoField)
+            hints.append(isInAField ? answering(on: system) : answering(on: system) + inNoField(on: system))
         } else if later == nil, WritingRequest.saysWhatToWrite(request) {
-            hints.append(writing + (isInAField ? inTheField : inNoField))
+            hints.append(writing + (isInAField ? inTheField : inNoField(on: system)))
         }
         return hints.isEmpty ? nil : hints.joined(separator: "\n")
     }
@@ -61,10 +63,17 @@ enum RequestHints {
 
     // MARK: - Copying
 
-    private static let copying = "cmd+c copies only what is selected, and one click or two select no whole text. x3 may be written too, and does: "
-        + "click @eN x3 on the text, then press cmd+c. For the address of the page: press cmd+l, then press cmd+c."
-    private static let keepingTheAddress = "A link to this page is its address, gone once another app is in front: first press cmd+l "
-        + "and press cmd+c, then open the app to keep it in and stop without done, to paste it there."
+    private static func copying(on system: HostSystem) -> String {
+        let copy = system == .windows ? "ctrl+c" : "cmd+c", address = system == .windows ? "ctrl+l" : "cmd+l"
+        return "\(copy) copies only what is selected, and one click or two select no whole text. x3 may be written too, and does: "
+            + "click @eN x3 on the text, then press \(copy). For the address of the page: press \(address), then press \(copy)."
+    }
+
+    private static func keepingTheAddress(on system: HostSystem) -> String {
+        let copy = system == .windows ? "ctrl+c" : "cmd+c", address = system == .windows ? "ctrl+l" : "cmd+l"
+        return "A link to this page is its address, gone once another app is in front: first press \(address) "
+            + "and press \(copy), then open the app to keep it in and stop without done, to paste it there."
+    }
 
     /// "Copia o título", not "põe a Ana em cópia" nor "make a copy of the file".
     static func copies(_ words: [String]) -> Bool {
@@ -84,11 +93,18 @@ enum RequestHints {
 
     // MARK: - People
 
-    private static let addressing = "A name is enough in To and Cc: type it there, the Mac completes it. Never ask for an address. "
-        + "A new message opens with fields of its own: stop without done to see them, then type each text into its own @eN, never with "
-        + "tab (it may go to Cc). To write or forward is not to send: once it is filled in, write done, unless the request says to send."
-    private static let inviting = "To call or invite someone, with an event open on the screen, type the name in its invitees field, "
-        + "though no such name is listed: the Mac completes it. Never ask for an address."
+    private static func addressing(on system: HostSystem) -> String {
+        let completes = system == .windows ? "the app completes it" : "the Mac completes it"
+        return "A name is enough in To and Cc: type it there, \(completes). Never ask for an address. "
+            + "A new message opens with fields of its own: stop without done to see them, then type each text into its own @eN, never with "
+            + "tab (it may go to Cc). To write or forward is not to send: once it is filled in, write done, unless the request says to send."
+    }
+
+    private static func inviting(on system: HostSystem) -> String {
+        let completes = system == .windows ? "the app completes it" : "the Mac completes it"
+        return "To call or invite someone, with an event open on the screen, type the name in its invitees field, "
+            + "though no such name is listed: \(completes). Never ask for an address."
+    }
 
     /// A message to be written or passed on, not one to be found or read.
     static func writesToSomeone(_ words: [String]) -> Bool {
@@ -331,10 +347,18 @@ enum RequestHints {
         return isEvent && (saysTheDay || saysTheHour(words))
     }
 
-    private static let inReminders = "This is a reminder, made in the Reminders app: open it, never a site. "
-    private static let reminding = "It keeps its day and hour in its own date and time controls, never in the title; they show while its "
-        + "title is being typed, so do not press return: stop without done to see them. Tomorrow with no hour is tomorrow at 09:00; tonight is "
-        + "today at 20:00, or an hour from now when that is past. Write done only when this screen shows them on the reminder."
+    private static func inReminders(on system: HostSystem) -> String {
+        system == .windows
+            ? "This is a reminder, made in the Microsoft To Do app: open it, never a site. "
+            : "This is a reminder, made in the Reminders app: open it, never a site. "
+    }
+
+    private static func reminding(on system: HostSystem) -> String {
+        let confirm = system == .windows ? "enter" : "return"
+        return "It keeps its day and hour in its own date and time controls, never in the title; they show while its "
+            + "title is being typed, so do not press \(confirm): stop without done to see them. Tomorrow with no hour is tomorrow at 09:00; tonight is "
+            + "today at 20:00, or an hour from now when that is past. Write done only when this screen shows them on the reminder."
+    }
     private static let inTheClock = " of the Clock app: open it, never a site, and stop without done to see where to set it. Write done once it is set."
     private static let lastOneCounts = "They take back an hour or a day and say another: only the last one counts."
     /// Without the clock, which `reminding` needs: told the date, the model writes it too, after the day the person said.
@@ -479,14 +503,24 @@ enum RequestHints {
     // MARK: - What is the person's own
 
     /// `UncertainAnswer` drops such a search anyway: this has the model look where the answer is.
-    private static let theirThings = "This is about the user's own things, which the web does not have: never search there. If this screen shows it, answer. If not, "
-        + "the whole plan is one line and no answer, open \"Calendar\" (or Mail, Messages, Reminders, Notes, Photos, Finder: the app that keeps it), to look there "
-        + "next. With that app in front already, look inside it, and only then answer that you did not find it."
+    private static func theirThings(on system: HostSystem) -> String {
+        let apps = system == .windows
+            ? "Mail, Microsoft To Do, Photos, File Explorer"
+            : "Mail, Messages, Reminders, Notes, Photos, Finder"
+        return "This is about the user's own things, which the web does not have: never search there. If this screen shows it, answer. If not, "
+            + "the whole plan is one line and no answer, open \"Calendar\" (or \(apps): the app that keeps it), to look there "
+            + "next. With that app in front already, look inside it, and only then answer that you did not find it."
+    }
 
     // MARK: - Places
 
-    private static let directions = "Maps shows the way to a place, from where the user is: open-url https://maps.apple.com/?daddr=NAME+OF+PLACE (&saddr=FROM "
-        + "only if they say from where). Never ask where they are, never search the web."
+    private static func directions(on system: HostSystem) -> String {
+        system == .windows
+            ? "Google Maps shows the way to a place, from where the user is: open-url https://www.google.com/maps/dir/?api=1&destination=NAME+OF+PLACE (&origin=FROM "
+                + "only if they say from where). Never ask where they are, never search the web."
+            : "Maps shows the way to a place, from where the user is: open-url https://maps.apple.com/?daddr=NAME+OF+PLACE (&saddr=FROM "
+                + "only if they say from where). Never ask where they are, never search the web."
+    }
 
     /// "Como eu chego na rodoviária?", "how do I get to the station?". Not the way inside an app, nor to a conclusion, to sleep or to Christmas.
     static func asksTheWay(_ words: [String]) -> Bool {
@@ -512,7 +546,11 @@ enum RequestHints {
         #"\b(?:fastest|quickest|shortest|best) way (?:home|there|to (?:the|my))\b|\b(?:show|tell|find) me the way (?:home|there|to)\b"#, #"\bhow (?:far|long)\b.*\b(?:from here|get to|drive to|walk to|by car|by bus)\b"#,
     ].joined(separator: "|")
 
-    private static let renaming = "To rename a file: click it, press return, type only the new name, with no extension (the Finder keeps it), press return."
+    private static func renaming(on system: HostSystem) -> String {
+        system == .windows
+            ? "To rename a file: click it, press f2, type only the new name, with no extension (File Explorer keeps it), press enter."
+            : "To rename a file: click it, press return, type only the new name, with no extension (the Finder keeps it), press return."
+    }
 
     /// "Renomeia o contrato", "troca o nome da foto", and not of what is no file ("o nome do grupo"), nor of the extension itself.
     static func renamesAFile(_ words: [String]) -> Bool {
@@ -536,7 +574,10 @@ enum RequestHints {
             || has(["go", "down"], words) || has(["go", "up"], words)
     }
 
-    private static let atTheStart = "type writes at the cursor. To write at the start of a text: press cmd+up, then type."
+    private static func atTheStart(on system: HostSystem) -> String {
+        let top = system == .windows ? "ctrl+home" : "cmd+up"
+        return "type writes at the cursor. To write at the start of a text: press \(top), then type."
+    }
 
     private static func writesAtTheStart(_ words: [String]) -> Bool {
         let there = [["no", "comeco"], ["no", "inicio"], ["no", "topo"], ["at", "the", "start"], ["at", "the", "beginning"], ["at", "the", "top"]]
@@ -555,16 +596,26 @@ enum RequestHints {
     }
 
     /// "Anota quanto custa a obra", "jot down when it starts".
-    private static let answering = "<user> asks for something to be written down, and not told: never write answer, nor a # screen line. What is typed is the "
-        + "answer, never the question. Find it on this screen (scroll to it if it is not here) and put it in the first line, \"# write: …\", for it is gone once "
-        + "another app is in front. Then type it where they say, else in a new note: open the notes app and press cmd+n."
+    private static func answering(on system: HostSystem) -> String {
+        let newNote = system == .windows
+            ? "open Notepad (or the note app already open, such as OneNote) and press ctrl+n."
+            : "open the notes app and press cmd+n."
+        return "<user> asks for something to be written down, and not told: never write answer, nor a # screen line. What is typed is the "
+            + "answer, never the question. Find it on this screen (scroll to it if it is not here) and put it in the first line, \"# write: …\", for it is gone once "
+            + "another app is in front. Then type it where they say, else in a new note: \(newNote)"
+    }
     /// "Escreve pra ela que eu chego tarde", "write the total", and "escreve oi" with no field to take it.
     private static let writing = "<user> says what to write. What they would tell somebody (\"that I'm late\", \"que eu topo\"), write as they would say it to them; "
         + "what is shown here (\"the total\"), write as it is shown. An order about it (\"mas não manda\", \"don't send it\") is for you, and is never typed. To "
         + "write is not to send: once it is typed write done, unless they say to send."
     private static let inTheField = " With no place said it goes in the field with the focus: ask nothing."
-    private static let inNoField = " No listed field has the focus, and with nothing to take them letters are commands: never type first. An open document takes "
-        + "them as it is; else click the field it is for, then type; with neither on this screen, open the notes app and press cmd+n, then type."
+    private static func inNoField(on system: HostSystem) -> String {
+        let newNote = system == .windows
+            ? "open Notepad (or the note app already open, such as OneNote) and press ctrl+n, then type."
+            : "open the notes app and press cmd+n, then type."
+        return " No listed field has the focus, and with nothing to take them letters are commands: never type first. An open document takes "
+            + "them as it is; else click the field it is for, then type; with neither on this screen, \(newNote)"
+    }
 
     // MARK: - Words
 

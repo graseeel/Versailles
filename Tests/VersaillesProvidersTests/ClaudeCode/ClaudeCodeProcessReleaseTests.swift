@@ -1,3 +1,5 @@
+// POSIX children and signals; `ClaudeCodeWindowsProcessTests` covers Windows.
+#if !os(Windows)
 import Foundation
 import Testing
 @testable import VersaillesProviders
@@ -174,3 +176,4 @@ struct ClaudeCodeStopTests {
         await #expect(throws: ClaudeCodeError.notInstalled) { try await checkout("/nowhere/claude") }
     }
 }
+#endif

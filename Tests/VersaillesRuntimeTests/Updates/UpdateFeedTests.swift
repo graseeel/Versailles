@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import VersaillesCore
 @testable import VersaillesRuntime
 
 struct UpdateFeedTests {
@@ -26,17 +27,17 @@ struct UpdateFeedTests {
     }
 
     @Test func theLatestReleaseIsOffered() throws {
-        let offer = try #require(try UpdateFeed.offer(from: feed(), source: .gitHub))
+        let offer = try #require(try UpdateFeed.offer(from: feed(), source: .gitHub, on: .mac))
         #expect(offer.version.description == "0.2.2")
         #expect(offer.image?.size == 12 && offer.image?.digest == .sha256(Self.digest))
         #expect(UpdateSource.page(of: offer.version).absoluteString.hasSuffix("/Versailles/releases/tag/v0.2.2"))
     }
 
     @Test func previewsAndDraftsAreIgnored() throws {
-        #expect(try UpdateFeed.offer(from: feed(tag: "v0.3.0-beta"), source: .gitHub) == nil)
-        #expect(try UpdateFeed.offer(from: feed(extra: "\"prerelease\": true,"), source: .gitHub) == nil)
-        #expect(try UpdateFeed.offer(from: feed(extra: "\"draft\": true,"), source: .gitHub) == nil)
-        #expect(throws: (any Error).self) { try UpdateFeed.offer(from: Data("<html>".utf8), source: .gitHub) }
+        #expect(try UpdateFeed.offer(from: feed(tag: "v0.3.0-beta"), source: .gitHub, on: .mac) == nil)
+        #expect(try UpdateFeed.offer(from: feed(extra: "\"prerelease\": true,"), source: .gitHub, on: .mac) == nil)
+        #expect(try UpdateFeed.offer(from: feed(extra: "\"draft\": true,"), source: .gitHub, on: .mac) == nil)
+        #expect(throws: (any Error).self) { try UpdateFeed.offer(from: Data("<html>".utf8), source: .gitHub, on: .mac) }
     }
 
     /// The version is told, and the person downloads it from the page.
@@ -51,7 +52,7 @@ struct UpdateFeedTests {
             feed(digest: "md5:abc"), feed(digest: "sha256:abc"),
         ]
         for data in strange {
-            let offer = try #require(try UpdateFeed.offer(from: data, source: .gitHub))
+            let offer = try #require(try UpdateFeed.offer(from: data, source: .gitHub, on: .mac))
             #expect(offer.version.description == "0.2.2" && offer.image == nil)
         }
     }
@@ -59,7 +60,7 @@ struct UpdateFeedTests {
     @Test func theDigestMayComeInItsOwnFile() throws {
         let list = "\(Self.files)/v0.2.2/Versailles-0.2.2.dmg.sha256"
         let asset = ", {\"name\": \"Versailles-0.2.2.dmg.sha256\", \"size\": 90, \"browser_download_url\": \"\(list)\"}"
-        let offer = try UpdateFeed.offer(from: feed(digest: nil, assets: asset), source: .gitHub)
+        let offer = try UpdateFeed.offer(from: feed(digest: nil, assets: asset), source: .gitHub, on: .mac)
         #expect(offer?.image?.digest == .listed(at: try #require(URL(string: list))))
         let written = Data("\(Self.digest)  Versailles-0.2.2.dmg\n".utf8)
         #expect(UpdateFeed.digest(of: "Versailles-0.2.2.dmg", in: written) == Self.digest)
@@ -79,6 +80,66 @@ struct UpdateFeedTests {
         }
     }
 
+    @Test func windowsLooksForItsOwnInstallerAndItsSignature() throws {
+        let files = Self.files
+        let name = "Versailles-Setup-0.2.2.exe"
+        let setup = "\(files)/v0.2.2/\(name)"
+        let list = setup + ".sha256", signature = list + ".sig"
+        let data = Data("""
+        {"tag_name": "v0.2.2", "assets": [
+          {"name": "\(name)", "size": 12, "digest": null, "browser_download_url": "\(setup)"},
+          {"name": "\(name).sha256", "size": 90, "browser_download_url": "\(list)"},
+          {"name": "\(name).sha256.sig", "size": 70, "browser_download_url": "\(signature)"}]}
+        """.utf8)
+        let offer = try #require(try UpdateFeed.offer(from: data, source: .gitHub, on: .windows))
+        #expect(offer.image?.name == name)
+        #expect(offer.image?.digest == .signed(at: try #require(URL(string: list)), signature: try #require(URL(string: signature))))
+        #expect(UpdateFeed.fileName(of: try #require(AppVersionNumber("0.2.2")), on: .mac) == "Versailles-0.2.2.dmg")
+    }
+
+    /// The Mac never sees a signed list, so the key of the Windows updates says nothing about it.
+    @Test func eachSystemTakesItsOwnFromTheSameRelease() throws {
+        let setup = "Versailles-Setup-0.2.2.exe"
+        let others = ["Versailles-0.2.2.dmg.sha256", setup, setup + ".sha256", setup + ".sha256.sig"].map {
+            #", {"name": "\#($0)", "size": 34, "browser_download_url": "\#(Self.files)/v0.2.2/\#($0)"}"#
+        }.joined()
+        for digest in ["sha256:" + Self.digest, nil] {
+            let release = feed(digest: digest, assets: others)
+            let mac = try #require(try UpdateFeed.offer(from: release, source: .gitHub, on: .mac)?.image)
+            #expect(mac.name == "Versailles-0.2.2.dmg" && mac.size == 12)
+            #expect(try mac.digest == (digest == nil ? .listed(at: #require(URL(string: mac.url.absoluteString + ".sha256")))
+                                                    : .sha256(Self.digest)))
+            let windows = try #require(try UpdateFeed.offer(from: release, source: .gitHub, on: .windows)?.image)
+            #expect(windows.name == setup && windows.size == 34)
+            guard case .signed = windows.digest else { Issue.record("not signed"); continue }
+        }
+    }
+
+    /// The person was told of a new version and found nothing to install in it.
+    @Test func aReleaseOnlyForTheMacIsNoVersionForWindows() throws {
+        let noFiles = Data(#"{"tag_name": "v0.2.2"}"#.utf8), empty = Data(#"{"tag_name": "v0.2.2", "assets": []}"#.utf8)
+        let olderSetup = feed(name: "Versailles-Setup-0.2.1.exe")
+        for data in [feed(), noFiles, empty, olderSetup] {
+            #expect(try UpdateFeed.offer(from: data, source: .gitHub, on: .windows) == nil)
+        }
+        #expect(try UpdateFeed.offer(from: feed(), source: .gitHub, on: .mac)?.image != nil)
+        for data in [noFiles, empty, olderSetup] {
+            let offer = try #require(try UpdateFeed.offer(from: data, source: .gitHub, on: .mac), "the Mac still tells it")
+            #expect(offer.version.description == "0.2.2" && offer.image == nil)
+        }
+    }
+
+    /// The person can still get it from the page.
+    @Test func aWindowsInstallerThatCannotBeCheckedIsOnlyMentioned() throws {
+        let name = "Versailles-Setup-0.2.2.exe", list = "\(Self.files)/v0.2.2/\(name).sha256"
+        let listed = #", {"name": "\#(name).sha256", "size": 90, "browser_download_url": "\#(list)"}"#
+        for data in [feed(name: name), feed(name: name, assets: listed), feed(name: name, size: 0),
+                     feed(name: name, url: "https://example.com/\(name)")] {
+            let offer = try #require(try UpdateFeed.offer(from: data, source: .gitHub, on: .windows))
+            #expect(offer.version.description == "0.2.2" && offer.image == nil)
+        }
+    }
+
     @Test func aTestFeedIsOnlyOfThisMac() throws {
         for good in ["/tmp/feed.json", "file:///tmp/feed.json", "http://127.0.0.1:8000/feed.json", "http://localhost/feed.json"] {
             let source = try #require(UpdateSource(localFeed: good), "\(good)")
@@ -90,9 +151,9 @@ struct UpdateFeedTests {
             #expect(UpdateSource(localFeed: bad) == nil, "\(bad)")
         }
         let source = try #require(UpdateSource(localFeed: "/tmp/feed.json"))
-        let offer = try UpdateFeed.offer(from: feed(url: "file:///tmp/Versailles-0.2.2.dmg"), source: source)
+        let offer = try UpdateFeed.offer(from: feed(url: "file:///tmp/Versailles-0.2.2.dmg"), source: source, on: .mac)
         #expect(offer?.image?.url.isFileURL == true)
-        #expect(try UpdateFeed.offer(from: feed(), source: source)?.image == nil, "a local feed brings nothing from outside")
+        #expect(try UpdateFeed.offer(from: feed(), source: source, on: .mac)?.image == nil, "a local feed brings nothing from outside")
     }
 
     @Test func looksOnceADay() throws {

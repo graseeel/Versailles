@@ -84,7 +84,9 @@ struct PlayerTimes {
     /// The clock of a page goes on too.
     private static func isTimeOfDay(_ text: String, at now: Date) -> Bool {
         guard let clock = text.range(of: #"\b\d{1,2}:\d{2}(?::\d{2})?\b"#, options: .regularExpression) else { return false }
-        let time = Calendar(identifier: .gregorian).dateComponents([.hour, .minute], from: now), parts = text[clock].split(separator: ":").compactMap { Int($0) }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let time = calendar.dateComponents([.hour, .minute], from: now), parts = text[clock].split(separator: ":").compactMap { Int($0) }
         guard let hour = time.hour, let minute = time.minute, parts.count > 1 else { return false }
         return [hour, (hour + 11) % 12 + 1].contains(parts[0]) && [0, 1, 59].contains((parts[1] - minute + 60) % 60)
     }

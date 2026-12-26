@@ -1,8 +1,11 @@
+#if canImport(AVFoundation)
 import AVFoundation
+#endif
 import Foundation
 import VersaillesCore
 import VersaillesRuntime
 
+#if canImport(AVFoundation)
 /// The moment of a resampler's output. It holds back some samples of each buffer, and gives them at the start of the
 /// next one: without this the first buffer of every listening would be out of line with the ones after it, and with
 /// what the canceller learned in the listening before.
@@ -16,6 +19,7 @@ struct ResamplerClock {
         return time.map { $0 - heldBack }
     }
 }
+#endif
 
 /// One open microphone on its way through the ``MusicFilter``: 16 kHz mono chunks in, the same audio out, in order,
 /// without the music while the filter is on.
@@ -24,6 +28,8 @@ struct ResamplerClock {
 /// moment, at most ``patience``, and goes on without it if it did not come. ``CleanSpeech`` adds its look
 /// ahead of 64 ms, and holds the start of a request in a room not known yet. No audio is ever dropped.
 final class MicrophoneLane: @unchecked Sendable {
+    /// What it takes: 16 kHz mono PCM16.
+    static let format = AudioFormat(sampleRate: EchoCanceller.sampleRate, channelCount: 1, encoding: .pcmInt16)
     /// How long a chunk waits for the reference.
     static let patience = 0.12
     /// Beyond this (10 ms, steadily) the two clocks drifted apart and the reading moves; below it moving would only
@@ -86,12 +92,14 @@ final class MicrophoneLane: @unchecked Sendable {
         self.emit = emit
     }
 
+    #if canImport(AVFoundation)
     /// The host time of a tap's first sample, in seconds. Not the time the chunk was made: that comes a whole buffer
     /// later, shakes with the load, and is on a clock that goes on while the Mac sleeps.
     static func seconds(of time: AVAudioTime?) -> Double? {
         guard let time, time.isHostTimeValid else { return nil }
         return AVAudioTime.seconds(forHostTime: time.hostTime)
     }
+    #endif
 
     /// Takes one chunk, from the tap. `level` is the one measured on the raw buffer, `time` of its first sample.
     func take(_ chunk: AudioChunk, level: Float, at time: Double?) {
@@ -100,7 +108,7 @@ final class MicrophoneLane: @unchecked Sendable {
             let isFirst = !isOpen && !isClosed
             if isFirst { isOpen = true }
             let direct = isClosed || (!isFiltering && onTheQueue == 0 && !holdsAudio)
-                || chunk.format != WakeEngineAudioSource.format
+                || chunk.format != Self.format
             if !direct { onTheQueue += 1 }
             return (isFirst, direct)
         }
@@ -297,7 +305,7 @@ final class MicrophoneLane: @unchecked Sendable {
 
     private static func samples(of chunk: AudioChunk) -> [Float] {
         chunk.data.withUnsafeBytes { bytes in
-            // Little-endian, as every Mac.
+            // Little-endian, as every Mac and every PC.
             (0..<(bytes.count / 2)).map { Float(bytes.loadUnaligned(fromByteOffset: $0 * 2, as: Int16.self)) / 32_767 }
         }
     }

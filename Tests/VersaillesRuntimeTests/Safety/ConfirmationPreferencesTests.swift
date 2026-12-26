@@ -94,9 +94,9 @@ struct ConfirmationPreferencesTests {
         }
         #expect(Strings.withoutShortcutTitle(locale: .ptBR) == "Enviar ou publicar, quando eu falar sem o atalho")
         #expect(Strings.withoutShortcutTitle(locale: .en) == "Send or publish, when I speak without the shortcut")
-        #expect(Strings.withoutShortcutDetails(isCovered: false, locale: .ptBR)
+        #expect(Strings.withoutShortcutDetails(isCovered: false, locale: .ptBR, on: .mac)
             == "Desligado, qualquer pessoa perto do Mac pode publicar ou enviar por você.")
-        #expect(Strings.withoutShortcutDetails(isCovered: false, locale: .en) == "When this is off, anyone near the Mac can post or send for you.")
+        #expect(Strings.withoutShortcutDetails(isCovered: false, locale: .en, on: .mac) == "When this is off, anyone near the Mac can post or send for you.")
         #expect(Strings.withoutShortcutDetails(isCovered: true, locale: .ptBR) == "Já incluído em “Enviar ou publicar”.")
         #expect(Strings.withoutShortcutDetails(isCovered: true, locale: .en) == "Already covered by the line above.")
     }

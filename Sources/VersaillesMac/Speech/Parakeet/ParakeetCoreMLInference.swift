@@ -12,14 +12,6 @@ protocol ParakeetRuntime: Sendable {
     func read(_ samples: [Float], words: PersonalWords) async throws -> ParakeetReading
 }
 
-/// What was read in an utterance. `wordMarks`: the samples where each word starts and then where the last one ends, or
-/// none when nobody says.
-struct ParakeetReading: Sendable {
-    var text: String
-    var confidence: Double?
-    var wordMarks: [Int] = []
-}
-
 extension ParakeetRuntime {
     func read(_ samples: [Float]) async throws -> ParakeetReading {
         let (text, confidence) = try await transcribe(samples)
@@ -231,18 +223,25 @@ actor ParakeetCoreMLInference {
                     await self?.finishLoading(task, result)
                 }
             }
+            // Whoever waited keeps the result before going on: the watcher task above may run later, and the reading
+            // would return with no model kept and no idle timer, or a retry would join the load that just failed.
             do {
-                return try await ParakeetLoadWait.wait(for: task)
+                let loaded = try await ParakeetLoadWait.wait(for: task)
+                finishLoading(task, .success(loaded))
+                return loaded
             } catch {
-                guard error is CancellationError, !Task.isCancelled else { throw error }
-                // The shared load was cancelled by another caller and has now unwound; this caller
-                // is still wanted, so start over.
-                if loading == task { loading = nil }
+                // A cancelled caller leaves the load to unwind by itself.
+                guard !Task.isCancelled else { throw error }
+                finishLoading(task, .failure(error))
+                // Cancelled by another caller: this one is still wanted, so start over.
+                guard error is CancellationError else { throw error }
             }
         }
     }
 
     private func finishLoading(_ task: Task<any ParakeetRuntime, Error>, _ result: Result<any ParakeetRuntime, Error>) {
+        // The waiter and the watcher report the same load; only the first one counts.
+        guard task == loading || task == droppedLoad else { return }
         if loading == task { loading = nil }
         if task == droppedLoad {
             // The listening it was for was given up. What the load made (all four models, or those loaded before
@@ -330,7 +329,7 @@ private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
 
     func read(_ input: [Float], words: PersonalWords) async throws -> ParakeetReading {
         guard !input.isEmpty else { return ParakeetReading(text: "") }
-        let samples = input.count < 16_000 ? input + Array(repeating: 0, count: 16_000 - input.count) : input
+        let samples = ParakeetReading.filledToOneSecond(input)
         var state = try DecoderState()
         let list = list(words)
         let merged = try await ParakeetWindowing.decodeUtterance(totalSamples: samples.count) { range, isLast, startFrame in

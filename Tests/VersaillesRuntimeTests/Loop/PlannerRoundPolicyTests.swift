@@ -67,7 +67,9 @@ struct PlannerRoundPolicyTests {
 
     @Test("A step kept from an answer with an unreadable line is not done twice when the new answer has it too")
     func keptStepsAreNotRepeated() async {
-        let hides = TimedPlannerModel(rounds: [["o app a esconder é este", "press cmd+h", "done"], ["press cmd+h", "done"], ["done"]])
+        // Cmd+H is read as the key that hides on each system, and Windows' is one that a Mac's session refuses.
+        let hides = TimedPlannerModel(rounds: [["o app a esconder é este", "press cmd+h", "done"], ["press cmd+h", "done"], ["done"]],
+                                      system: .current)
         #expect(await hides.run("esconde esse app").executedVerbs == ["press"])
         let writes = TimedPlannerModel(rounds: [["escreve aqui embaixo", "press tab", "type \"oi\"", "press tab", "done"], ["press tab"], ["done"]])
         #expect(await writes.run("preenche o formulário").executedVerbs == ["press", "type", "press"], "each one stands for one")

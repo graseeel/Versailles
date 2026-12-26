@@ -7,27 +7,34 @@ import VersaillesRuntime
 public enum VoiceInTheRoom {
     // The recognizer of what this Mac played is the one of the microphone: a video in another language becomes the same
     // wrong words only when the same one hears both.
+    private static let chosen = MacLockedState<[MusicFilter.Microphone: PlayedSpeech]>([:])
+    #if canImport(Speech)
     /// The microphone that waits for the name, and is open after a request, has Apple's whatever the person chose.
     private static let window = PlayedSpeech.apple { WakeSettings.load().phrases }
     private static let dictated = PlayedSpeech.apple { PersonalWords.load().words }
-    private static let chosen = MacLockedState<PlayedSpeech?>(nil)
+    #endif
 
-    /// The recognizer of a request's microphone.
-    static func compareWords(with speech: any SpeechToTextProvider) {
-        let player = switch speech {
-        case let parakeet as ParakeetSpeechToTextProvider: PlayedSpeech.parakeet(parakeet)
-        case is AppleSpeechProvider: dictated
-        default: PlayedSpeech?.none
-        }
-        chosen.withValue { $0 = player }
+    /// The recognizer of a microphone. On a Mac only a request's may change.
+    static func compareWords(with speech: any SpeechToTextProvider, from microphone: MusicFilter.Microphone = .request) {
+        let player = player(of: speech)
+        chosen.withValue { $0[microphone] = player }
+        #if canImport(Speech)
         if !(speech is AppleSpeechProvider) { dictated?.keepReady(false) }
+        #endif
+    }
+
+    private static func player(of speech: any SpeechToTextProvider) -> PlayedSpeech? {
+        #if canImport(Speech)
+        if speech is AppleSpeechProvider { return dictated }
+        #endif
+        return (speech as? any PlayedSpeechReading).map(PlayedSpeech.parakeet)
     }
 
     static func player(for microphone: MusicFilter.Microphone) -> PlayedSpeech? {
-        switch microphone {
-        case .request: chosen.read { $0 }
-        case .wake: window
-        }
+        #if canImport(Speech)
+        if microphone == .wake { return window }
+        #endif
+        return chosen.read { $0[microphone] }
     }
 
     /// The agent test mode with a recording: what this Mac plays counts for its words as for those of a microphone.

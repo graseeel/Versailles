@@ -1,7 +1,6 @@
 import AppKit
 import AVFoundation
 import Foundation
-import os
 import VersaillesCore
 import VersaillesPlatform
 import VersaillesProviders
@@ -107,10 +106,6 @@ private enum ShellIdentity {
     static let agent = AgentProcessIdentity(pids: [pid], bundleIDPrefixes: bundles.sorted())
 }
 
-public protocol InvocationFastPathProviding {
-    var invocationFastPath: FastPathEngine { get }
-}
-
 /// The router of one press of the shortcut.
 public enum PressedRouter {
     /// Starts building it now and, as soon as it exists, opens its connections. Whoever awaits the value waits for the
@@ -124,212 +119,15 @@ public enum PressedRouter {
     }
 }
 
-/// Runs its work the first time; whoever asks again, meanwhile or later, waits for that one.
-private final class OnceTask: Sendable {
-    private let task = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
-
-    func run(_ work: @escaping @Sendable () async -> Void) async {
-        await task.withLock { task in
-            if let task { return task }
-            let started = Task { await work() }
-            task = started
-            return started
-        }.value
-    }
-}
-
-/// Preserve the invocation's privacy boundary during speculation and final routing.
-struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting, EarlyRoundPlanning, ScreenlessRouting {
-    let engine: TurnRouterEngine
-    private let warming = OnceTask()
-
-    init(engine: TurnRouterEngine) { self.engine = engine }
-
-    var invocationFastPath: FastPathEngine { engine.fastPath }
-
-    func screenNeed(_ transcript: Transcript, context: RoutingContext) -> ScreenNeed {
-        transcript.isFinal ? engine.screenNeed(transcript, context: context) : .wholeScreen
+extension InvokedRouter {
+    /// The one of this app, made for one press of the shortcut.
+    init(engine: TurnRouterEngine) {
+        self.init(engine: engine, agent: ShellIdentity.agent, isOfOnePress: true, log: { ShortcutTrace.log($0, category: "router") })
     }
 
-    func settles(_ transcript: Transcript, on snapshot: AccessibilitySnapshot, context: RoutingContext) -> Bool {
-        engine.settles(transcript, on: snapshot, context: context)
+    static func externalSnapshot(_ source: AccessibilitySnapshot?, metadata: ObservationMetadata? = nil) -> AccessibilitySnapshot? {
+        externalSnapshot(source, metadata: metadata, besides: ShellIdentity.agent)
     }
-
-    func needsNoModel(_ transcript: Transcript, on snapshot: AccessibilitySnapshot, context: RoutingContext) -> Bool {
-        engine.needsNoModel(transcript, on: snapshot, context: context)
-    }
-
-    /// Direct writing uses the planner's own split and text model, fallback and limits included.
-    private var writer: DirectTextWriter {
-        DirectTextWriter(fastPath: engine.fastPath, generator: engine.generator,
-                         limits: engine.textModelWait, onCall: engine.onPlannerCall)
-    }
-
-    func directWritingInstruction(for transcript: Transcript, snapshot: AccessibilitySnapshot?) -> String? {
-        writer.directWritingInstruction(for: transcript, snapshot: nil)
-    }
-
-    func directWritingPlan(for transcript: Transcript, snapshot: AccessibilitySnapshot?) -> DirectWritePlan? {
-        writer.directWritingPlan(for: transcript, snapshot: nil)
-    }
-
-    func directTextStream(instruction: String, locale: String) -> AsyncThrowingStream<String, Error>? {
-        writer.directTextStream(instruction: instruction, locale: locale)
-    }
-
-    func directTextStream(instruction: String, locale: String, hasTitle: Bool) -> AsyncThrowingStream<String, Error>? {
-        writer.directTextStream(instruction: instruction, locale: locale, hasTitle: hasTitle)
-    }
-
-    func directTextStream(instruction: String, rewriting text: String, goingOn: Bool, locale: String) -> AsyncThrowingStream<String, Error>? {
-        writer.directTextStream(instruction: instruction, rewriting: text, goingOn: goingOn, locale: locale)
-    }
-
-    func directTextStream(instruction: String, revising text: String, isAgain: Bool, locale: String) -> AsyncThrowingStream<String, Error>? {
-        writer.directTextStream(instruction: instruction, revising: text, isAgain: isAgain, locale: locale)
-    }
-
-    /// Once per router, that is, per press: the press asks for it, and so does the session when the pill opens.
-    func warmUp() async {
-        await warming.run { [engine] in
-            async let grammar: Void? = engine.jevOnly?.prewarm()
-            async let decision: Void? = engine.decisionProvider?.warmUp()
-            async let writing: Void? = engine.generator?.warmUp()
-            _ = await (grammar, decision, writing)
-        }
-    }
-
-    // Keep the original observation available to the safety gate. Only the outbound
-    // tree is pruned, including descendants whose AX owner was not populated.
-    static func externalSnapshot(_ source: AccessibilitySnapshot?,
-                                 metadata: ObservationMetadata? = nil) -> AccessibilitySnapshot? {
-        let identity = ShellIdentity.agent
-        guard var snapshot = source, !identity.matches(snapshot.app) else { return nil }
-        var removed = Set(snapshot.elements.filter { identity.matches($0.app) }.map(\.id))
-        if !removed.isEmpty {
-            var children: [ElementID: [ElementID]] = [:]
-            for element in snapshot.elements {
-                if let parent = element.parent { children[parent, default: []].append(element.id) }
-            }
-            var pending = Array(removed)
-            while let parent = pending.popLast() {
-                for child in children[parent, default: []] where removed.insert(child).inserted {
-                    pending.append(child)
-                }
-            }
-            snapshot.elements.removeAll { removed.contains($0.id) }
-            if let focus = snapshot.focusedElement, removed.contains(focus) { snapshot.focusedElement = nil }
-        }
-        var secureIDs: Set<ElementID> = []
-        if let metadata {
-            secureIDs.formUnion(metadata.secureElementIDs)
-            secureIDs.formUnion(metadata.hiddenValueElementIDs)
-            if metadata.focusedElementIsSecure,
-               let focusedID = metadata.focusedElement?.id ?? snapshot.focusedElement {
-                secureIDs.insert(focusedID)
-            }
-        }
-        for index in snapshot.elements.indices {
-            let element = snapshot.elements[index]
-            if secureIDs.contains(element.id) || SurfaceClassifier.isSecureTextField(element) {
-                snapshot.elements[index].value = nil
-                snapshot.elements[index].placeholder = nil
-                snapshot.elements[index].help = nil
-            }
-        }
-        return snapshot
-    }
-
-    func speculate(transcript: Transcript, context: RoutingContext) async -> PreparedRoute? {
-        var outbound = context
-        outbound.snapshot = Self.externalSnapshot(context.snapshot, metadata: context.observationMetadata)
-        return await engine.speculate(transcript: transcript, context: outbound)
-    }
-
-    func cancelSpeculation() async {
-        await engine.cancelSpeculation()
-    }
-
-    func route(transcript: Transcript, context: RoutingContext) async throws -> TurnRoute {
-        try await route(transcript: transcript, context: context, preparedRoute: nil)
-    }
-
-    func route(transcript: Transcript, context: RoutingContext, preparedRoute: PreparedRoute?) async throws -> TurnRoute {
-        guard transcript.isFinal else { return .ignore }
-        let snapshot = Self.externalSnapshot(context.snapshot, metadata: context.observationMetadata)
-        let session = RouterSessionContext(context)
-        // Keep the spoken explanation for an unavailable route.
-        switch try await engine.route(transcript: transcript, snapshot: snapshot,
-            screenImage: context.screenImage, context: session,
-            speculated: preparedRoute) {
-        // A menu item already did it (`screenIntentDecision`): there is nothing to run and nothing to explain.
-        case let .steps(steps, metrics, .local) where steps.isEmpty
-            && (metrics.pressedMenuItem || engine.fastPath.evaluate(
-                transcript: transcript, sessionOpen: context.sessionOpen, snapshot: snapshot,
-                lastActionLine: context.history.last?.redactedLine).intent != nil):
-            return .local(steps: [], spokenReply: nil)
-        case let .steps(steps, _, .local) where steps.isEmpty:
-            return .local(steps: [], spokenReply: setAsideReply(transcript, context: context, snapshot: snapshot))
-        case let .steps(steps, _, .local):
-            // A search opened in the browser (the screen could not be read) says so on the pill.
-            let searched = steps.count == 1 && steps[0].rationale == SearchSites.browserSearchRationale
-            return .local(steps: steps, spokenReply: searched ? SpokenMessages.searchedInBrowser() : nil)
-        case let .steps(steps, _, .decision): return .decision(steps: steps)
-        case let .planned(stream, _): return .planner(stream: stream)
-        case let .unableToDecide(message, _): return .local(steps: [], spokenReply: message)
-        // A request made with the shortcut or the keyboard is set aside only when it is noise or half a sentence.
-        // The person called on purpose, so it is answered on the pill, never with silence ("thinking" then idle
-        // in 60 ms, nothing done and nothing said). Not words that nobody said were for the assistant.
-        case .ignored where transcript.goesOn == .perhaps: return .ignore
-        case .ignored: return .local(steps: [], spokenReply: setAsideReply(transcript, context: context, snapshot: snapshot))
-        case let .continuous(request, _): return .continuous(request)
-        case .steps: return .ignore
-        }
-    }
-
-    /// Why the FastPath set the request aside, in the person's words, and one log line with the reason tag
-    /// and the word count (never the words). Nil for a stop phrase: stopping needs no answer.
-    func setAsideReply(_ transcript: Transcript, context: RoutingContext,
-                       snapshot: AccessibilitySnapshot?) -> String? {
-        let fast = engine.fastPath.evaluate(transcript: transcript, sessionOpen: context.sessionOpen,
-                                            snapshot: snapshot, lastActionLine: context.history.last?.redactedLine)
-        let words = TextNormalizer.words(TextNormalizer.normalize(transcript.text)).count
-        ShortcutTrace.log("router: set aside reason=\(fast.reason?.rawValue ?? "none") words=\(words) "
-            + "input=\(transcript.providerID == FastPathEngine.typedProviderID ? "typed" : "voice") "
-            + "origin=\(transcript.origin.rawValue)", category: "router")
-        if fast.stop { return nil }
-        switch fast.reason {
-        case .incompleteUtterance:
-            return SpokenMessages.notARequest(.incomplete)
-        case .trivialFragment:
-            return SpokenMessages.notARequest(.nothingHeard)
-        case .notAddressed where words <= 2:
-            // A sound or a word or two ("hum", "tá bom"): nothing that reads as a request was heard.
-            return SpokenMessages.notARequest(.nothingHeard)
-        default:
-            return SpokenMessages.notARequest(.notACommand)
-        }
-    }
-
-    func continuePlanner(transcript: Transcript, context: RoutingContext) async throws
-        -> AsyncThrowingStream<PlannedStep, Error>? {
-        // The planner sees only the outbound tree; without a text model the engine says what is missing.
-        var outbound = context
-        outbound.snapshot = Self.externalSnapshot(context.snapshot, metadata: context.observationMetadata)
-        return try await engine.continuePlanner(transcript: transcript, context: outbound)
-    }
-
-    func earlyRound(transcript: Transcript, context: RoutingContext) async -> EarlyPlannerRound? {
-        var outbound = context
-        outbound.snapshot = Self.externalSnapshot(context.snapshot, metadata: context.observationMetadata)
-        return await engine.earlyRound(transcript: transcript, context: outbound)
-    }
-}
-
-public enum CalculatorDemoResult: Sendable {
-    case succeeded
-    case actionDidNotRun
-    case actionFailed
 }
 
 /// Concrete platform ports are supplied at the executable boundary or by TestSupport.
@@ -462,7 +260,7 @@ public struct SessionAssembly: Sendable {
             clipboardChanges: { NSPasteboard.general.changeCount }),
             configuration: .init(silentMode: silent, reopenListeningOnAsk: reopenListeningOnAsk,
                                  answerShortcut: answerShortcut),
-            applicationResolver: installedApplications.map(RoutingServices.resolver))
+            applicationResolver: installedApplications.map(RoutingServices.resolver), system: .mac)
     }
 
     /// Opens the microphone at the press, while the recognizer and the pill get ready; whoever listens first starts from
@@ -487,26 +285,7 @@ public struct SessionAssembly: Sendable {
 
     /// Runs the demo and distinguishes an unexecuted route from a failed calculator opening.
     public func runCalculatorResult(using session: SessionCoordinator, command: String) async -> CalculatorDemoResult {
-        guard OnboardingLocale.allCases.contains(where: { OnboardingStrings.demoCommand(locale: $0) == command }) else {
-            return .actionDidNotRun
-        }
-        let before = await journal.entries().map(\.id)
-        let now = Date()
-        let portuguese = command == OnboardingStrings.demoCommand(locale: .ptBR)
-        let transcript = Transcript(id: UUID(), text: command, isFinal: true, locale: portuguese ? "pt-BR" : "en-US",
-                                    startedAt: now, updatedAt: now, providerID: "local-demo")
-        let completed = await TurnCompletion.run(transcript, using: session)
-        let newEntries = await journal.entries().filter { !before.contains($0.id) }
-        guard newEntries.count == 1, let entry = newEntries.first, entry.origin == .fastPath else {
-            return .actionDidNotRun
-        }
-        if case .skipped = entry.outcome { return .actionDidNotRun }
-        if entry.outcome == .cancelled && !entry.effectApplied { return .actionDidNotRun }
-        guard completed, entry.outcome == .success,
-              entry.openedApplication?.bundleID == "com.apple.calculator" else {
-            return .actionFailed
-        }
-        return .succeeded
+        await CalculatorDemoResult.running(command, using: session, journal: journal)
     }
 }
 

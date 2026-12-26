@@ -88,7 +88,7 @@ struct SpeechLanguageTests {
             requiresPhysicalConfirmation: false, voiceConfirmationAllowed: false, sessionRememberAllowed: false)
         let step = ActionStep(id: UUID(), action: .typeText(text: "oi", into: nil), origin: .planner)
         let said = { SafetyBlockMessage.message(for: evaluation, step: step, preferredLanguages: [$0]) }
-        #expect(said("pt-BR") == "O macOS está mostrando um pedido de permissão do sistema. Responda a ele e peça de novo.")
-        #expect(said("en-US") == "macOS is showing a system permission request. Answer it, then ask me again.")
+        #expect(said("pt-BR") == "O \(SystemNames.system) está mostrando um pedido de permissão do sistema. Responda a ele e peça de novo.")
+        #expect(said("en-US") == "\(SystemNames.system) is showing a system permission request. Answer it, then ask me again.")
     }
 }

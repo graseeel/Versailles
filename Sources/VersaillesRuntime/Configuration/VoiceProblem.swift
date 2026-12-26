@@ -8,9 +8,9 @@ import VersaillesCore
 /// Portuguese, English otherwise); `logReason` is the fixed token written to the log. Neither carries a key,
 /// a path or anything the person said.
 public enum VoiceProblem: Error, Hashable, Sendable {
-    /// No voice was picked in the onboarding or in Ajustes, or the voice step was skipped.
+    /// No voice was picked in the onboarding or in the settings, or the voice step was skipped.
     case noVoiceChosen
-    /// A macOS permission is off. The one to turn on is named.
+    /// A system permission is off. The one to turn on is named.
     case permissionMissing(Permission)
     /// Apple Speech (SpeechAnalyzer) needs macOS 26.
     case appleRequiresNewerMacOS
@@ -52,20 +52,40 @@ public enum VoiceProblem: Error, Hashable, Sendable {
 
     /// What the person reads: the problem and what to do, in one or two short sentences.
     /// `appleVoice`: this macOS has the Apple voice, and the choice that needs the model is called "Apple + Parakeet".
+    /// Windows has no Apple voice, whatever `appleVoice` says, and none of the sentences about it apply there.
     public func message(preferredLanguages: [String] = Locale.preferredLanguages,
-                        appleVoice: Bool = SpeechRecommendation.appleVoiceIsHere) -> String {
+                        appleVoice: Bool = SpeechRecommendation.appleVoiceIsHere,
+                        on system: HostSystem = .current) -> String {
         let portuguese = SpokenMessages.isPortuguese(preferredLanguages)
         let locale: OnboardingLocale = portuguese ? .ptBR : .en
+        let names = SystemNames.on(system)
+        let appleVoice = appleVoice && system == .mac
         switch self {
         case .noVoiceChosen:
             return portuguese
-                ? "Nenhuma voz escolhida. Escolha uma em Ajustes."
+                ? "Nenhuma voz escolhida. Escolha uma em \(names.settings)."
                 : "No voice chosen. Pick one in Settings."
         case let .permissionMissing(permission):
             let name = OnboardingStrings.permissionTitle(permission, locale: locale)
+            let privacy = system == .mac
+                ? (pt: "Privacidade e Segurança", en: "Privacy & Security")
+                : (pt: "Privacidade e segurança", en: "Privacy & security")
+            if permission == .microphone {
+                return portuguese
+                    ? "Falta a permissão de microfone. Ative em \(names.systemSettings) › \(privacy.pt) › \(name)."
+                    : "Microphone permission is off. Turn it on in \(names.englishSystemSettings) › \(privacy.en) › \(name)."
+            }
             return portuguese
-                ? "Falta a permissão de \(name). Ative em Ajustes do Sistema › Privacidade e Segurança."
-                : "\(name) permission is off. Turn it on in System Settings › Privacy & Security."
+                ? "Falta a permissão de \(name). Ative em \(names.systemSettings) › \(privacy.pt)."
+                : "\(name) permission is off. Turn it on in \(names.englishSystemSettings) › \(privacy.en)."
+        case .appleRequiresNewerMacOS where system == .windows,
+             .appleLanguageUnsupported where system == .windows,
+             .appleModelNotDownloaded where system == .windows,
+             .appleModelDownloadFailed where system == .windows:
+            // There is no Apple voice to talk about: only a choice brought from a Mac can lead here.
+            return portuguese
+                ? "A voz escolhida não funciona neste PC. Escolha outra em Configurações."
+                : "The chosen voice doesn't work on this PC. Pick another one in Settings."
         case .appleRequiresNewerMacOS:
             return portuguese
                 ? "A voz da Apple precisa do macOS 26 ou mais novo. Escolha outra voz em Ajustes."
@@ -88,15 +108,15 @@ public enum VoiceProblem: Error, Hashable, Sendable {
                 : "“Apple + Parakeet” needs the Parakeet model. Download it in Settings or pick another voice."
         case .parakeetNotReady:
             return portuguese
-                ? "O modelo Parakeet não está pronto neste Mac. Baixe-o em Ajustes ou escolha outra voz."
-                : "The Parakeet model is not ready on this Mac. Download it in Settings or pick another voice."
+                ? "O modelo Parakeet não está pronto neste \(names.computer). Baixe-o em \(names.settings) ou escolha outra voz."
+                : "The Parakeet model is not ready on this \(names.computer). Download it in Settings or pick another voice."
         case let .providerKeyMissing(provider):
             return portuguese
-                ? "Falta a chave do provedor \(provider). Adicione em Ajustes › Provedores."
+                ? "Falta a chave do provedor \(provider). Adicione em \(names.settings) › Provedores."
                 : "The \(provider) key is missing. Add it in Settings › Providers."
         case let .providerDisabled(provider):
             return portuguese
-                ? "O provedor \(provider) está desligado. Ative em Ajustes › Provedores."
+                ? "O provedor \(provider) está desligado. Ative em \(names.settings) › Provedores."
                 : "The \(provider) provider is switched off. Turn it on in Settings › Providers."
         case .preparationFailed:
             return portuguese

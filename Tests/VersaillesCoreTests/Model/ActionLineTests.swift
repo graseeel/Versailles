@@ -281,3 +281,34 @@ func aScrollIsReadInAWordAndKeptInNumbers(_ word: String, _ dy: Double) throws {
 
     #expect(threw)
 }
+
+@Test func windowsCommandValidationDependsOnSystem() throws {
+    for command in WindowsCommand.allCases {
+        let action = Action.press(KeyCombo(command))
+        #expect(action.canonicalValidationIssue(on: .mac) != nil, "\(command)")
+        #expect(!action.isCanonicallySerializable(on: .mac), "\(command)")
+        #expect(throws: VersaillesError.self) { try action.validate(on: .mac) }
+        #expect(throws: VersaillesError.self) { _ = try action.line(on: .mac) }
+
+        #expect(action.canonicalValidationIssue(on: .windows) == nil, "\(command)")
+        #expect(action.isCanonicallySerializable(on: .windows), "\(command)")
+        try action.validate(on: .windows)
+        #expect(try action.line(on: .windows) == "press \(command.rawValue)")
+        #expect(Action(line: "press \(command.rawValue)", on: .windows) == action)
+        #expect(Action(line: "press \(command.rawValue)", on: .mac) == nil)
+        #expect(action.isCanonicallySerializable == (HostSystem.current == .windows), "\(command)")
+    }
+
+    var modified = KeyCombo(.hideApp)
+    modified.modifiers = [.command]
+    let withModifier = Action.press(modified)
+    #expect(withModifier.canonicalValidationIssue(on: .mac) != nil)
+    #expect(withModifier.canonicalValidationIssue(on: .windows) != nil)
+
+    let data = #"{"press":{"_0":{"key":"hide-app","modifiers":[]}}}"#.data(using: .utf8)!
+    if HostSystem.current == .windows {
+        #expect(try JSONDecoder().decode(Action.self, from: data) == .press(KeyCombo(.hideApp)))
+    } else {
+        #expect(throws: DecodingError.self) { _ = try JSONDecoder().decode(Action.self, from: data) }
+    }
+}

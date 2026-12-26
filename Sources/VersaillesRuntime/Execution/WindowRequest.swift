@@ -1,15 +1,15 @@
 import Foundation
 import VersaillesCore
 
-/// "Põe o Safari na esquerda", "Notes and Mail side by side", "esconde o Mail": what macOS does with windows by itself, read
+/// "Põe o Safari na esquerda", "Notes and Mail side by side", "esconde o Mail": what the system does with windows by itself, read
 /// from the words alone. No screen shows a control for it, so a model looking for one ends saying that it cannot.
 ///
-/// What is named has to be an application of this Mac, or a window: "põe o texto na esquerda" and "put France on the map"
+/// What is named has to be an application of this computer, or a window: "põe o texto na esquerda" and "put France on the map"
 /// go on to whoever reads the screen.
 enum WindowRequest {
-    /// Each application comes to the front, and there macOS's own keys do the rest. Nil for any other request.
-    static func actions(for request: String, front: AppRef?, applications: CitedApplicationFinder) -> [Action]? {
-        let words = Reader(request)
+    /// Each application comes to the front, and there the system does the rest (`CommonCommand`). Nil for any other request.
+    static func actions(for request: String, front: AppRef?, applications: CitedApplicationFinder, on system: HostSystem = .current) -> [Action]? {
+        let words = Reader(request, system)
         guard words.mayBeAboutWindows,
               let orders = words.hides(applications) ?? words.standsSideBySide(applications) ?? words.places(applications) else { return nil }
         var front = front?.bundleID
@@ -38,8 +38,10 @@ enum WindowRequest {
         private let written: [String]
         private let plain: [String]
         private var start = 0
+        private let system: HostSystem
 
-        init(_ request: String) {
+        init(_ request: String, _ system: HostSystem) {
+            self.system = system
             written = request.split(whereSeparator: \.isWhitespace).map { $0.trimmingCharacters(in: .punctuationCharacters) }.filter { !$0.isEmpty }
             plain = written.map(TextNormalizer.normalize)
         }
@@ -73,7 +75,7 @@ enum WindowRequest {
             rest.skip(courtesy)
             var end = plain.count
             while end > 0, courtesy.contains(plain[end - 1]) { end -= 1 }
-            guard rest.skip(hiding), rest.start < end, let subject = rest.subject(upTo: end, applications), let keys = Action.keys("press cmd+h")
+            guard rest.skip(hiding), rest.start < end, let subject = rest.subject(upTo: end, applications), let keys = CommonCommand.hideApp.keys(on: system).first
             else { return nil }
             // One that is not open has nothing to hide.
             if case let .application(application) = subject, !application.isOpen { return nil }
@@ -81,7 +83,7 @@ enum WindowRequest {
         }
 
         func standsSideBySide(_ applications: CitedApplicationFinder) -> [Order]? {
-            guard let ending = sideBySideEnding, let toLeft = WindowHalf.left.keys, let toRight = WindowHalf.right.keys else { return nil }
+            guard let ending = sideBySideEnding, let toLeft = WindowHalf.left.keys(on: system), let toRight = WindowHalf.right.keys(on: system) else { return nil }
             var rest = self
             rest.skip(courtesy)
             rest.skip(placing)
@@ -99,7 +101,7 @@ enum WindowRequest {
             rest.skip(courtesy)
             while rest.start < plain.count {
                 let hasVerb = rest.skip(placing)
-                guard let side = plain[rest.start...].firstIndex(where: { sides[$0] != nil }), let keys = sides[plain[side]]?.keys else { return nil }
+                guard let side = plain[rest.start...].firstIndex(where: { sides[$0] != nil }), let keys = sides[plain[side]]?.keys(on: system) else { return nil }
                 var end = side
                 while end > rest.start, towards.contains(plain[end - 1]) { end -= 1 }
                 // "Snap Safari left", but not "Safari left", which may be news.
@@ -138,14 +140,17 @@ enum WindowRequest {
 /// A half of the screen: the keys macOS gives to put the window in front there, and the item of the Window menu they stand for.
 ///
 /// The keys are only the name of the step. Sent by an application they arrive without the mark of the keyboard's own arrows, and
-/// macOS may take them for Control and an arrow, which leave for another desktop: the executor presses the menu item.
+/// macOS may take them for Control and an arrow, which leave for another desktop: the executor presses the menu item. On Windows the
+/// step has the name of what is done to the window (`WindowsCommand`).
 enum WindowHalf: Sendable, CaseIterable {
     case left, right
 
-    var keys: KeyCombo? { Action.keys(self == .left ? "press ctrl+fn+left" : "press ctrl+fn+right") }
+    func keys(on system: HostSystem = .current) -> KeyCombo? {
+        (self == .left ? CommonCommand.windowLeft : .windowRight).keys(on: system).first
+    }
 
     init?(_ keys: KeyCombo) {
-        guard let half = Self.allCases.first(where: { $0.keys == keys }) else { return nil }
+        guard let half = Self.allCases.first(where: { half in HostSystem.allCases.contains { half.keys(on: $0) == keys } }) else { return nil }
         self = half
     }
 
@@ -158,11 +163,5 @@ enum WindowHalf: Sendable, CaseIterable {
     func place(_ app: AppRef, by menu: any MenuCommandPressing) async -> Bool {
         await menu.pressMenuItem(
             titledAnyOf: itemTitles, inSubmenuTitledAnyOf: Self.menuTitles, in: app, timeout: .milliseconds(800)) != .notPressed
-    }
-}
-
-private extension Action {
-    static func keys(_ line: String) -> KeyCombo? {
-        if case let .press(combo)? = Action(line: line) { combo } else { nil }
     }
 }

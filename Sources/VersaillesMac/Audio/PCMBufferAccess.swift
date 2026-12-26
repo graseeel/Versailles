@@ -1,4 +1,6 @@
+#if canImport(AVFoundation)
 import AVFoundation
+#endif
 import Foundation
 import VersaillesCore
 
@@ -69,6 +71,7 @@ enum PCMBufferAccess {
     }
 }
 
+#if canImport(AVFoundation)
 /// One-shot holder for the single input buffer of an `AVAudioConverter`
 /// conversion.
 ///
@@ -98,3 +101,4 @@ final class ConverterInputBox: @unchecked Sendable {
         return taken
     }
 }
+#endif

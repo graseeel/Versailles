@@ -20,17 +20,22 @@ public enum ChatGPTSignInError: Error, Hashable, Sendable {
     case callbackUnavailable
 
     /// Ready-to-show message in the person's language.
-    public var messagePtBR: String {
+    public var messagePtBR: String { message() }
+
+    public func message(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        func say(_ portuguese: String, _ english: String) -> String {
+            localizedText(portuguese, english, preferredLanguages)
+        }
         switch self {
-        case .cancelled: return localizedText("Login cancelado.", "Sign-in canceled.")
-        case .timedOut: return localizedText("O login passou de 5 minutos e foi encerrado. Tente de novo.", "Sign-in took longer than 5 minutes and was ended. Try again.")
-        case .declined: return localizedText("O acesso não foi autorizado no ChatGPT.", "Access wasn't authorized in ChatGPT.")
-        case .planUseNotGranted: return ChatGPTSubscriptionError.planUseNotGranted.messagePtBR
-        case .wrongAccount: return localizedText("Você entrou com outra conta do ChatGPT. Para trocar, saia e escolha “Usar outra conta”.", "You signed in with a different ChatGPT account. To switch, sign out and choose “Use Another Account”.")
-        case .invalidResponse: return localizedText("A resposta do login não passou na verificação de segurança. Tente de novo.", "The sign-in response didn't pass the security check. Try again.")
-        case .exchangeFailed: return localizedText("O ChatGPT não concluiu o login. Confira sua internet e tente de novo.", "ChatGPT didn't complete the sign-in. Check your internet connection and try again.")
-        case .browserUnavailable: return localizedText("Não foi possível abrir o navegador.", "Couldn't open the browser.")
-        case .callbackUnavailable: return localizedText("Não foi possível preparar o retorno do navegador. Tente de novo.", "Couldn't prepare the return from the browser. Try again.")
+        case .cancelled: return say("Login cancelado.", "Sign-in canceled.")
+        case .timedOut: return say("O login passou de 5 minutos e foi encerrado. Tente de novo.", "Sign-in took longer than 5 minutes and was ended. Try again.")
+        case .declined: return say("O acesso não foi autorizado no ChatGPT.", "Access wasn't authorized in ChatGPT.")
+        case .planUseNotGranted: return ChatGPTSubscriptionError.planUseNotGranted.message(preferredLanguages: preferredLanguages)
+        case .wrongAccount: return say("Você entrou com outra conta do ChatGPT. Para trocar, escolha “Usar outra conta”.", "You signed in with a different ChatGPT account. To switch, choose “Use Another Account”.")
+        case .invalidResponse: return say("A resposta do login não passou na verificação de segurança. Tente de novo.", "The sign-in response didn't pass the security check. Try again.")
+        case .exchangeFailed: return say("O ChatGPT não concluiu o login. Confira sua internet e tente de novo.", "ChatGPT didn't complete the sign-in. Check your internet connection and try again.")
+        case .browserUnavailable: return say("Não foi possível abrir o navegador.", "Couldn't open the browser.")
+        case .callbackUnavailable: return say("Não foi possível preparar o retorno do navegador. Tente de novo.", "Couldn't prepare the return from the browser. Try again.")
         }
     }
 }

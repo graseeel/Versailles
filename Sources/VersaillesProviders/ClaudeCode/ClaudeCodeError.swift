@@ -24,18 +24,29 @@ public enum ClaudeCodeError: Error, Hashable, Sendable {
     case requestRejected
 
     /// Message for the pill and the settings, in the system language (Portuguese or English).
-    public func message(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+    public func message(preferredLanguages: [String] = Locale.preferredLanguages, on system: HostSystem = .current) -> String {
         let pt = preferredLanguages.first?.lowercased().hasPrefix("pt") ?? false
+        let settings = SystemNames.on(system).settings
         switch self {
         case .riskNotAccepted:
+            if system == .windows {
+                return pt
+                    ? "Para usar a sua assinatura do Claude, ligue o Claude em \(settings) › Provedores e aceite o aviso."
+                    : "To use your Claude subscription, turn on Claude in Settings › Providers and accept the notice."
+            }
             return pt
-                ? "Para usar a sua assinatura do Claude, aceite antes o aviso em Ajustes › Provedores."
+                ? "Para usar a sua assinatura do Claude, aceite antes o aviso em \(settings) › Provedores."
                 : "To use your Claude subscription, first accept the notice in Settings › Providers."
         case .notInstalled:
             return pt
                 ? "O Claude Code não está instalado. Instale com o comando que está em claude.com/claude-code e tente de novo."
                 : "Claude Code is not installed. Install it with the command shown at claude.com/claude-code and try again."
         case .signInRequired:
+            if system == .windows {
+                return pt
+                    ? "O Claude Code não está conectado. Abra o Terminal ou o PowerShell, rode claude uma vez e entre na sua conta."
+                    : "Claude Code is not signed in. Open Terminal or PowerShell, run claude once and sign in to your account."
+            }
             return pt
                 ? "O Claude Code não está conectado. Abra o Terminal, rode claude uma vez e entre na sua conta."
                 : "Claude Code is not signed in. Open Terminal, run claude once and sign in to your account."
@@ -57,7 +68,7 @@ public enum ClaudeCodeError: Error, Hashable, Sendable {
                 : "Claude stopped the answer before the end. Try again."
         case .requestRejected:
             return pt
-                ? "O Claude Code recusou o pedido. Confira o modelo escolhido em Ajustes › Provedores."
+                ? "O Claude Code recusou o pedido. Confira o modelo escolhido em \(settings) › Provedores."
                 : "Claude Code refused the request. Check the chosen model in Settings › Providers."
         }
     }

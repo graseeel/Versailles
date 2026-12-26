@@ -1,4 +1,5 @@
 import Foundation
+import VersaillesCore
 
 /// The words of the "Acionar pela voz" section in Ajustes, in Portuguese and English, chosen
 /// by the system language like the rest of the app.
@@ -11,15 +12,20 @@ public enum WakeSettingsText {
         pick("Ouvir quando eu chamar o Versailles", "Listen when I call Versailles", preferredLanguages)
     }
 
-    /// Under the switch. Says the microphone stays on and that nothing leaves the Mac.
-    public static func explanation(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        pick(
+    /// Under the switch. Says the microphone stays on and that nothing leaves the computer.
+    public static func explanation(preferredLanguages: [String] = Locale.preferredLanguages, on system: HostSystem = .current) -> String {
+        let names = SystemNames.on(system)
+        // How each system shows that the microphone is open.
+        let sign = system == .mac
+            ? (pt: "o macOS mostra o ponto laranja", en: "macOS shows the orange dot")
+            : (pt: "o Windows mostra um microfone na barra de tarefas", en: "Windows shows a microphone on the taskbar")
+        return pick(
             "Diga uma das frases abaixo, como “Versailles, abre o YouTube”, e o Versailles abre no modo de fala. "
-                + "Com isto ligado, o microfone fica ligado enquanto o app está aberto (o macOS mostra o ponto laranja). "
-                + "Tudo é ouvido e conferido neste Mac: nenhum áudio sai daqui antes de você chamar.",
+                + "Com isto ligado, o microfone fica ligado enquanto o app está aberto (\(sign.pt)). "
+                + "Tudo é ouvido e conferido neste \(names.computer): nenhum áudio sai daqui antes de você chamar.",
             "Say one of the phrases below, like “Versailles, open YouTube”, and Versailles opens in speech mode. "
-                + "With this on, the microphone stays on while the app is open (macOS shows the orange dot). "
-                + "Everything is heard and checked on this Mac: no audio leaves it before you call.",
+                + "With this on, the microphone stays on while the app is open (\(sign.en)). "
+                + "Everything is heard and checked on this \(names.computer): no audio leaves it before you call.",
             preferredLanguages
         )
     }
@@ -104,34 +110,36 @@ public enum WakeSettingsText {
     /// One sentence under the switch when the listening is on and cannot run.
     public static func unavailable(
         _ reason: WakeUnavailability, preferredLanguages: [String] = Locale.preferredLanguages,
-        locale: String = WakeSettings.recognizerLocale()
+        locale: String = WakeSettings.recognizerLocale(), on system: HostSystem = .current
     ) -> String {
         let hearsPortuguese = locale.hasPrefix("pt")
         switch reason {
         case .microphonePermission:
-            return pick(
-                "Ainda não posso ouvir: libere o microfone para o Versailles em Ajustes do Sistema, Privacidade e Segurança.",
-                "I can’t listen yet: allow the microphone for Versailles in System Settings, Privacy & Security.",
-                preferredLanguages
-            )
+            return system == .mac
+                ? pick("Ainda não posso ouvir: libere o microfone para o Versailles em Ajustes do Sistema, Privacidade e Segurança.",
+                       "I can’t listen yet: allow the microphone for Versailles in System Settings, Privacy & Security.", preferredLanguages)
+                : pick("Ainda não posso ouvir: libere o microfone para o Versailles em Configurações do Windows, Privacidade e segurança, Microfone.",
+                       "I can’t listen yet: allow the microphone for Versailles in Windows Settings, Privacy & security, Microphone.", preferredLanguages)
         case .speechModelNotInstalled:
-            return pick(
-                "Ainda não posso ouvir: falta o modelo de voz da Apple em \(hearsPortuguese ? "português" : "inglês").",
-                "I can’t listen yet: Apple’s \(hearsPortuguese ? "Portuguese" : "English") speech model is missing.",
-                preferredLanguages
-            )
+            let language = pick(hearsPortuguese ? "português" : "inglês", hearsPortuguese ? "Portuguese" : "English", preferredLanguages)
+            return system == .mac
+                ? pick("Ainda não posso ouvir: falta o modelo de voz da Apple em \(language).",
+                       "I can’t listen yet: Apple’s \(language) speech model is missing.", preferredLanguages)
+                : pick("Ainda não posso ouvir: falta o modelo de voz em \(language).",
+                       "I can’t listen yet: the \(language) speech model is missing.", preferredLanguages)
         case .languageNotSupported:
-            return pick(
-                "Não posso ouvir: a voz da Apple não oferece \(hearsPortuguese ? "português" : "inglês") neste Mac.",
-                "I can’t listen: Apple’s speech recognition does not offer \(hearsPortuguese ? "Portuguese" : "English") on this Mac.",
-                preferredLanguages
-            )
+            let language = pick(hearsPortuguese ? "português" : "inglês", hearsPortuguese ? "Portuguese" : "English", preferredLanguages)
+            return system == .mac
+                ? pick("Não posso ouvir: a voz da Apple não oferece \(language) neste Mac.",
+                       "I can’t listen: Apple’s speech recognition does not offer \(language) on this Mac.", preferredLanguages)
+                : pick("Não posso ouvir: este PC não reconhece voz em \(language).",
+                       "I can’t listen: this PC does not recognize \(language) speech.", preferredLanguages)
         case .requiresNewerSystem:
-            return pick(
-                "Não posso ouvir: acionar pela voz precisa do macOS 26 ou mais novo.",
-                "I can’t listen: wake by voice needs macOS 26 or later.",
-                preferredLanguages
-            )
+            return system == .mac
+                ? pick("Não posso ouvir: acionar pela voz precisa do macOS 26 ou mais novo.",
+                       "I can’t listen: wake by voice needs macOS 26 or later.", preferredLanguages)
+                : pick("Não posso ouvir: acionar pela voz precisa de um Windows mais novo.",
+                       "I can’t listen: wake by voice needs a newer version of Windows.", preferredLanguages)
         case .microphoneUnavailable:
             return pick(
                 "Não estou ouvindo: o microfone não abriu, e vou tentar de novo em instantes.",
@@ -139,23 +147,24 @@ public enum WakeSettingsText {
                 preferredLanguages
             )
         case .recognizerFailed:
-            return pick(
-                "Não estou ouvindo: a voz da Apple falhou neste Mac, e vou tentar de novo em instantes.",
-                "I’m not listening: Apple’s speech recognition failed on this Mac, and I will try again shortly.",
-                preferredLanguages
-            )
+            return system == .mac
+                ? pick("Não estou ouvindo: a voz da Apple falhou neste Mac, e vou tentar de novo em instantes.",
+                       "I’m not listening: Apple’s speech recognition failed on this Mac, and I will try again shortly.", preferredLanguages)
+                : pick("Não estou ouvindo: o reconhecimento de voz falhou neste PC, e vou tentar de novo em instantes.",
+                       "I’m not listening: speech recognition failed on this PC, and I will try again shortly.", preferredLanguages)
         }
     }
 
     /// The same in a few words, for the menu: it opens Ajustes › Voz, where the sentence says what to do.
     public static func notListening(
-        _ reason: WakeUnavailability, downloading progress: Double? = nil, preferredLanguages: [String] = Locale.preferredLanguages
+        _ reason: WakeUnavailability, downloading progress: Double? = nil, preferredLanguages: [String] = Locale.preferredLanguages,
+        on system: HostSystem = .current
     ) -> String {
         if let progress {
             return pick("Ainda não estou ouvindo: baixando a voz (\(percent(progress)))",
                         "Not listening yet: downloading the voice (\(percent(progress)))", preferredLanguages)
         }
-        return notListeningTitle(preferredLanguages: preferredLanguages) + ": " + missing(reason, preferredLanguages)
+        return notListeningTitle(preferredLanguages: preferredLanguages) + ": " + missing(reason, preferredLanguages, system)
     }
 
     public static func notListeningTitle(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
@@ -163,41 +172,59 @@ public enum WakeSettingsText {
     }
 
     /// Under ``notListeningTitle(preferredLanguages:)``, on the pill.
-    public static func notListeningDetail(_ reason: WakeUnavailability, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        let missing = missing(reason, preferredLanguages)
+    public static func notListeningDetail(
+        _ reason: WakeUnavailability, preferredLanguages: [String] = Locale.preferredLanguages, on system: HostSystem = .current
+    ) -> String {
+        let missing = missing(reason, preferredLanguages, system)
+        let settings = SystemNames.on(system).settings
         return missing.prefix(1).uppercased() + missing.dropFirst()
-            + pick(". Veja em Ajustes › Voz.", ". See Settings › Voice.", preferredLanguages)
+            + pick(". Veja em \(settings) › Voz.", ". See Settings › Voice.", preferredLanguages)
     }
 
-    private static func missing(_ reason: WakeUnavailability, _ preferredLanguages: [String]) -> String {
-        switch reason {
+    private static func missing(_ reason: WakeUnavailability, _ preferredLanguages: [String], _ system: HostSystem) -> String {
+        let computer = SystemNames.on(system).computer
+        return switch reason {
         case .microphonePermission: pick("falta permitir o microfone", "the microphone is not allowed", preferredLanguages)
         case .speechModelNotInstalled: pick("falta o modelo de voz", "the speech model is missing", preferredLanguages)
-        case .languageNotSupported: pick("este Mac não tem voz no seu idioma", "this Mac has no speech for your language", preferredLanguages)
-        case .requiresNewerSystem: pick("precisa do macOS 26", "it needs macOS 26", preferredLanguages)
+        case .languageNotSupported: pick("este \(computer) não tem voz no seu idioma", "this \(computer) has no speech for your language", preferredLanguages)
+        case .requiresNewerSystem:
+            system == .mac
+                ? pick("precisa do macOS 26", "it needs macOS 26", preferredLanguages)
+                : pick("precisa de um Windows mais novo", "it needs a newer Windows", preferredLanguages)
         case .microphoneUnavailable: pick("o microfone não abriu", "the microphone did not open", preferredLanguages)
-        case .recognizerFailed: pick("a voz da Apple falhou", "Apple’s speech recognition failed", preferredLanguages)
+        case .recognizerFailed:
+            system == .mac
+                ? pick("a voz da Apple falhou", "Apple’s speech recognition failed", preferredLanguages)
+                : pick("o reconhecimento de voz falhou", "speech recognition failed", preferredLanguages)
         }
     }
 
     // MARK: The speech model on its way
 
-    public static func downloading(_ progress: Double, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        pick("Baixando o modelo de voz da Apple · \(percent(progress))", "Downloading Apple’s speech model · \(percent(progress))",
-             preferredLanguages)
+    /// The speech model is Apple's only on a Mac.
+    private static func speechModel(_ system: HostSystem) -> (pt: String, en: String) {
+        system == .mac ? ("modelo de voz da Apple", "Apple’s speech model") : ("modelo de voz", "the speech model")
     }
 
-    public static func downloadProblem(_ problem: WakeDownloadProblem, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        switch problem {
+    public static func downloading(_ progress: Double, preferredLanguages: [String] = Locale.preferredLanguages,
+                                   on system: HostSystem = .current) -> String {
+        let model = speechModel(system)
+        return pick("Baixando o \(model.pt) · \(percent(progress))", "Downloading \(model.en) · \(percent(progress))", preferredLanguages)
+    }
+
+    public static func downloadProblem(_ problem: WakeDownloadProblem, preferredLanguages: [String] = Locale.preferredLanguages,
+                                       on system: HostSystem = .current) -> String {
+        let model = speechModel(system), computer = SystemNames.on(system).computer
+        return switch problem {
         case .offline:
-            pick("Ainda não posso ouvir: sem internet para baixar o modelo de voz da Apple.",
-                 "I can’t listen yet: there is no internet to download Apple’s speech model.", preferredLanguages)
+            pick("Ainda não posso ouvir: sem internet para baixar o \(model.pt).",
+                 "I can’t listen yet: there is no internet to download \(model.en).", preferredLanguages)
         case .noSpace:
-            pick("Ainda não posso ouvir: falta espaço neste Mac para o modelo de voz da Apple.",
-                 "I can’t listen yet: this Mac has no space for Apple’s speech model.", preferredLanguages)
+            pick("Ainda não posso ouvir: falta espaço neste \(computer) para o \(model.pt).",
+                 "I can’t listen yet: this \(computer) has no space for \(model.en).", preferredLanguages)
         case .failed:
-            pick("Ainda não posso ouvir: o modelo de voz da Apple não terminou de baixar.",
-                 "I can’t listen yet: Apple’s speech model did not finish downloading.", preferredLanguages)
+            pick("Ainda não posso ouvir: o \(model.pt) não terminou de baixar.",
+                 "I can’t listen yet: \(model.en) did not finish downloading.", preferredLanguages)
         }
     }
 
@@ -262,9 +289,11 @@ public enum WakeSettingsText {
         pick("Contar como \(name)", "Count as \(name)", preferredLanguages)
     }
 
-    public static func voiceTooLow(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        pick("Sua voz chega baixa. Aumente a entrada em Ajustes do Sistema › Som.",
-             "Your voice comes in low. Raise the input in System Settings › Sound.", preferredLanguages)
+    public static func voiceTooLow(preferredLanguages: [String] = Locale.preferredLanguages, on system: HostSystem = .current) -> String {
+        let names = SystemNames.on(system)
+        let page = system == .mac ? (pt: "Som", en: "Sound") : (pt: "Sistema › Som", en: "System › Sound")
+        return pick("Sua voz chega baixa. Aumente a entrada em \(names.systemSettings) › \(page.pt).",
+                    "Your voice comes in low. Raise the input in \(names.englishSystemSettings) › \(page.en).", preferredLanguages)
     }
 
     public static func noVoiceYet(preferredLanguages: [String] = Locale.preferredLanguages) -> String {

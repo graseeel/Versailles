@@ -159,13 +159,13 @@ struct AgentTestRoomWakeTests {
 
         await waitWhile { recognizer.sessions.value.isEmpty }
         #expect((700...1_600).contains(room.positionMs), "the voice of the recording started it")
-        recognizer.sessions.value[0].hear("vamos jantar mais tarde")
+        try #require(recognizer.sessions.value.first, "The first voice did not start recognition").hear("vamos jantar mais tarde")
         await waitWhile { refused.value.isEmpty }
         #expect(refused.value.first?.hasPrefix("wake|vamos jantar mais tarde|") == true)
         #expect(called.isEmpty)
         await waitWhile { recognizer.sessions.value.count < 2 }
         #expect((4_100...5_000).contains(room.positionMs), "and so did the next one")
-        recognizer.sessions.value[1].hear("Versailles, abre a Calculadora")
+        try #require(recognizer.sessions.value.dropFirst().first, "The second voice did not start recognition").hear("Versailles, abre a Calculadora")
         await waitWhile { called.isEmpty }
         #expect(called.first?.request == "abre a Calculadora")
         controller.shutdown()

@@ -2,20 +2,6 @@ import Foundation
 import Security
 import VersaillesRuntime
 
-/// Why a copy of the app does not get in.
-enum UpdateRefusal: Error, Equatable {
-    case unreadable
-    case brokenSignature
-    case otherApp
-    case otherTeam
-    /// Not signed for distribution, or not approved by Apple.
-    case notApproved
-    /// macOS would take it for another app and ask for every permission again.
-    case losesPermissions
-    case wrongVersion
-    case needsNewerSystem
-}
-
 /// Who signed the app that is running. Read from its own signature, never written down.
 struct AppIdentity: Sendable, CustomStringConvertible, CustomReflectable {
     let identifier: String

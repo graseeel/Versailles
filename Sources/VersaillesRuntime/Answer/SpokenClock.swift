@@ -8,11 +8,19 @@ struct SpokenClock: Sendable {
     var timeZone: @Sendable () -> TimeZone = { TimeZone.current }
     var preferredLanguages: @Sendable () -> [String] = { Locale.preferredLanguages }
     /// "14:00" or "2:00 PM", as this Mac is set.
-    var uses24Hour: @Sendable () -> Bool = {
-        // "j" is the hour as the person has it; a day period in the pattern means a 12-hour clock.
-        !(DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: .current) ?? "H").contains("a")
-    }
+    var uses24Hour: @Sendable () -> Bool = { uses24Hour(languages: Locale.preferredLanguages) }
     var places: PlaceNames = .shared
+
+    static func uses24Hour(languages: [String]) -> Bool {
+        #if os(Windows) || os(Linux)
+        // Foundation takes everybody there for "en_001", with a 12-hour clock. The language the person uses says more.
+        let locale = Locale(identifier: languages.first ?? "en-US")
+        #else
+        let locale = Locale.current
+        #endif
+        // "j" is the hour as the person has it; a day period in the pattern means a 12-hour clock.
+        return is24Hour(shortTimeFormat: DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: locale))
+    }
 
     /// What to say to `request`; nil when it is not for this Mac to answer. `locale`: the language it was heard in.
     func answer(_ request: String, locale: String, wakeWords: Set<String> = []) async -> String? {
@@ -82,6 +90,34 @@ struct SpokenClock: Sendable {
         if named.region != nil { return "\(name): \(what)" }
         return "\(what) \(portuguese ? "em" : "in") \(name)"
     }
+}
+
+/// Whether the person's short-time pattern has a day period. Windows writes quoted literals and `tt` too, so this reads
+/// the pattern itself instead of relying on one locale's idea of a 12-hour clock.
+func is24Hour(shortTimeFormat: String?) -> Bool {
+    guard let shortTimeFormat else { return true }
+    var quoted = false
+    var index = shortTimeFormat.startIndex
+    while index < shortTimeFormat.endIndex {
+        let character = shortTimeFormat[index]
+        if character == "'" {
+            let next = shortTimeFormat.index(after: index)
+            if next < shortTimeFormat.endIndex, shortTimeFormat[next] == "'" {
+                index = shortTimeFormat.index(after: next)
+                continue
+            }
+            quoted.toggle()
+        } else if !quoted {
+            // Unicode's hour field is h (1...12) or H (0...23); a day period also makes the clock twelve-hour.
+            if character == "h" || character == "a" || character == "A"
+                || character == "b" || character == "B" || character == "t" {
+                return false
+            }
+            if character == "H" { return true }
+        }
+        index = shortTimeFormat.index(after: index)
+    }
+    return true
 }
 
 /// A question about the time or the date, in Portuguese or English, read from its words alone.

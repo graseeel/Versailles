@@ -161,6 +161,19 @@ struct WrittenTextReadbackTests {
         #expect(await set.setValue("Marina").outcome == .success)
     }
 
+    @Test("A field of no size is where an editor takes the keys, not where its text is: empty says nothing")
+    func aFieldOfNoSizeTellsNothing() async {
+        var hidden = field()
+        hidden.frame = Rect(x: 40, y: 80, width: 0, height: 19)
+        let empty = WrittenFieldReading.read(value: "", isFocused: true)
+        #expect(await ReadBackHarness(target: hidden, answers: [empty, empty]).type("Marina").outcome == .success)
+        // The focus left, or nothing was typed: still what it was.
+        let left = ReadBackHarness(target: hidden, answers: [.read(value: "", isFocused: false)])
+        #expect(failureReason(await left.type("Marina")).map(ActionExecutor.isTextNotKept) == true)
+        let set = ReadBackHarness(target: hidden, answers: [empty])
+        #expect(failureReason(await set.setValue("Marina")).map(ActionExecutor.isTextNotKept) == true)
+    }
+
     @Test("Secure and masked fields are never read; neither is text with a Return, nor a direct-write piece")
     func fieldsThatAreNeverRead() async {
         let secure = ReadBackHarness(

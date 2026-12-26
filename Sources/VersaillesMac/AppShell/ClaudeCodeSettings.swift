@@ -36,27 +36,6 @@ extension ShellModel {
     }
 }
 
-enum ClaudeCodeLabels {
-    static func model(_ name: String) -> String {
-        switch name {
-        case ConfiguredProvider.defaultClaudeCodeModel: "Haiku 5.5"
-        case "sonnet": "Sonnet 5.5"
-        case "opus": "Opus 5.5"
-        default: name
-        }
-    }
-
-    static func status(_ state: ClaudeCodeSubscriptionModel.State?, portuguese pt: Bool) -> String {
-        switch state {
-        case .riskNotAccepted: pt ? "Aceite pendente" : "Consent required"
-        case .notInstalled: pt ? "Não instalado" : "Not installed"
-        case .notSignedIn: pt ? "Não conectado" : "Signed out"
-        case .ready: pt ? "Pronto" : "Ready"
-        case nil: pt ? "Verificando…" : "Checking…"
-        }
-    }
-}
-
 struct ClaudeCodeNoticeSheet: View {
     let cancel: () -> Void
     let accept: () -> Void
@@ -155,14 +134,14 @@ struct ClaudeCodeEditor: View {
             HStack {
                 MareProgress().accessibilityHidden(true)
                 Text(testing ? (pt ? "Testando conexão…" : "Testing connection…")
-                     : ClaudeCodeLabels.status(nil, portuguese: pt))
+                     : ClaudeCodeLabels.status(nil))
             }
         } else if let result, !result.isSuccess {
             SetupWarning(message: result.message)
         } else if let state = model.claudeState, let message = ClaudeCodeSubscriptionModel.message(for: state) {
             SetupWarning(message: message)
         } else {
-            Label(result?.message ?? ClaudeCodeLabels.status(.ready, portuguese: pt), systemImage: "checkmark.circle.fill")
+            Label(result?.message ?? ClaudeCodeLabels.status(.ready), systemImage: "checkmark.circle.fill")
                 .labelStyle(DobraLabel()).font(.callout.weight(.medium))
                 .foregroundStyle(Color(dobra: scheme == .dark ? 0x63e4a4 : 0x087542))
         }

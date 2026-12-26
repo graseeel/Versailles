@@ -1,10 +1,14 @@
-import AppKit
 import Foundation
 import Testing
 import VersaillesCore
 import VersaillesPlatform
 import VersaillesRuntime
+#if canImport(VersaillesMac)
+import AppKit
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 
 /// Hold the shortcut to talk, tap it to type (20/12/2026).
 @Suite("Hold to talk", .timeLimit(.minutes(5))) @MainActor
@@ -82,6 +86,7 @@ struct HoldToTalkTests {
         #expect(hold.release(at: t0 + .seconds(2)) == .passThrough)
     }
 
+    #if canImport(VersaillesMac)
     // MARK: - Lost chord
 
     /// 20/12/2026: two taps released Fn first; macOS sent a key event at the same instant and the tap was cancelled.
@@ -314,8 +319,10 @@ struct HoldToTalkTests {
     private func waitUntil(_ condition: () async -> Bool) async {
         await waitWhile(every: .milliseconds(2)) { await !condition() }
     }
+    #endif
 }
 
+#if canImport(VersaillesMac)
 private actor HoldVoiceFake: InvocationVoiceControlling {
     nonisolated let events: AsyncStream<VoiceEvent>
     private let continuation: AsyncStream<VoiceEvent>.Continuation
@@ -379,3 +386,4 @@ private actor HoldCoordinatorFake: InvocationTurnCoordinating {
 @MainActor private final class PresentLog {
     var entries: [String] = []
 }
+#endif

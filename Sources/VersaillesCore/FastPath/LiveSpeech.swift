@@ -755,7 +755,7 @@ public struct LiveSpeechCoordinator: Sendable {
             // the serial controller then runs it in order with the normal safety checks.
             return LiveSpeechRequest(kind: .deferred(segment.text), detail: localizedText("Na fila para o fim da fala", "Queued until you finish speaking"), clause: clause.kind)
         }
-        if Self.closesOrDeletes(segment, clause: clause) {
+        if Self.closesOrDeletes(segment, clause: clause, on: fastPath.system) {
             // "fecha a janela… não, cancela": what it does is not undone by the words that take it back, so it never
             // runs before the final, which reads both.
             hasDeferred = true
@@ -790,7 +790,7 @@ public struct LiveSpeechCoordinator: Sendable {
 
     /// Closing a tab, a window or an app, leaving it, deleting, or cancelling something: by the shortcut the grammar
     /// reads in the clause, or by its verb, whoever would run it. Leaving full screen is none of these.
-    private static func closesOrDeletes(_ segment: LiveSpeechSegment, clause: Reading) -> Bool {
+    private static func closesOrDeletes(_ segment: LiveSpeechSegment, clause: Reading, on system: HostSystem) -> Bool {
         if case let .press(combo)? = clause.action {
             if combo.modifiers.contains(.command), ["w", "q"].contains(combo.key) { return true }
             if ["delete", "backspace", "forward-delete"].contains(combo.key) { return true }
@@ -803,7 +803,7 @@ public struct LiveSpeechCoordinator: Sendable {
         // "aperta command q. Não": the grammar no longer reads the shortcut, and it is still the one asked for.
         return closingVerbs.contains(verb) || StopPhrases.cancelsSomethingElse(words)
             || StopPhrases.isRequestAtRest(normalized: TextNormalizer.normalize(segment.text), config: .default)
-            || (pressVerbs.contains(verb) && words.contains { ["w", "q", "delete", "backspace"].contains($0) })
+            || (pressVerbs.contains(verb) && words.contains { ["w", "q", "delete", "backspace"].contains($0) || system == .windows && ["d", "del", "f4"].contains($0) })
     }
 
     private static let pressVerbs: Set<String> = ["aperta", "aperte", "pressiona", "pressione", "press", "hit"]

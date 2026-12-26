@@ -337,10 +337,11 @@ enum PlannerRoundPolicy {
 
     /// M8: what the next round is told when a step would have written into an item that was already open, with
     /// content, while the request asks for a new one. Fixed words; only the kind of item and the step's verb.
-    static func newItemFirstNote(kind: NewItemKind, refusedVerb: String) -> String {
-        "The request asks for a new \(kind.rawValue), but your \(refusedVerb) step would have written into the "
+    static func newItemFirstNote(kind: NewItemKind, refusedVerb: String, on system: HostSystem = .current) -> String {
+        let newItem = system == .windows ? "ctrl+n" : "cmd+n"
+        return "The request asks for a new \(kind.rawValue), but your \(refusedVerb) step would have written into the "
             + "\(kind.rawValue) already open, which has someone's text in it. It did not run, and nothing was written. "
-            + "Create the new item first (its app's New command, usually press cmd+n), then write the text into it, "
+            + "Create the new item first (its app's New command, usually press \(newItem)), then write the text into it, "
             + "then done. Never write into the item that was already open."
     }
 

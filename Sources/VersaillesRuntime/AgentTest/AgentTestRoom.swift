@@ -34,9 +34,13 @@ public final class AgentTestRoom: @unchecked Sendable {
 
     /// The same clock as the device's audio. Not the uptime, which stops while the Mac sleeps.
     public static let monotonicNanos: @Sendable () -> UInt64 = {
+        #if os(Windows)
+        return DispatchTime.now().uptimeNanoseconds
+        #else
         var time = timespec()
         clock_gettime(CLOCK_MONOTONIC, &time)
         return UInt64(time.tv_sec) * 1_000_000_000 + UInt64(time.tv_nsec)
+        #endif
     }
 
     public var hasStarted: Bool { lock.withLock { start != nil } }

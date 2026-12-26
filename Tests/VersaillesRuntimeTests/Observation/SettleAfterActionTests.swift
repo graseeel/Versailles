@@ -370,7 +370,7 @@ struct SettleAfterActionTests {
         }
         #expect(SettleListening.mayOpenSomething(.typeText(text: "a\n", into: .focused), target: nil))
         #expect(!SettleListening.mayOpenSomething(click, target: element("AXButton")))
-        for opener in ["AXLink", "AXMenuItem", "AXPopUpButton", "AXMenuButton"] {
+        for opener in ["AXLink", "AXMenuItem", "AXPopUpButton", "AXMenuButton", "AXDockItem"] {
             #expect(SettleListening.mayOpenSomething(click, target: element(opener)), "\(opener)")
         }
         #expect(SettleListening.mayOpenSomething(click, target: nil), "a point has no role to judge by")

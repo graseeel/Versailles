@@ -164,6 +164,16 @@ struct ChainedStepsTests {
         #expect(!AfterStep.goesToTheFocus(.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1)))
     }
 
+    /// Bookmarks a page there too, and nobody knows yet which of the two it will do.
+    @Test func whatMayDeleteOnWindowsIsReadInFull() {
+        for modifiers in [[Modifier.command], [.control]] as [Set<Modifier>] {
+            #expect(!AfterStep.needsNoElement(.press(combo("d", modifiers)), on: .windows))
+            #expect(!AfterStep.goesToTheFocus(.press(combo("d", modifiers)), on: .windows))
+            #expect(AfterStep.needsNoElement(.press(combo("d", modifiers)), on: .mac))
+        }
+        #expect(AfterStep.needsNoElement(.press(combo("n", [.command])), on: .windows))
+    }
+
     @Test func whichNextStepsNeedNoElement() {
         #expect(AfterStep.needsNoElement(.press(combo("n", [.command]))))
         #expect(AfterStep.needsNoElement(.press(combo("q", [.command]))))

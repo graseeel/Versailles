@@ -1,5 +1,6 @@
 import Foundation
 import VersaillesCore
+import VersaillesProviders
 import VersaillesRuntime
 
 /// Writes down what this Mac was playing, to compare it with the words of the microphone (``PlayedWords``). The audio
@@ -48,12 +49,22 @@ struct PlayedSpeech: Sendable {
     }
 }
 
+/// A recognizer of this computer that also reads what is only in memory.
+protocol PlayedSpeechReading: SpeechToTextProvider {
+    /// 16 kHz audio, only if the model is loaded: a comparison is not worth loading it. Nil if it is not, or on a failure.
+    func readNow(_ samples: [Float]) async -> PlayedSpeech.Reading?
+}
+
 extension PlayedSpeech {
-    /// Only while its model is loaded: a comparison is not worth loading it.
-    static func parakeet(_ provider: ParakeetSpeechToTextProvider) -> PlayedSpeech {
+    static func parakeet(_ provider: any PlayedSpeechReading) -> PlayedSpeech {
         PlayedSpeech { samples in await provider.readNow(samples) }
     }
+}
 
+#if canImport(Speech)
+extension ParakeetSpeechToTextProvider: PlayedSpeechReading {}
+
+extension PlayedSpeech {
     /// `words`: what the recognizer of the microphone leans toward.
     static func apple(leaningToward words: @escaping @Sendable () -> [String]) -> PlayedSpeech? {
         guard #available(macOS 26, *) else { return nil }
@@ -62,3 +73,4 @@ extension PlayedSpeech {
         return PlayedSpeech(read: { await speech.read($0) }, keepReady: { speech.keepReady($0) }, wordsForProof: 2)
     }
 }
+#endif

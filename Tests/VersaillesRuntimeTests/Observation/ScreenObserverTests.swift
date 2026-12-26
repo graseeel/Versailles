@@ -3,6 +3,10 @@ import Foundation
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+#elseif os(Windows)
+// Restricted imports: importing all of WinSDK would shadow Foundation.UUID.
+import func WinSDK.GetCurrentThread
+import func WinSDK.QueryThreadCycleTime
 #endif
 import Testing
 @testable import VersaillesRuntime
@@ -527,10 +531,20 @@ func fastestThreadCPUTimes(
     await withCheckedContinuation { continuation in
         let thread = Thread {
             func threadCPUTime() -> Duration {
+#if os(Windows)
+                // GetThreadTimes ticks at ~15.6 ms, too coarse for these workloads (they
+                // would measure 0 and pass vacuously). Thread cycle counts are fine-grained;
+                // the scaling checks only use ratios, so the unit does not matter.
+                var cycles: UInt64 = 0
+                // A failed call would leave zeros and make every scaling check pass vacuously.
+                precondition(QueryThreadCycleTime(GetCurrentThread(), &cycles), "thread CPU clock unavailable") // portable-allow-trap: test helper, must not measure with a dead clock
+                return .nanoseconds(Int64(cycles))
+#else
                 var spec = timespec()
                 // A failed call would leave zeros and make every scaling check pass vacuously.
                 precondition(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &spec) == 0, "thread CPU clock unavailable") // portable-allow-trap: test helper, must not measure with a dead clock
                 return .seconds(Int64(spec.tv_sec)) + .nanoseconds(Int64(spec.tv_nsec))
+#endif
             }
             for workload in workloads { workload() } // warm-up
             var fastest = Array(repeating: Duration.seconds(Int64.max), count: workloads.count)

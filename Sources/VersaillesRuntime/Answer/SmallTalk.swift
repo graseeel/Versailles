@@ -21,7 +21,7 @@ struct SmallTalk: Hashable, Sendable {
     /// The language of the words.
     let portuguese: Bool
 
-    static func read(_ request: String, wakeWords: Set<String> = Set(FastPathEngine().config.wakeWordVariants)) -> SmallTalk? {
+    static func read(_ request: String, wakeWords: Set<String> = names) -> SmallTalk? {
         guard request.count <= 80, !StopPhrases.stopsTheAssistant(request) else { return nil }
         var words = TextNormalizer.words(TextNormalizer.normalize(request.replacingOccurrences(of: "’", with: "'")))
             .flatMap { $0.split(separator: "'").map(String.init) }
@@ -31,7 +31,7 @@ struct SmallTalk: Hashable, Sendable {
         let said = words.joined(separator: " ")
         // "Ficou bom?", "is that wrong?": asked, not told, and "Que bom!" is no answer.
         let isAsked = request.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
-        for (kind, portuguese, pattern) in sentences where matches(said, pattern) {
+        for (kind, portuguese, expression) in expressions where matches(said, expression) {
             return isAsked && kind.isCourtesy ? nil : SmallTalk(kind: kind, portuguese: portuguese)
         }
         // "Bom…" and "so…" alone only begin a sentence.
@@ -49,7 +49,7 @@ struct SmallTalk: Hashable, Sendable {
         func single(_ part: ArraySlice<String>) -> Kind? {
             if let (kind, _) = groups.first(where: { _, group in part.contains(where: group.core.contains) && part.allSatisfy { group.core.contains($0) || group.around.contains($0) } }) { return kind }
             let said = part.joined(separator: " ")
-            return sentences.first { $0.0.isCourtesy && $0.1 == language.isPortuguese && matches(said, $0.2) }?.0
+            return expressions.first { $0.0.isCourtesy && $0.1 == language.isPortuguese && matches(said, $0.2) }?.0
         }
         guard words.contains(where: { word in groups.contains { $0.1.core.contains(word) } }) else { return nil }
         if let whole = single(words) { return whole }
@@ -69,7 +69,10 @@ struct SmallTalk: Hashable, Sendable {
     }
 
     /// `turn` chooses among a few, so that two in a row are not the same.
-    func reply(_ turn: Int) -> String {
+    func reply(_ turn: Int) -> String { reply(turn, on: .current) }
+
+    func reply(_ turn: Int, on system: HostSystem) -> String {
+        let names = SystemNames.on(system)
         let told = switch kind {
         case .thanks: portuguese ? ["De nada!", "Imagina!", "Por nada!"] : ["You’re welcome!", "Anytime!", "No problem!"]
         case .praise: portuguese ? ["Que bom!", "Valeu!", "Fico feliz em ajudar!"] : ["Glad to help!", "Thank you!", "Great!"]
@@ -78,18 +81,18 @@ struct SmallTalk: Hashable, Sendable {
         case .greeting: portuguese ? ["Oi! O que vamos fazer?", "Olá! Pode pedir."] : ["Hi! What are we doing?", "Hello! Go ahead."]
         case .howItIs: portuguese ? ["Tudo pronto por aqui. O que vamos fazer?"] : ["All set here. What are we doing?"]
         case .whoItIs:
-            [portuguese ? "Sou o Versailles, um assistente para usar o Mac por voz. Não sou uma pessoa: leio a tela e faço o que você pede."
-                : "I’m Versailles, an assistant for using your Mac by voice. I’m not a person: I read the screen and do what you ask."]
+            [portuguese ? "Sou o Versailles, um assistente para usar o \(names.computer) por voz. Não sou uma pessoa: leio a tela e faço o que você pede."
+                : "I’m Versailles, an assistant for using your \(names.computer) by voice. I’m not a person: I read the screen and do what you ask."]
         case .whoMadeIt:
             [portuguese ? "Sou um projeto de código aberto, feito por quem contribui no GitHub."
                 : "I’m an open source project, made by the people who contribute on GitHub."]
         case .itsModel:
-            [portuguese ? "Uso os modelos que você escolheu nos Ajustes. Contas, horas e comandos simples eu resolvo no próprio Mac."
-                : "I use the models you chose in Settings. Sums, the time and simple commands I do on this Mac."]
+            [portuguese ? "Uso os modelos que você escolheu \(names.inSettings). Contas, horas e comandos simples eu resolvo no próprio \(names.computer)."
+                : "I use the models you chose in Settings. Sums, the time and simple commands I do on this \(names.computer)."]
         case .itsName: [portuguese ? "Versailles." : "Versailles."]
         case .whatItDoes:
-            [portuguese ? "Uso o Mac por você. Peça, por exemplo: “abre o Safari”, “aumenta o volume” ou “quanto é 15% de 80”."
-                : "I use your Mac for you. Ask, for example: “open Safari”, “turn up the volume” or “what’s 15% of 80”."]
+            [portuguese ? "Uso o \(names.computer) por você. Peça, por exemplo: “abre o \(names.browser)”, “aumenta o volume” ou “quanto é 15% de 80”."
+                : "I use your \(names.computer) for you. Ask, for example: “open \(names.browser)”, “turn up the volume” or “what’s 15% of 80”."]
         }
         return told[abs(turn) % told.count]
     }
@@ -159,7 +162,13 @@ struct SmallTalk: Hashable, Sendable {
         (.whatItDoes, false, "what (?:else )?can you do(?: for me)?|what do you do|how can you help(?: me)?|what can i ask(?: you)?|how do you work"),
     ]
 
-    private static func matches(_ text: String, _ pattern: String) -> Bool {
-        text.range(of: "^(?:\(pattern))$", options: .regularExpression) != nil
+    /// Compiled once: every partial transcript is tried against all of them.
+    private static let expressions = sentences.map { kind, portuguese, pattern in
+        (kind, portuguese, try? NSRegularExpression(pattern: "^(?:\(pattern))$"))
+    }
+    private static let names = Set(FastPathEngine().config.wakeWordVariants)
+
+    private static func matches(_ text: String, _ expression: NSRegularExpression?) -> Bool {
+        expression?.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
     }
 }

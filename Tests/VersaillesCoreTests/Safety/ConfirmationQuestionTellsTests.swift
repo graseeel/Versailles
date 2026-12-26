@@ -18,6 +18,7 @@ struct ConfirmationQuestionTellsTests {
 
     private static func context(_ app: AppRef, _ element: ScreenElement?, _ change: (inout TargetContext) -> Void) -> SafetyContext {
         var target = TargetContext(app: app, element: element)
+        target.system = .mac
         change(&target)
         return SafetyContext(target: target, now: Date(timeIntervalSince1970: 1))
     }
@@ -26,12 +27,13 @@ struct ConfirmationQuestionTellsTests {
         .press(try KeyCombo(key: key, modifiers: modifiers))
     }
 
-    /// The question said and kept, in both languages, and the one the pill draws.
+    /// The question said and kept, in both languages, and the one the pill draws, in the words of a Mac on every machine: what
+    /// Windows says instead is in `WindowsWordsTests`.
     private static func said(_ action: Action, _ context: SafetyContext, _ reasons: [SafetyReason] = []) -> [String] {
-        ["pt-BR", "en-US"].map { ConfirmationQuestion.text(for: action, context: context, reasons: reasons, preferredLanguages: [$0]) }
+        ["pt-BR", "en-US"].map { ConfirmationQuestion.text(for: action, context: context, reasons: reasons, preferredLanguages: [$0], on: .mac) }
     }
     private static func shown(_ action: Action, _ context: SafetyContext, _ reasons: [SafetyReason] = []) -> [String?] {
-        ["pt-BR", "en-US"].map { ConfirmationQuestion.shown(for: action, context: context, reasons: reasons, preferredLanguages: [$0]) }
+        ["pt-BR", "en-US"].map { ConfirmationQuestion.shown(for: action, context: context, reasons: reasons, preferredLanguages: [$0], on: .mac) }
     }
 
     // MARK: Items of a list

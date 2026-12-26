@@ -12,10 +12,10 @@ public enum FollowUpRequest {
     // MARK: - What a request leaves
 
     /// The line `decision` leaves for the request after it; nil when it is not one that a few words may repeat.
-    public static func line(of decision: FastPathDecision, saying request: String) -> String? {
+    public static func line(of decision: FastPathDecision, saying request: String, on system: HostSystem = .current) -> String? {
         guard decision.route == .local, !decision.stop, decision.clarification == nil, decision.remainder == nil else { return nil }
         if let intent = decision.intent { return decision.actions.isEmpty ? line(of: intent, saying: request) : nil }
-        guard decision.actions.count == 1, let line = try? decision.actions[0].line, keys.contains(where: { $0.line == line })
+        guard decision.actions.count == 1, let line = try? decision.actions[0].line, keys(on: system).contains(where: { $0.line == line })
         else { return nil }
         return line
     }
@@ -34,8 +34,8 @@ public enum FollowUpRequest {
     }
 
     /// Whether `line` is one a later request may go on with.
-    public static func isKept(_ line: String) -> Bool {
-        line.hasPrefix("scroll ") || TabCommands.isSwitchLine(line) || keys.contains { $0.line == line }
+    public static func isKept(_ line: String, on system: HostSystem = .current) -> Bool {
+        line.hasPrefix("scroll ") || TabCommands.isSwitchLine(line) || keys(on: system).contains { $0.line == line }
             || [skipMark, volumeMark, trackMark].contains(where: line.hasPrefix)
     }
 
@@ -49,8 +49,8 @@ public enum FollowUpRequest {
     private static let volumeMark = "volume "
     private static let trackMark = "track "
 
-    /// The shortcuts that are repeated, with the words the grammar reads each from.
-    private static let keys: [(line: String, isZoom: Bool, portuguese: String, english: String)] = {
+    /// The shortcuts that are repeated on every system, with the words the grammar reads each from.
+    private static let commonKeys: [(line: String, isZoom: Bool, portuguese: String, english: String)] = {
         func line(_ key: String, _ modifiers: Set<Modifier>) -> String {
             (try? KeyCombo(key: key, modifiers: modifiers)).flatMap { try? Action.press($0).line } ?? ""
         }
@@ -58,9 +58,14 @@ public enum FollowUpRequest {
             (line("equal", [.command]), true, "aumenta o zoom", "zoom in"),
             (line("minus", [.command]), true, "diminui o zoom", "zoom out"),
             (line("z", [.command]), false, "desfaz", "undo"),
-            (line("z", [.command, .shift]), false, "refaz", "redo"),
         ]
     }()
+
+    /// The shortcuts that are repeated on `system`, including that system's own redo key.
+    private static func keys(on system: HostSystem) -> [(line: String, isZoom: Bool, portuguese: String, english: String)] {
+        guard let redo = CommonCommand.redo.keys(on: system).first.flatMap({ try? Action.press($0).line }) else { return commonKeys }
+        return commonKeys + [(redo, false, "refaz", "redo")]
+    }
 
     // MARK: - The words
 
@@ -95,11 +100,11 @@ public enum FollowUpRequest {
     }
 
     /// Whether `text` goes on with `line`.
-    static func goesOn(_ text: String, after line: String?) -> Bool {
+    static func goesOn(_ text: String, after line: String?, on system: HostSystem = .current) -> Bool {
         guard let line else { return false }
         let words = TextNormalizer.words(FastPathEngine.stripRequestLeadIns(TextNormalizer.normalize(text)))
         return (line.hasPrefix("scroll ") && repeats(words)) || (TabCommands.isSwitchLine(line) && TabCommands.isFollowUp(words: words))
-            || spelledOut(words, after: line, portuguese: true) != nil
+            || spelledOut(words, after: line, portuguese: true, on: system) != nil
     }
 
     /// Whether the words are offered to somebody rather than asked for: "mais um pouco?", heard by an open microphone. A
@@ -114,7 +119,7 @@ public enum FollowUpRequest {
 
     /// The request `words` (normalized, lead-ins gone) stand for right after `line`, whole; nil when they do not go on with
     /// it, and for a scroll or a tab, whose lines the grammar repeats by themselves.
-    static func spelledOut(_ words: [String], after line: String, portuguese: Bool) -> String? {
+    static func spelledOut(_ words: [String], after line: String, portuguese: Bool, on system: HostSystem = .current) -> String? {
         let words = MediaCommands.trimmingSoftTail(words)
         let joined = words.joined(separator: " ")
         if line.hasPrefix(skipMark), let last = Int(line.dropFirst(skipMark.count)) {
@@ -135,7 +140,7 @@ public enum FollowUpRequest {
             if line.hasSuffix(" media") { return portuguese ? (next ? "próximo vídeo" : "vídeo anterior") : (next ? "next video" : "previous video") }
             return portuguese ? (next ? "próxima" : "anterior") : (next ? "next" : "previous")
         }
-        if let key = keys.first(where: { $0.line == line }) {
+        if let key = keys(on: system).first(where: { $0.line == line }) {
             guard key.isZoom ? again.contains(joined) || more.contains(joined) : counted else { return nil }
             return portuguese ? key.portuguese : key.english
         }
@@ -192,7 +197,7 @@ extension FastPathEngine {
     public func wholeRequest(_ transcript: Transcript, after line: String?) -> Transcript? {
         guard let line else { return nil }
         let words = body(of: transcript).words
-        guard let text = FollowUpRequest.spelledOut(words, after: line, portuguese: !transcript.locale.lowercased().hasPrefix("en"))
+        guard let text = FollowUpRequest.spelledOut(words, after: line, portuguese: !transcript.locale.lowercased().hasPrefix("en"), on: system)
         else { return nil }
         var whole = transcript
         whole.text = text

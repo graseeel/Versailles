@@ -153,6 +153,9 @@ final class TimedPlannerModel: @unchecked Sendable {
     private let changeRatio: Double?
     /// The test's time runs by itself: the turn waits for something that may not come.
     private let timeRuns: Bool
+    /// The session's system. The lines are always read as on the system the test runs on: a test whose keys differ between
+    /// the two systems gives `.current`, so that both are the same one.
+    private let system: HostSystem
     private let lock = NSLock()
     private var log: [Call] = []
     private var notes: [String?] = []
@@ -165,7 +168,8 @@ final class TimedPlannerModel: @unchecked Sendable {
         onStep: (@Sendable (ActionStep) -> Void)? = nil,
         clipboardChanges: (@Sendable () -> Int)? = nil,
         changeRatio: Double? = nil,
-        timeRuns: Bool = false
+        timeRuns: Bool = false,
+        system: HostSystem = .mac
     ) {
         self.rounds = rounds
         self.failingVerbs = failingVerbs
@@ -174,6 +178,7 @@ final class TimedPlannerModel: @unchecked Sendable {
         self.clipboardChanges = clipboardChanges
         self.changeRatio = changeRatio
         self.timeRuns = timeRuns || clipboardChanges != nil
+        self.system = system
     }
 
     /// The loop's note (`RoutingContext.plannerNote`) each call was asked with, in order.
@@ -234,7 +239,8 @@ final class TimedPlannerModel: @unchecked Sendable {
                 context.iteration < rounds.count ? answer(round: context.iteration, context: context) : nil
             }
         )
-        let harness = LoopTestHarness(observer: observer, router: router, executor: executor, clipboardChanges: clipboardChanges)
+        let harness = LoopTestHarness(observer: observer, router: router, executor: executor, clipboardChanges: clipboardChanges,
+                                      system: system)
         let clock = !timeRuns ? nil : Task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(2))

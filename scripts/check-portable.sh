@@ -9,6 +9,7 @@ TARGETS="
 Sources/VersaillesCore
 Sources/VersaillesProviders
 Sources/VersaillesPlatform
+Sources/PortableAccelerate
 Sources/VersaillesRuntime
 Sources/VersaillesTestSupport
 Sources/versailles-mcp
@@ -20,6 +21,15 @@ FORBIDDEN='AppKit|CoreGraphics|ScreenCaptureKit|AVFoundation|Speech|Security|App
 # stripped pass catches comment fragments used as whitespace inside an import.
 PATTERN="(^|\n|;)[ \t]*(@[_A-Za-z]+[ \t\n]+)?import[ \t\n]+((struct|class|enum|protocol|typealias|func|var)[ \t\n]+)?(${FORBIDDEN})(\.|[ \t\n]|$)"
 TRAP_PATTERN='(preconditionFailure|precondition|fatalError)[ \t]*[(]'
+# The two passes below read a file character by character, and almost no file can match, so only the files that hold
+# these words go through them: a forbidden name after a space or a comment, or the name of a trap.
+IMPORT_CANDIDATE="(^|[ \t/])(${FORBIDDEN})"
+TRAP_CANDIDATE='precondition|fatalError'
+
+# Prints the Swift files of directory $1 with a line that matches $2.
+candidates() {
+    find "$1" -type f -name '*.swift' -exec awk -v pattern="$2" '$0 ~ pattern { print FILENAME; nextfile }' {} +
+}
 
 status=0
 for target in $TARGETS; do
@@ -30,7 +40,10 @@ for target in $TARGETS; do
         continue
     fi
 
-    matches=$(find "$directory" -type f -name '*.swift' -print | while IFS= read -r file; do
+    # On a line of its own, so that a file that cannot be read stops the script here.
+    files=$(candidates "$directory" "$IMPORT_CANDIDATE")
+    matches=$(printf '%s\n' "$files" | while IFS= read -r file; do
+        [ -n "$file" ] || continue
         awk -v pattern="$PATTERN" '
             {
                 raw = raw "\n" $0
@@ -89,7 +102,9 @@ for target in $TARGETS; do
         status=1
     fi
 
-    trap_matches=$(find "$directory" -type f -name '*.swift' -print | while IFS= read -r file; do
+    files=$(candidates "$directory" "$TRAP_CANDIDATE")
+    trap_matches=$(printf '%s\n' "$files" | while IFS= read -r file; do
+        [ -n "$file" ] || continue
         awk -v pattern="$TRAP_PATTERN" '
             function hasAllowance(line) {
                 return line ~ /\/\/[ \t]*portable-allow-trap:[ \t]*[^ \t]/

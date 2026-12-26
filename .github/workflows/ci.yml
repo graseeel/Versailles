@@ -23,25 +23,52 @@ jobs:
     # edit this file, though, so read the workflow changes of an outside one before approving its run.
     runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MACOS_RUNNER || 'xcode-27' }}
     timeout-minutes: 40
+    env:
+      # A pull request starts from the build main left, and compiles only what is different. These two make the build
+      # compare the content of the files: after a checkout every file has a new date, and all of them would look changed.
+      FileSystemMode: checksum-only
+      SWIFT_FLAGS: -Xswiftc -warnings-as-errors -Xswiftc -enable-incremental-file-hashing
+      # The tests run against an optimized VersaillesCore: see Package.swift. Linux still compiles it as in development.
+      VERSAILLES_FAST_TESTS: 1
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode 27.3
         run: |
           sudo xcode-select -s /Applications/Xcode_27.3.app
           swift --version
+      # Another compiler, folder, flag or Package.swift means another key, so the build starts from nothing.
+      - name: Name the build to keep
+        id: kept
+        run: |
+          set -o pipefail
+          what=$({ swift --version 2>&1; xcodebuild -version; uname -m; pwd; echo "$FileSystemMode $SWIFT_FLAGS $VERSAILLES_FAST_TESTS"; cat Package.swift; } | shasum -a 256 | cut -c1-16)
+          echo "name=build-1-mac-$what-" >> "$GITHUB_OUTPUT"
+      - name: Bring the build of main
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
+        with:
+          path: .build
+          key: ${{ steps.kept.outputs.name }}${{ github.event.pull_request.base.sha }}
+          restore-keys: ${{ steps.kept.outputs.name }}
       - name: Check portable imports
         run: ./scripts/check-portable.sh
-      - name: Build
-        run: swift build -Xswiftc -warnings-as-errors
+      # On main everything is always compiled from nothing: what main keeps never comes from an older build.
+      - name: Build the app and the tests
+        run: swift build --build-tests $SWIFT_FLAGS
+      - name: Keep the build for the pull requests
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: .build
+          key: ${{ steps.kept.outputs.name }}${{ github.sha }}
       # Which tests stay out of the runner, and why, is in the script.
       - name: Test
-        run: ./scripts/test.sh
+        run: ./scripts/test.sh --skip-build
 
-  linux-portable:
-    name: Linux portable build and tests
-    # Same idea as `MACOS_RUNNER`: the repository variable `LINUX_RUNNER` sends this job to another runner, today a
-    # throwaway BoxLite box (`boxlite-4vcpu-16gbmem-40gbdisk`; one compiler process alone takes more than 8 GB).
-    # Without it, and always for a fork, the job runs on GitHub. Deleting the variable is the way back.
+  linux-imports:
+    name: Linux portable imports
+    # Always compiled from nothing, one target at a time: a target that imports another without declaring it only fails
+    # while the other is not built yet. So this never starts from a kept build, and it runs beside the tests.
     runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 25
     container: swift:6.4
@@ -57,5 +84,102 @@ jobs:
           swift build --target VersaillesRuntime
           swift build --target VersaillesTestSupport
           swift build --target versailles-mcp
+
+  linux-portable:
+    name: Linux portable build and tests
+    # Same idea as `MACOS_RUNNER`: the repository variable `LINUX_RUNNER` sends this job to another runner, today a
+    # throwaway BoxLite box (`boxlite-4vcpu-16gbmem-40gbdisk`; one compiler process alone takes more than 8 GB).
+    # Without it, and always for a fork, the job runs on GitHub. Deleting the variable is the way back.
+    runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.LINUX_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 25
+    container: swift:6.4
+    env:
+      # Same limit as scripts/test.sh, and for the same reason.
+      SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: 64
+      # A pull request starts from the build main left, and compiles only what is different. These two make the build
+      # compare the content of the files: after a checkout every file has a new date, and all of them would look changed.
+      # The second one is read by Package.swift.
+      FileSystemMode: checksum-only
+      VERSAILLES_KEPT_BUILD: 1
+    steps:
+      - uses: actions/checkout@v4
+      # Another compiler, system, folder or Package.swift means another key, so the build starts from nothing.
+      - name: Name the build to keep
+        id: kept
+        shell: bash
+        run: |
+          set -o pipefail
+          what=$({ swift --version 2>&1; dpkg-query -W; uname -m; pwd; env | grep -E '^(VERSAILLES_|FileSystemMode)' | sort; cat Package.swift; } | sha256sum | cut -c1-16)
+          echo "name=build-1-linux-$what-" >> "$GITHUB_OUTPUT"
+      # The image has no zstd, and without it the cache is packed with gzip, which is several times slower.
+      - name: Install zstd
+        run: apt-get -qq update && apt-get -qq install -y zstd > /dev/null
+      - name: Bring the build of main
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
+        with:
+          path: .build
+          key: ${{ steps.kept.outputs.name }}${{ github.event.pull_request.base.sha }}
+          restore-keys: ${{ steps.kept.outputs.name }}
+      # On main everything is always compiled from nothing: what main keeps never comes from an older build.
+      # Once in about a thousand calls SwiftPM itself crashes on Linux while planning (signal 11 in libdispatch), and the
+      # shell sees 139. Only that is tried again: a compile error exits with 1.
+      - name: Build the tests
+        run: |
+          code=0; swift build --build-tests || code=$?
+          if [ "$code" -eq 139 ]; then code=0; swift build --build-tests || code=$?; fi
+          exit "$code"
+      - name: Keep the build for the pull requests
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: .build
+          key: ${{ steps.kept.outputs.name }}${{ github.sha }}
       - name: Test portable targets
         run: swift test
+
+  windows:
+    name: Windows build and tests
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: 64
+    steps:
+      - name: Keep the line endings of the repository
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - name: Install Swift 6.4.4
+        run: |
+          $installer = "$env:RUNNER_TEMP\swift.exe"
+          curl.exe -sSfL --retry 3 -o $installer https://download.swift.org/swift-6.4.4-release/windows10/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-windows10.exe
+          if ((Get-FileHash $installer).Hash -ne 'ead2fd8269437d2fbb993f076f05d04824a93b685f0d290d0cedf4c35a51a525') { throw 'This is not the Swift installer this job expects.' }
+          exit (Start-Process $installer -ArgumentList '/quiet', '/norestart' -Wait -PassThru).ExitCode
+      # --build-tests so the per-target `swift test --skip-build` steps below
+      # find prebuilt bundles; a single unfiltered `swift test` hangs on the
+      # Swift 6.4 Windows toolchain when targets build/run in parallel.
+      - name: Build all targets
+        run: scripts\build-windows.cmd build --build-system native --build-tests -j 2
+      - name: Test VersaillesCoreTests
+        run: scripts\build-windows.cmd test --build-system native --skip-build --filter VersaillesCoreTests
+      - name: Test VersaillesPlatformTests
+        run: scripts\build-windows.cmd test --build-system native --skip-build --filter VersaillesPlatformTests
+      - name: Test VersaillesProvidersTests
+        run: scripts\build-windows.cmd test --build-system native --skip-build --filter VersaillesProvidersTests
+      - name: Test VersaillesRuntimeTests
+        run: scripts\build-windows.cmd test --build-system native --skip-build --filter VersaillesRuntimeTests --skip wordsThatKeepChangingNeverPayForADraft
+      - name: Test VersaillesWindowsTests, except the ones that open windows
+        env:
+          SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: 4
+        run: scripts\build-windows.cmd test --build-system native --skip-build --filter VersaillesWindowsTests --skip WindowsPillTests
+      - name: Test the ones that open windows, except on a real Edge, Explorer or Paint
+        run: >-
+          scripts\build-windows.cmd test --build-system native --skip-build --filter WindowsPillTests
+          --skip reopeningBringsSettingsInFrontOfAnotherApp
+          --skip aFolderThatWindowsKnowsOpensInFront
+          --skip deletingAFileByNameSelectsIt
+          --skip endOfPageWithFocusOnTheBrowserButton
+          --skip firstResultLinkAlmostOffScreen
+          --skip goingToADuplicatedTabName
+          --skip theGateIsToldWhereALinkThatSendsGoes
+          --skip theTabsOfABrowserAreReadAndSearched
+          --skip oneClickOnAFileChoosesItWithoutOpeningIt

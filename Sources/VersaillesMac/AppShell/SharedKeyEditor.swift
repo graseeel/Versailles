@@ -4,73 +4,35 @@ import VersaillesPlatform
 import VersaillesProviders
 import VersaillesRuntime
 
-extension SharedKeyService.Use {
-    var switchTitle: String {
-        self == .decision ? appText("Usar para decidir", "Use for deciding") : appText("Usar para escrever", "Use for writing")
-    }
-}
-
-/// What the form of a shared key service holds until it is saved.
+/// The form of a shared key service (`SharedKeyForm`), as the window and the shell use it.
 @Observable @MainActor
 final class SharedKeyDraft {
-    let service: SharedKeyService
-    let uses: [SharedKeyService.Use]
-    var chosen: Set<SharedKeyService.Use>
-    var names: [SharedKeyService.Use: String]
-    /// A key typed after a test may belong to another account.
-    var key = "" { didSet { if key != oldValue { asked = false } } }
-    private(set) var keySaved = false
-    /// The person wants another key, and the saved one stays as it is for whoever uses it.
-    private(set) var ownKey = false
-    private(set) var plan: OpenCodePlan
-    private(set) var planIsByHand = false
-    /// The account answered which plan this key has.
-    private(set) var found = false
-    @ObservationIgnored private var asked = false { didSet { if !asked { found = false } } }
-    @ObservationIgnored private var suggested: [SharedKeyService.Use: String]
+    private(set) var form: SharedKeyForm
+    var chosen: Set<SharedKeyService.Use> { get { form.chosen } set { form.chosen = newValue } }
+    var names: [SharedKeyService.Use: String] { get { form.names } set { form.names = newValue } }
+    var key: String { get { form.key } set { form.key = newValue } }
+    var service: SharedKeyService { form.service }
+    var uses: [SharedKeyService.Use] { form.uses }
+    var ownKey: Bool { form.ownKey }
+    var plan: OpenCodePlan { form.plan }
+    var found: Bool { form.found }
+    var needsKey: Bool { form.needsKey }
+    var secret: Secret? { form.secret }
+    var canSave: Bool { form.canSave }
 
     init(model: ShellModel, service: SharedKeyService, uses: [SharedKeyService.Use]) {
-        self.service = service
-        self.uses = uses
-        let entries = uses.map { model.entry(turningOn: $0, of: service) }
-        chosen = Set(uses)
-        suggested = Dictionary(uniqueKeysWithValues: zip(uses, entries.map(\.model)))
-        names = suggested
-        plan = entries.lazy.compactMap(\.openCodePlan).first ?? .balance
+        form = SharedKeyForm(service, uses: uses, in: model.editing)
     }
 
-    var needsKey: Bool { !keySaved || ownKey }
-    var secret: Secret? { needsKey && !key.isEmpty ? Secret(key) : nil }
-    var canSave: Bool {
-        !chosen.isEmpty && !chosen.contains { name(of: $0).isEmpty } && !(ownKey && key.isEmpty)
-    }
-
-    func name(of use: SharedKeyService.Use) -> String {
-        (names[use] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    func entry(for use: SharedKeyService.Use, model: ShellModel) -> ConfiguredProvider {
-        let name = name(of: use)
-        return model.entry(turningOn: use, of: service, model: name.isEmpty ? nil : name,
-                           ownKey: ownKey, plan: service == .openCode ? plan : nil)
-    }
+    func entry(for use: SharedKeyService.Use, model: ShellModel) -> ConfiguredProvider { form.entry(for: use, in: model.editing) }
 
     func lookForSavedKey(model: ShellModel) async {
-        for use in uses where await !model.hasSavedKey(for: service.preset(use), of: service) { return }
-        keySaved = true
+        if await form.hasSavedKey(in: model.editing) { form.savedKeyWasFound() }
     }
 
-    func useAnotherKey(_ another: Bool) {
-        ownKey = another
-        key = ""
-        asked = false
-    }
+    func useAnotherKey(_ another: Bool) { form.useAnotherKey(another) }
 
-    func choose(_ plan: OpenCodePlan) {
-        self.plan = plan
-        planIsByHand = true
-        asked = false
-    }
+    func choose(_ plan: OpenCodePlan) { form.choose(plan) }
 
     /// Proves the key at no cost, then sets the plan and the models by what the account has.
     func test(model: ShellModel) {
@@ -78,7 +40,7 @@ final class SharedKeyDraft {
         let secret = secret
         model.perform { [self] in
             let entry = entry(for: uses[0], model: model)
-            let (report, account) = await model.openCodeTester(for: entry, key: secret).checkOpenCodeKey(entry)
+            let (report, account) = await model.editing.openCodeTester(for: entry, key: secret).checkOpenCodeKey(entry)
             if report.isSuccess { try await adopt(account, key: secret, model: model) }
             model.notice = report.messagePtBR
         }
@@ -89,9 +51,9 @@ final class SharedKeyDraft {
         // The field keeps the key if a model is refused, and loses it if the form closes: from here on, this copy.
         let secret = secret
         model.perform { [self] in
-            if service == .openCode, !asked, secret != nil || keySaved {
+            if form.hasToAsk(with: secret) {
                 let entry = entry(for: uses[0], model: model)
-                try await adopt(model.openCodeTester(for: entry, key: secret).openCodeAccount(for: entry), key: secret, model: model)
+                try await adopt(model.editing.openCodeTester(for: entry, key: secret).openCodeAccount(for: entry), key: secret, model: model)
             }
             try await model.save(uses.filter(chosen.contains).map { entry(for: $0, model: model) }, key: secret)
             done()
@@ -100,23 +62,11 @@ final class SharedKeyDraft {
 
     private func adopt(_ account: ProviderConnectionTester.OpenCodeAccount?, key secret: Secret?, model: ShellModel) async throws {
         let typed = key
-        if let account, !planIsByHand { plan = account.plan }
-        let entry = entry(for: uses[0], model: model)
-        if let models = await model.openCodeModels(for: entry, key: secret) {
-            // A name the person typed is theirs; `save` refuses it when it does not work.
-            for use in uses where name(of: use) == suggested[use] {
-                guard let name = models.suggestion(for: self.entry(for: use, model: model)) else {
-                    if chosen.contains(use) { throw UnsuitableModel(group: use.group, plan: plan) }
-                    continue
-                }
-                suggested[use] = name
-                names[use] = name
-            }
+        form.take(account)
+        if let models = await model.editing.openCodeModels(for: entry(for: uses[0], model: model), key: secret) {
+            try form.take(models, in: model.editing)
         }
-        // Another key typed meanwhile was not asked about.
-        guard typed == key else { return }
-        asked = true
-        found = account != nil
+        form.asked(about: typed, found: account != nil)
     }
 
     private func tooShort(_ model: ShellModel) -> Bool {
@@ -174,7 +124,7 @@ struct SharedKeyEditor: View {
                 }
             }
             if service == .openCode {
-                OpenCodePlanField(plan: draft.plan, note: planNote, choose: draft.choose).disabled(model.busy)
+                OpenCodePlanField(plan: draft.plan, note: draft.form.planNote(), choose: draft.choose).disabled(model.busy)
             }
             ForEach(uses, id: \.self) { use in
                 if uses.count > 1 {
@@ -206,26 +156,11 @@ struct SharedKeyEditor: View {
         .onDisappear { draft.key = "" }
     }
 
-    private var planNote: String {
-        if draft.planIsByHand { return appText("Escolhido por você.", "Chosen by you.") }
-        guard draft.found else {
-            return appText("O Versailles descobre ao testar ou salvar a chave.", "Versailles finds out when it tests or saves the key.")
-        }
-        return draft.plan == .go ? appText("Esta chave tem o plano Go.", "This key has the Go plan.")
-            : appText("Esta chave usa o saldo da API.", "This key uses the API balance.")
-    }
-
     private func name(for use: SharedKeyService.Use) -> Binding<String> {
         Binding(get: { draft.names[use] ?? "" }, set: { draft.names[use] = $0 })
     }
 
     private func save() { draft.save(model: model, done: done) }
-}
-
-extension OpenCodePlan {
-    var title: String {
-        self == .go ? appText("Plano Go", "Go Plan") : appText("Saldo da API", "API Balance")
-    }
 }
 
 /// What pays for OpenCode, found by the app and open to change.
@@ -267,122 +202,21 @@ struct SharedKeyNotes: View {
     }
 }
 
-/// A model that cannot do what the entry is for, or that the Go plan does not have on.
-struct UnsuitableModel: Error {
-    /// Nil when nothing in the account's list serves.
-    var model: String?
-    let group: ProviderFunctionGroup
-    /// Set when the account's list, and not the kind of model, is the reason.
-    var plan: OpenCodePlan?
-
-    var message: String {
-        guard let model else {
-            return group == .decision
-                ? appText("Esta conta do OpenCode não tem nenhum modelo de decisão ligado. Ligue um em opencode.ai/console ou desligue “Usar para decidir”.", "This OpenCode account has no decision model turned on. Turn one on at opencode.ai/console or turn off “Use for deciding”.")
-                : appText("Esta conta do OpenCode não tem nenhum modelo de texto que o Versailles saiba usar. Ligue um em opencode.ai/console ou desligue “Usar para escrever”.", "This OpenCode account has no text model that Versailles can use. Turn one on at opencode.ai/console or turn off “Use for writing”.")
-        }
-        if plan == .go {
-            return appText("O modelo \(model) não está ligado no plano Go desta conta. Ligue-o em opencode.ai/console ou escolha um da lista.", "The model \(model) isn't turned on in this account's Go plan. Turn it on at opencode.ai/console or choose one from the list.")
-        }
-        return group == .decision
-            ? appText("O modelo \(model) não serve para decidir. Escolha um da lista.", "The model \(model) doesn't work for deciding. Choose one from the list.")
-            : appText("O modelo \(model) não funciona no Versailles. Escolha um da lista.", "The model \(model) doesn't work in Versailles. Choose one from the list.")
-    }
-}
-
 extension ShellModel {
     func turnOn(_ use: SharedKeyService.Use, of service: SharedKeyService, withKeyOf chosen: ConfiguredProvider? = nil) async throws {
-        var entry = entry(turningOn: use, of: service, withKeyOf: chosen)
-        if let plan = entry.openCodePlan, let models = await openCodeModels(for: entry, key: nil) {
-            guard let name = models.suggestion(for: entry) else { throw UnsuitableModel(group: use.group, plan: plan) }
-            entry.model = name
-        }
-        try await save(entry)
+        try await save(editing.working(use, of: service, withKeyOf: chosen))
     }
 
-    /// Of several entries of the service, a new use reads the key of one that works, not of one without a key.
-    /// `chosen` comes first when it works.
     func entry(
         turningOn use: SharedKeyService.Use, of service: SharedKeyService, model: String? = nil, withKeyOf chosen: ConfiguredProvider? = nil,
         ownKey: Bool = false, plan: OpenCodePlan? = nil
     ) -> ConfiguredProvider {
-        let working = ((chosen.map { [$0] } ?? []) + configuration.providers).first { entry in
-            entry.enabled && entry.sharedKeyService == service && !issues.contains { $0.providerID == entry.id }
-        }
-        return configuration.entry(turningOn: use, of: service, model: model, workingKey: working?.secretRef, ownKey: ownKey, plan: plan)
+        editing.entry(turningOn: use, of: service, model: model, withKeyOf: chosen, ownKey: ownKey, plan: plan)
     }
 
-    /// The service of a text model already working whose key could decide too, while no decision key is saved.
-    var writerThatCanDecide: SharedKeyService? {
-        SharedKeyService.allCases.first { service in
-            configuration.missingUses(of: service) == [.decision] && configuration.providers.contains { entry in
-                entry.enabled && entry.sharedKeyService == service && !issues.contains { $0.providerID == entry.id }
-            }
-        }
-    }
+    var writerThatCanDecide: SharedKeyService? { editing.writerThatCanDecide }
 
     func hasSavedKey(for preset: ConfiguredProvider, of service: SharedKeyService) async -> Bool {
-        let use = SharedKeyService.Use.allCases.first { $0.group == preset.functionGroup } ?? .decision
-        let entry = entry(turningOn: use, of: service)
-        guard configuration.mayUseSavedKey(entry), let ref = entry.secretRef else { return false }
-        return ((try? await secrets.secret(for: ref))?.reveal().isEmpty == false)
-    }
-
-    /// Reads the pasted key, or the saved one only when `entry` may use it.
-    func openCodeTester(for entry: ConfiguredProvider, key: Secret?, timeout: Duration = .seconds(10)) -> ProviderConnectionTester {
-        let store: any SecretStore = key == nil && configuration.mayUseSavedKey(entry)
-            ? secrets : DraftSecret(reference: entry.secretRef, value: key)
-        return ProviderConnectionTester(secretStore: store, transport: modelTransport, timeout: timeout)
-    }
-
-    /// The models of this key's account, or nil when the list cannot be read.
-    func openCodeModels(for entry: ConfiguredProvider, key: Secret?) async -> [ProviderModelInfo]? {
-        guard case let .loaded(models) = await openCodeTester(for: entry, key: key, timeout: .seconds(3)).catalog(for: entry) else { return nil }
-        return models
-    }
-
-    /// The entries with the route and the capabilities of their models. OpenCode's list says both; when it cannot
-    /// be read, the name decides.
-    func fitted(_ entries: [ConfiguredProvider], key: Secret?) async throws -> [ConfiguredProvider] {
-        struct Account: Hashable { let plan: OpenCodePlan, ref: SecretRef? }
-        var lists: [Account: [ProviderModelInfo]?] = [:]
-        var result: [ConfiguredProvider] = []
-        for entry in entries {
-            guard let plan = entry.openCodePlan else {
-                result.append(entry.fitted())
-                continue
-            }
-            if configuration.providers.contains(where: {
-                $0.id == entry.id && $0.model == entry.model && $0.baseURL == entry.baseURL
-            }) {
-                result.append(entry)
-                continue
-            }
-            let account = Account(plan: plan, ref: entry.secretRef)
-            if lists[account] == nil { lists[account] = .some(await openCodeModels(for: entry, key: key)) }
-            let models = lists[account] ?? nil
-            let info = models?.first { $0.id == entry.model }
-            if let info, !info.serves(entry) { throw UnsuitableModel(model: entry.model, group: entry.functionGroup) }
-            if models != nil, info == nil, plan == .go { throw UnsuitableModel(model: entry.model, group: entry.functionGroup, plan: .go) }
-            result.append(entry.fitted(to: info))
-        }
-        return result
-    }
-
-    /// `entry` and whoever shares its key, paid the way the new key's account pays.
-    func following(_ key: Secret, in entry: ConfiguredProvider) async -> [ConfiguredProvider] {
-        guard let account = await openCodeTester(for: entry, key: key).openCodeAccount(for: entry) else { return [entry] }
-        let others = configuration.providers.filter {
-            $0.id != entry.id && $0.secretRef == entry.secretRef && $0.openCodePlan != nil && $0.openCodePlan != account.plan
-        }.map { $0.paid(by: account.plan) }
-        let first = entry.paid(by: account.plan)
-        guard !others.isEmpty, let models = await openCodeModels(for: first, key: key) else { return [first] + others }
-        // The person is not looking at these: a model the account does not have gives way to one it has.
-        return [first] + others.map { other in
-            guard let name = models.suggestion(for: other) else { return other }
-            var copy = other
-            copy.model = name
-            return copy
-        }
+        await editing.hasSavedKey(for: preset, of: service)
     }
 }

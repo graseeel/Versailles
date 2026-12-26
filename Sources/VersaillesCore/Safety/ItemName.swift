@@ -34,14 +34,20 @@ enum ItemName {
                 && !SafetyTextAnalysis.containsAnyTerm(SafetyTextAnalysis.elementText(element), RiskClassifier.grantOrApproveTerms)
         // An event is drawn as a button, and its name goes on with when it is. "Participar" alone is a command.
         case .button, .other, .group:
+            // The program that lists the files of Windows draws its taskbar and its notices too.
+            guard !KnownApplications.isExplorer(element.app?.bundleID) else { return false }
             let parts = parts(of: element, apart: ",|;()–—•·")
             return parts.first.map { RequestIntent.words($0).count > 1 } == true && parts.dropFirst().contains(where: saysWhen)
         default: return false
         }
     }
 
-    static func keepsTheirThings(_ app: AppRef?) -> Bool { app?.bundleID.map { keepers.contains($0.lowercased()) } == true }
+    static func keepsTheirThings(_ app: AppRef?) -> Bool {
+        app?.bundleID.map { keepers.contains($0.lowercased()) || KnownApplications.isExecutable($0.lowercased(), in: keepersOfWindows) } == true
+    }
     private static let keepers: Set<String> = ["com.apple.reminders", "com.apple.ical", "com.apple.notes", "com.apple.finder"]
+    /// The Explorer, To Do and Sticky Notes.
+    private static let keepersOfWindows: Set<String> = ["explorer", "todo", "microsoft.notes"]
 
     /// "Sexta", "15h", "3 pm", "25 de dezembro", "dia inteiro".
     private static func saysWhen(_ part: String) -> Bool {

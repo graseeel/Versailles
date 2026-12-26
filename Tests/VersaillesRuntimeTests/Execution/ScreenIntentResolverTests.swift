@@ -32,6 +32,10 @@ struct ScreenIntentResolverTests {
 
     private let resolver = ScreenIntentResolver()
 
+    private static func fullScreenKey(on system: HostSystem) -> Action {
+        ScreenIntentResolver.fullScreenKey(on: system)
+    }
+
     // MARK: - Player buttons, pt-BR and en
 
     @Test func fullScreenPressesThePlayersButtonInPortuguese() {
@@ -119,7 +123,20 @@ struct ScreenIntentResolverTests {
         }
         #expect(titles.contains("Enter Full Screen"))
         #expect(titles.contains("Entrar em Tela Cheia"))
-        #expect(fallback == [Self.press("ctrl+cmd+f")])
+        #expect(fallback == [Self.fullScreenKey(on: .current)])
+    }
+
+    @Test func fullScreenFallbackIsTheKeyOfEachSystem() {
+        #expect(Self.fullScreenKey(on: .mac) == Self.press("ctrl+cmd+f"))
+        #expect(Self.fullScreenKey(on: .windows) == Self.press("f11"))
+        for system in HostSystem.allCases {
+            guard case let .menu(_, fallback) = ScreenIntentResolver(on: system).resolve(.fullScreen(enter: true), on: Self.snapshot([]))
+            else {
+                Issue.record("expected the menu step")
+                continue
+            }
+            #expect(fallback == [Self.fullScreenKey(on: system)])
+        }
     }
 
     @Test func withoutAButtonExitFullScreenGoesToTheMenuWithEscapeAsFallback() {

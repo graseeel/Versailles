@@ -84,16 +84,23 @@ struct OpenAICompatibleReasoningEffortTests {
         return text
     }
 
+    @Test func providerDefaultIsSentWhenTheRequestSetsNone() async throws {
+        let transport = SequencedTransport([.sse(Self.answer)])
+        let generator = OpenAICompatibleGenerator(configuration: configuration(effort: "low"), transport: transport, effortMemory: .init())
+        #expect(try await text(of: generator.generate(request())) == "click @e1")
+        #expect(transport.requestBodies().map { $0["reasoning_effort"] as? String } == ["low"])
+    }
+
     @Test func theRequestsOwnEffortWins() async throws {
         let transport = SequencedTransport([.sse(Self.answer)])
-        let generator = OpenAICompatibleGenerator(configuration: configuration(effort: "low"), transport: transport)
+        let generator = OpenAICompatibleGenerator(configuration: configuration(effort: "low"), transport: transport, effortMemory: .init())
         _ = try await text(of: generator.generate(request(effort: "high")))
         #expect(transport.requestBodies().map { $0["reasoning_effort"] as? String } == ["high"])
     }
 
     @Test func withoutADefaultNothingIsSent() async throws {
         let transport = SequencedTransport([.sse(Self.answer)])
-        let generator = OpenAICompatibleGenerator(configuration: configuration(effort: nil), transport: transport)
+        let generator = OpenAICompatibleGenerator(configuration: configuration(effort: nil), transport: transport, effortMemory: .init())
         _ = try await text(of: generator.generate(request()))
         #expect(transport.requestBodies().count == 1)
         #expect(transport.requestBodies().first?["reasoning_effort"] == nil)
@@ -104,7 +111,7 @@ struct OpenAICompatibleReasoningEffortTests {
             .fail(.http(status: 400, bodyPreview: "Unrecognized request argument supplied: reasoning_effort")),
             .sse(Self.answer),
         ])
-        let generator = OpenAICompatibleGenerator(configuration: configuration(effort: "low"), transport: transport)
+        let generator = OpenAICompatibleGenerator(configuration: configuration(effort: "low"), transport: transport, effortMemory: .init())
         #expect(try await text(of: generator.generate(request())) == "click @e1")
         let bodies = transport.requestBodies()
         #expect(bodies.count == 2)
@@ -117,7 +124,7 @@ struct OpenAICompatibleReasoningEffortTests {
             .fail(.http(status: 400, bodyPreview: "bad request")),
             .sse(Self.answer),
         ])
-        let generator = OpenAICompatibleGenerator(configuration: configuration(effort: "low"), transport: transport)
+        let generator = OpenAICompatibleGenerator(configuration: configuration(effort: "low"), transport: transport, effortMemory: .init())
         await #expect(throws: VersaillesError.self) {
             _ = try await text(of: generator.generate(request(effort: "high")))
         }
@@ -129,7 +136,7 @@ struct OpenAICompatibleReasoningEffortTests {
             .fail(.http(status: 503, bodyPreview: "all combo targets unavailable")),
             .sse(Self.answer),
         ])
-        let generator = OpenAICompatibleGenerator(configuration: configuration(effort: "low"), transport: transport)
+        let generator = OpenAICompatibleGenerator(configuration: configuration(effort: "low"), transport: transport, effortMemory: .init())
         do {
             _ = try await text(of: generator.generate(request()))
             Issue.record("a 503 must surface")
@@ -153,7 +160,7 @@ struct OpenAICompatibleReasoningEffortTests {
 
         """
         let transport = SequencedTransport([.sse(recorded)])
-        let generator = OpenAICompatibleGenerator(configuration: configuration(effort: "low"), transport: transport)
+        let generator = OpenAICompatibleGenerator(configuration: configuration(effort: "low"), transport: transport, effortMemory: .init())
         var texts = 0
         do {
             for try await event in generator.generate(request()) {

@@ -28,7 +28,7 @@ struct RequestOriginRoutingTests {
         "Abro os notas no meu Mac", "o volume tá muito alto", "the volume is way too loud",
     ])
     func calledIsPlanned(_ text: String) async throws {
-        let routed = try await TurnRouterEngine(generator: planner()).route(
+        let routed = try await TurnRouterEngine(fastPath: FastPathEngine(system: .mac), generator: planner()).route(
             transcript: spoken(text, .shortcut), snapshot: snapshot(), context: RouterSessionContext(sessionOpen: true)
         )
         guard case .planned = routed else { Issue.record("\(routed.turnRoute)"); return }
@@ -40,7 +40,7 @@ struct RequestOriginRoutingTests {
     ])
     func ignoredWithoutACall(_ text: String, _ origin: RequestOrigin) async throws {
         let generator = planner()
-        let routed = try await TurnRouterEngine(generator: generator).route(
+        let routed = try await TurnRouterEngine(fastPath: FastPathEngine(system: .mac), generator: generator).route(
             transcript: spoken(text, origin), snapshot: snapshot(), context: RouterSessionContext(sessionOpen: true)
         )
         #expect(routed.turnRoute == .ignore)
@@ -69,7 +69,7 @@ struct RequestOriginRoutingTests {
         ("hum", .shortcut, false), ("ok", .shortcut, false), ("tá bom", .shortcut, false), ("abre o", .shortcut, false),
     ])
     func heldPartials(text: String, origin: RequestOrigin, prepares: Bool) async {
-        let prepared = await TurnRouterEngine(generator: planner(), plannerSpeculationEnabled: false).speculate(
+        let prepared = await TurnRouterEngine(fastPath: FastPathEngine(system: .mac), generator: planner(), plannerSpeculationEnabled: false).speculate(
             transcript: spoken(text, origin, final: false),
             context: RoutingContext(snapshot: snapshot(), sessionOpen: true)
         )

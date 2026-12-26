@@ -63,6 +63,10 @@ struct TabStripResolutionTests {
         resolver.resolve(intent, on: screen)
     }
 
+    private func resolve(_ intent: ScreenIntent, _ screen: AccessibilitySnapshot?, on system: HostSystem) -> ScreenIntentResolution {
+        ScreenIntentResolver(on: system).resolve(intent, on: screen)
+    }
+
     @Test func aNumberPressesTheTabOfTheWindowsOwnStripInScreenOrder() {
         // Listed out of order: the frames say where each one is.
         var elements = browserElements()
@@ -107,12 +111,32 @@ struct TabStripResolutionTests {
         var elements = browserElements()
         elements[3] = tab("t2", "Vídeo - YouTube", x: 110)
         elements[2] = tab("t1", "Música - YouTube", x: 0, selected: true)
-        #expect(resolve(named("youtube"), snapshot(elements)) == pressed("t2"))
+        #expect(resolve(named("youtube"), snapshot(elements), on: .mac) == pressed("t2"))
         elements[2] = tab("t1", "Música - YouTube", x: 0)
-        #expect(resolve(named("youtube"), snapshot(elements)) == .needsPlanner)
+        #expect(resolve(named("youtube"), snapshot(elements), on: .mac) == .needsPlanner)
+        // Identical titles behind also go to the planner on the Mac.
+        elements[2] = tab("t1", "YouTube", x: 0)
+        elements[3] = tab("t2", "YouTube", x: 110)
+        #expect(resolve(named("youtube"), snapshot(elements), on: .mac) == .needsPlanner)
         // A close is never guessed between two, even with one of them in front.
         elements[2] = tab("t1", "Música - YouTube", x: 0, selected: true)
-        #expect(resolve(.closeTab(name: "youtube"), snapshot(elements)) == .needsPlanner)
+        elements[3] = tab("t2", "Vídeo - YouTube", x: 110)
+        #expect(resolve(.closeTab(name: "youtube"), snapshot(elements), on: .mac) == .needsPlanner)
+    }
+
+    @Test func aTieBehindTakesTheFirstOnWindows() {
+        var elements = browserElements()
+        elements[3] = tab("t2", "Vídeo - YouTube", x: 110)
+        elements[2] = tab("t1", "Música - YouTube", x: 0, selected: true)
+        #expect(resolve(named("youtube"), snapshot(elements), on: .windows) == pressed("t2"))
+        elements[2] = tab("t1", "Música - YouTube", x: 0)
+        #expect(resolve(named("youtube"), snapshot(elements), on: .windows) == pressed("t1"))
+        elements[2] = tab("t1", "YouTube", x: 0)
+        elements[3] = tab("t2", "YouTube", x: 110)
+        #expect(resolve(named("youtube"), snapshot(elements), on: .windows) == pressed("t1"))
+        elements[2] = tab("t1", "Música - YouTube", x: 0, selected: true)
+        elements[3] = tab("t2", "Vídeo - YouTube", x: 110)
+        #expect(resolve(.closeTab(name: "youtube"), snapshot(elements), on: .windows) == .needsPlanner)
     }
 
     @Test func aSiteThatNoTabHasOpensAndAnotherNameIsThePlanners() {

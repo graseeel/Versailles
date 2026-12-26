@@ -59,10 +59,11 @@ final class KeptCaptureFilter<Filter>: @unchecked Sendable {
         guard surroundings(request) != nil else { throw Self.unseen }
         // One being made is waited for only when the one kept is no longer good.
         if usable(for: request) == nil { _ = try await renewed(for: request) }
-        if let filter = usable(for: request) {
+        if let good = usable(for: request) {
             do {
-                let image = try await capture(filter)
-                if usable(for: request) != nil { return image }
+                let image = try await capture(good.made.filter)
+                // Checked against the filter that took it, which may not be the one kept by now.
+                if isGood(good, for: request) { return image }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -107,12 +108,14 @@ final class KeptCaptureFilter<Filter>: @unchecked Sendable {
         return try await task.value
     }
 
-    private func usable(for request: CaptureFilterRequest) -> Filter? {
-        guard let kept = kept.read({ $0 }), kept.request == request, let now = surroundings(request),
-              now.displays == kept.displays,
-              now.leftOut.allSatisfy({ kept.made.windows.contains($0.key) && kept.made.processes.contains($0.value) })
-        else { return nil }
-        return kept.made.filter
+    private func usable(for request: CaptureFilterRequest) -> Kept? {
+        kept.read { $0 }.flatMap { isGood($0, for: request) ? $0 : nil }
+    }
+
+    private func isGood(_ kept: Kept, for request: CaptureFilterRequest) -> Bool {
+        guard kept.request == request, let now = surroundings(request) else { return false }
+        return now.displays == kept.displays
+            && now.leftOut.allSatisfy { kept.made.windows.contains($0.key) && kept.made.processes.contains($0.value) }
     }
 }
 

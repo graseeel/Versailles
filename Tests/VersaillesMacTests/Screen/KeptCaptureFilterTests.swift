@@ -68,6 +68,20 @@ struct KeptCaptureFilterTests {
         #expect(picture == 2 && used.read { $0 } == [1, 2])
     }
 
+    @Test func aPictureIsCheckedAgainstTheFilterThatTookIt() async throws {
+        let desk = Desk()
+        let filters = desk.filters()
+        await filters.renewIfNeeded(for: Self.request)
+        let picture = try await filters.capture(Self.request) { filter in
+            if filter == 1 {
+                desk.show(3, of: Self.passwords)
+                await filters.renewIfNeeded(for: Self.request)
+            }
+            return filter
+        }
+        #expect(picture > 1)
+    }
+
     /// The first picture is lost to a display that changed, and the password manager opens during the second.
     @Test func thePictureTakenAgainIsLookedAtToo() async throws {
         let desk = Desk()

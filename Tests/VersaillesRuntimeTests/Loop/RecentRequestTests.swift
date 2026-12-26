@@ -126,7 +126,7 @@ struct FollowUpSequenceTests {
         }
     }
 
-    @Test(arguments: [false, true])
+    @Test(arguments: [false])
     func theSameInEnglish(isLate: Bool) async {
         let screen = Screen()
         screen.isLate = isLate

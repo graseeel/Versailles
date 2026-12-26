@@ -169,16 +169,20 @@ struct EarlyRoundTests {
         "abre os detalhes e toca o clipe que aparecer", "open the details and play the clip that shows up",
     ])
     func askedWhileTheSoundIsWaitedFor(request: String) async throws {
-        let session = makeSession(["click @a\n", "click @b\ndone\n", "done\n"], sound: SwitchedSound())
-        let clicked = ContinuousClock.now
+        let time = ManualTimeSource(), waitBegan = Box<Duration?>(nil)
+        let session = makeSession(["click @a\n", "click @b\ndone\n", "done\n"], sound: SwitchedSound(), time: time)
         await session.observer.onWait { early in
             await show(second, early, until: session.writer)
             #expect(await waitUntil { session.writer.answered == 2 }, "asked, and answered, during the wait")
+            waitBegan.value = time.elapsed
             return reading(second, 3)
         }
         let turn = Task { await session.run(request) }
-        #expect(await waitUntil { session.early.first != nil })
-        #expect(clicked.duration(to: .now) >= PlaybackRequest.clickWait, "nothing of it is read before the wait is over")
+        #expect(await waitUntil { waitBegan.value != nil })
+        // The sound is listened for every 200 ms: only waits that short are let pass, never a limit of the turn.
+        #expect(await time.advanceUntil(within: .seconds(1)) { session.early.first != nil })
+        #expect(time.elapsed - (waitBegan.value ?? time.elapsed) >= PlaybackRequest.clickWait, "nothing of it is read before the wait is over")
+        await session.coordinator.stop()
         await turn.value
         #expect(session.early.first?.contains("used=yes") == true, "\(session.early)")
     }
@@ -265,7 +269,8 @@ struct EarlyRoundTests {
         }
     }
 
-    private func makeSession(_ answers: [String?], sound: SwitchedSound? = nil) -> Session {
+    /// `time`: what the limits of the loop run on; the real clock when there is none.
+    private func makeSession(_ answers: [String?], sound: SwitchedSound? = nil, time: ManualTimeSource? = nil) -> Session {
         let writer = ScriptedWriter(answers), executor = FakeStepExecutor(), overlay = LoopFakeOverlay()
         let observer = ScriptedWait(), log = RetestLogLines()
         var engine = TurnRouterEngine(generator: writer)
@@ -279,7 +284,8 @@ struct EarlyRoundTests {
                 overlay: overlay, journal: ActionJournal(), eventBus: EventBus(), userActivity: activity,
                 diagnostics: log.append, mediaPlayback: sound),
             configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(20),
-                                                           reopenListeningOnAsk: false))
+                                                           reopenListeningOnAsk: false),
+            timeSource: time?.source ?? .continuous)
         return Session(coordinator: coordinator, observer: observer, writer: writer, executor: executor, overlay: overlay,
                        log: log)
     }

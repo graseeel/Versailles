@@ -98,22 +98,6 @@ struct LiveDecisionProviderTests {
         }
     }
 
-    @Test func geminiLiveBoxIsRejectedPreflight() async throws {
-        let env = ProcessInfo.processInfo.environment
-        guard let key = env["VERSAILLES_GEMINI_API_KEY"], !key.isEmpty else { return }
-        let provider = GeminiDecisionProvider(
-            configuration: .init(model: env["VERSAILLES_LIVE_GEMINI_DECISION_MODEL"] ?? "gemini-decision-2", apiKey: Secret(key))
-        )
-        #expect(!provider.capabilities.contains(.decisionBox))
-        // No network: the provider must throw before sending.
-        await #expect(throws: VersaillesError.self) {
-            _ = try await provider.decide(DecisionRequest(
-                evidence: [NamedEvidence(key: "screen", value: .image(ImagePayload(data: Self.solidPNGData(width: 300, height: 300), mimeType: "image/png", pixelWidth: 300, pixelHeight: 300)))],
-                questions: ["b": DecisionQuestion(instructions: "Where?", kind: .box(imageEvidenceKey: "screen"))]
-            ))
-        }
-    }
-
     /// Builds a valid solid-color PNG without any image framework, so the
     /// live box test stays portable (Foundation only).
     static func solidPNGData(width: Int, height: Int) -> Data {

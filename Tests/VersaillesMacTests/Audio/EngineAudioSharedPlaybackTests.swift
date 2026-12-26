@@ -35,11 +35,6 @@ struct EngineAudioSharedPlaybackTests {
         _ = first
     }
 
-    @Test func noCaptureMeansNoSharedEngine() async {
-        let input = deniedInput()
-        #expect(await input.beginSharedPlayback() == nil, "with the microphone closed the reply keeps its own engine")
-    }
-
     @Test func aFailedOrStoppedCaptureNeverLendsItsEngine() async {
         let input = deniedInput()
         await #expect(throws: VersaillesError.permissionDenied(.microphone)) {

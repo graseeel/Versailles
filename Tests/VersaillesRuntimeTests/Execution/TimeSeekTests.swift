@@ -147,7 +147,8 @@ struct SeekConfirmationTests {
         let input = FakeInputDriver()
         let executor = ActionExecutor(
             input: input, applications: FakeApplicationController(),
-            accessibility: BarReader(base: FakeAccessibilityReader(snapshots: [page], frontmost: app), values: values)
+            accessibility: BarReader(base: FakeAccessibilityReader(snapshots: [page], frontmost: app), values: values),
+            clock: RecordingClock()
         )
         let result = await executor.executeStep(step, approvedTarget: page.elements[0])
         let clicks = input.recordedPrimitives().filter { if case .click = $0 { true } else { false } }.count

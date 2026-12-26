@@ -47,7 +47,11 @@ struct ParakeetDownloadTests {
     /// A partial whose size is not a multiple of the 64 KiB write buffer used to freeze progress
     /// (it published only on exact multiples of 4 MiB). Progress is now published by threshold.
     @Test(.timeLimit(.minutes(5))) func resumeFromUnalignedPartialStillPublishesProgress() async throws {
-        let content = Data((0..<(10 * 1024 * 1024)).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ 7) })
+        // 10 MB that repeat every 256 bytes, put together by blocks: one closure per byte took most of this test's time.
+        let block = Data((0..<256).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ 7) })
+        var bytes = Data(capacity: 10 * 1024 * 1024)
+        for _ in 0..<(10 * 1024 * 1024 / block.count) { bytes.append(block) }
+        let content = bytes
         try await withLocalServer(content: content) { root, base in
             let destination = root.appendingPathComponent("model")
             try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)

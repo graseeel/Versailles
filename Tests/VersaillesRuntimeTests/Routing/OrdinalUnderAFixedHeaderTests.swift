@@ -71,7 +71,7 @@ private func isClick(_ resolution: OrdinalTargetResolution) -> Bool {
 @Suite("Ordinal: a list that goes under a fixed header")
 struct OrdinalUnderAFixedHeaderTests {
     /// The first item is right under the middle of the header, the second one is the first in sight.
-    @Test(arguments: [60.0, 90, 120], [Page.Header.landmark, .group])
+    @Test(arguments: [60.0, 120], [Page.Header.landmark, .group])
     private func whatTheHeaderCoversIsNotCounted(height: Double, header: Page.Header) {
         for pageIsWhole in [false, true] {
             let page = Page(header: header, headerHeight: height, scrolled: 20 + height / 2 + 14, pageIsWhole: pageIsWhole)

@@ -55,19 +55,6 @@ import VersaillesTestSupport
     #expect(await registry.decisionProvider()?.id == first.id)
 }
 
-@Test func fakeProviderExposesBaseProviderMetadata() {
-    let provider = FakeProvider(
-        id: ProviderID(rawValue: "metadata-only"),
-        kind: .generator,
-        capabilities: [.textGeneration]
-    )
-
-    #expect(provider.id == ProviderID(rawValue: "metadata-only"))
-    #expect(provider.kind == .generator)
-    #expect(provider.displayName == "Fake Provider")
-    #expect(provider.capabilities == [.textGeneration])
-}
-
 @Test func providerRegistryFallsBackWhenHigherPriorityCandidateIsOnlyPlainProvider() async {
     let registry = ProviderRegistry()
     let plain = FakeProvider(

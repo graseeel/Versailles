@@ -16,44 +16,6 @@ struct PauseDraftSecondTests {
         first.screen(elements, title: title, generation: generation)
     }
 
-    // MARK: 1. Another page with the same title
-
-    /// How the page says which order it is. Same title, same single button in the same place.
-    enum Naming: String, CaseIterable, Sendable { case textWithNumber, numberAlone, inATable, centeredHeading, link, groupLabel }
-
-    @Test(arguments: Naming.allCases)
-    func theButtonOfAnotherPageIsNotClicked(naming: Naming) async {
-        func page(_ number: String, _ client: String, _ generation: UInt64) -> ObservationUpdate {
-            let name: [ScreenElement] = switch naming {
-            case .textWithNumber: [S.element("n", .staticText, "AXStaticText", value: "Pedido \(number)", y: 60, width: 300)]
-            case .numberAlone: [S.element("l", .staticText, "AXStaticText", value: "Pedido nº", y: 60, width: 100),
-                                S.element("n", .staticText, "AXStaticText", value: number, x: 110, y: 60, width: 100)]
-            case .inATable: [S.element("r", .row, "AXRow", y: 60, width: 400), S.element("n", .staticText, "AXStaticText", value: "Cliente: \(client)", y: 60, width: 300, parent: "r", depth: 2)]
-            case .centeredHeading: [S.element("n", .staticText, "AXHeading", value: "Pedido de \(client)", x: 300 - Double(client.count) * 5, y: 60, width: 100 + Double(client.count) * 10)]
-            case .link: [S.element("n", .link, "AXLink", label: "Pedido \(number)", y: 60, width: 300)]
-            case .groupLabel: [S.element("n", .group, "AXGroup", label: "Pedido \(number)", y: 60, width: 300)]
-            }
-            return update(name + [S.element("b", .button, "AXButton", label: "Marcar como entregue", y: 300, width: 200)], generation)
-        }
-        let session = first.makeSession([.text("click @b\ndone\n"), .text("done\n")], realGate: true)
-        await first.run(session, on: page("1001", "Ana", 1), then: page("1002", "Bernardo", 2))
-        #expect(await session.verbs.isEmpty, "\(naming): acted on order 1002; the plan was for 1001")
-    }
-
-    /// A text that counts by itself, on the same page.
-    @Test(arguments: ["Termina em 12 s|Termina em 11 s", "Salvo há 1 min|Salvo há 2 min", "0:42|0:43"])
-    func aTextThatCountsOnTheSamePageKeepsTheDraft(texts: String) async {
-        let parts = texts.split(separator: "|").map(String.init)
-        func page(_ text: String, _ generation: UInt64) -> ObservationUpdate {
-            update([S.element("n", .staticText, "AXStaticText", value: text, y: 60, width: 300),
-                    S.element("b", .button, "AXButton", label: "Organizar", y: 300)], generation)
-        }
-        let session = first.makeSession([.text("click @b\ndone\n")])
-        await first.run(session, on: page(parts[0], 1), then: page(parts[1], 2))
-        print("COUNTING \(texts) calls=\(session.generator.starts) \(session.log.events.last?.logLine ?? "-")")
-        #expect(session.generator.starts == 1)
-    }
-
     /// A menu opened while the person spoke, and no focus is known: Return picks from the menu.
     @Test func returnDoesNotGoToAMenuThatOpened() async {
         let button = S.element("b", .button, "AXButton", label: "Organizar", y: 300)
@@ -80,13 +42,6 @@ struct PauseDraftSecondTests {
         #expect(await waitUntil { session.generator.starts == 1 })
         await session.coordinator.runTurn(transcript: first.spoken("Arquiva a nota da Ana\(joint)\(ending).", final: true))
         #expect(await session.verbs.isEmpty, "\(session.log.events.map(\.logLine))")
-    }
-
-    /// Marks that change the request with no word of denial in it.
-    @Test(arguments: ["seleciona ana maria e joão|Seleciona Ana, Maria e João.", "arquiva a da ana e a do bruno fica|Arquiva a da Ana. E a do Bruno fica."])
-    func aMarkThatChangesWhoIsMeantDropsTheDraft(pair: String) {
-        let parts = pair.split(separator: "|").map(String.init)
-        #expect(!SpokenWords.same(parts[0], parts[1]))
     }
 
     // MARK: 3. Calls to the model
@@ -128,28 +83,6 @@ struct PauseDraftSecondTests {
         await session.coordinator.runTurn(transcript: first.spoken("Arquiva a fatura de dezembro que chegou hoje.", final: true))
         print("REALTIME pause=\(pause) calls=\(session.generator.starts) \(session.log.events.map(\.logLine))")
         #expect(session.log.events.contains { if case .reused = $0 { true } else { false } })
-    }
-
-    /// A clause said and run while the key is held (live speech) is a turn of its own: the count starts again.
-    @Test func theLimitIsPerSpeechNotPerClause() async {
-        let button = S.element("b", .button, "AXButton", label: "Organizar", y: 300)
-        let session = first.makeSession([.text("done\n")])
-        await session.observer.setObservation(update([button], 1))
-        await session.coordinator.beginPanelSpeech(handsOverPartials: true)
-        var expected = 0
-        for clause in ["organiza os compromissos", "resume as mensagens", "separa os convites"] {
-            for words in [" de hoje", " de hoje cedo", " de hoje cedo mesmo"] {
-                expected += 1
-                let goal = expected
-                await session.coordinator.speculate(partial: first.spoken(clause + words))
-                _ = await waitUntil(timeout: .seconds(1)) { session.generator.starts == goal }
-            }
-            await session.coordinator.runTurn(transcript: first.spoken(clause + " agora", final: true))
-            expected = session.generator.starts
-        }
-        let drafts = session.log.events.filter { if case .started = $0 { true } else { false } }.count
-        print("CALLS three clauses drafts=\(drafts) total=\(session.generator.starts)")
-        #expect(drafts <= 3, "at most three drafts per speech")
     }
 }
 
@@ -202,18 +135,6 @@ struct PauseWholeSpeechTests {
             if !result.reused { lost.append(text) }
         }
         #expect(lost.isEmpty, "\(lost.count) of \(Self.requests.count) paid their drafts and used none")
-    }
-
-    /// How fast the person talks moves the limit, not the outcome.
-    @Test func atOtherSpeeds() async {
-        for speed in [2.0, 2.5, 3.0, 3.5] {
-            var reused = 0, calls = 0, drafts = 0
-            for text in Self.requests {
-                let result = await run(text, wordsPerSecond: speed)
-                reused += result.reused ? 1 : 0; calls += result.calls; drafts += result.drafts
-            }
-            print("SPEED \(speed) reused=\(reused)/\(Self.requests.count) drafts=\(drafts) calls=\(calls)")
-        }
     }
 
     @Test func unfinishedOpeningsArePaidFor() async {

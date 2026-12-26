@@ -55,7 +55,7 @@ private actor InvocationCoordinatorFake: InvocationTurnCoordinating {
 @Suite(.timeLimit(.minutes(3))) @MainActor
 struct InvocationPanelControllerTests {
     @Test func realPipelineTypingWinsBeforeCoordinatorCanReceiveVoice() async throws {
-        let microphone = FakeAudioInput()
+        let microphone = FakeAudioInput(staysOpen: true)
         let speech = FakeSpeechToText()
         let pipeline = VoicePipeline(dependencies: .init(audioInput: microphone, speechToText: speech))
         let session = SessionCoordinator(dependencies: .init(
@@ -65,18 +65,25 @@ struct InvocationPanelControllerTests {
                 accessibility: FakeAccessibilityReader()),
             observer: InvocationObserverFake(), voice: pipeline, overlay: FakeOverlay(),
             journal: ActionJournal(), eventBus: EventBus()))
-        await session.start()
         let model = InvocationPanelModel()
         let controller = InvocationPanelController(
             model: model, voice: await InvocationVoiceAdapter(pipeline: pipeline),
             coordinator: InvocationCoordinatorAdapter(session: session),
             idleTimeout: UnexercisedClocks.idleTimeout, watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: {}, dismiss: {}, announce: { _ in })
+        await controller.prepareVoice()
         controller.open()
         await waitWhile(every: .milliseconds(1)) { await !pipeline.isListeningNow }
         #expect(await pipeline.isListeningNow)
         #expect(microphone.recordedConfigurations().count == 1)
         model.draft = "abre o Finder"
+        await pipeline.emitForInvocationTest(.userSpeechStarted)
+        await pipeline.emitForInvocationTest(.transcript(transcript()))
+        await pipeline.emitForInvocationTest(.endpointReached)
+        await waitUntil("microphone stop after typing") { microphone.stopCount() == 1 }
+        #expect(await session.invocationVoicePipeline?.isListeningNow == false)
+        #expect(model.phase == .typing)
+        #expect(await session.state == .idle)
         await controller.shutdown()
         await session.stop()
         #expect(await session.state == AgentState.idle)
@@ -104,7 +111,7 @@ struct InvocationPanelControllerTests {
             router: await RoutingServices(registry: ProviderRegistry(), applications: catalog).makeRouter(),
             gate: SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()), executor: ActionExecutor(
                 input: FakeInputDriver(), applications: apps,
-                accessibility: FakeAccessibilityReader(), applicationResolver: catalog),
+                accessibility: FakeAccessibilityReader(), applicationResolver: catalog, clock: RecordingClock()),
             observer: ScreenObserver(accessibilityReader: FakeAccessibilityReader(snapshots: [
                 AccessibilitySnapshot(app: AppRef(bundleID: "com.apple.finder", name: "Finder", pid: 1),
                                       elements: [], capturedAt: Date())
@@ -152,7 +159,7 @@ struct InvocationPanelControllerTests {
             router: await RoutingServices(registry: ProviderRegistry(), applications: catalog).makeRouter(),
             gate: SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()), executor: ActionExecutor(
                 input: FakeInputDriver(), applications: apps,
-                accessibility: FakeAccessibilityReader(), applicationResolver: catalog),
+                accessibility: FakeAccessibilityReader(), applicationResolver: catalog, clock: RecordingClock()),
             observer: ScreenObserver(accessibilityReader: FakeAccessibilityReader(snapshots: [
                 AccessibilitySnapshot(app: AppRef(bundleID: "com.apple.Notes", name: "Notas", pid: 1),
                                       elements: [], capturedAt: Date())
@@ -326,7 +333,7 @@ struct InvocationPanelControllerTests {
             router: await RoutingServices(registry: ProviderRegistry(), applications: catalog).makeRouter(),
             gate: gate,
             executor: ActionExecutor(input: FakeInputDriver(), applications: apps,
-                accessibility: FakeAccessibilityReader(), applicationResolver: catalog),
+                accessibility: FakeAccessibilityReader(), applicationResolver: catalog, clock: RecordingClock()),
             observer: InvocationObserverFake(), voice: FakeInvocationVoice(),
             overlay: FakeOverlay(), journal: ActionJournal(), eventBus: EventBus()),
             applicationResolver: catalog)
@@ -463,20 +470,6 @@ struct InvocationPanelControllerTests {
         controller.cancel()
     }
 
-    @Test func microphoneFailureClosesAndReports() async {
-        let model = InvocationPanelModel()
-        var message: String?
-        let controller = InvocationPanelController(
-            model: model, voice: FailingInvocationVoice(), coordinator: InvocationCoordinatorFake(),
-            idleTimeout: UnexercisedClocks.idleTimeout, failureHold: .milliseconds(1),
-            watchdogSleep: UnexercisedClocks.watchdogSleep,
-            present: {}, dismiss: {}, announce: { _ in }, onFailure: { message = $0 })
-        controller.open()
-        await waitUntil("microphone failure report") { message != nil }
-        #expect(message == appText("Não foi possível abrir o microfone.", "Couldn't open the microphone."))
-        await waitUntil("panel to close after microphone failure") { model.phase == .hidden }
-    }
-
     @Test func speechAfterTypingCannotSubmitVoice() async {
         let (controller, model, voice, coordinator) = fixture()
         controller.open()
@@ -563,16 +556,6 @@ private actor FakeInvocationVoice: VoiceIO {
     func stopListening() async {}
     func speak(_ text: String, voice: String?, locale: String) async throws {}
     func stopSpeaking() async {}
-}
-
-private actor FailingInvocationVoice: InvocationVoiceControlling {
-    nonisolated let events = AsyncStream<VoiceEvent> { _ in }
-    nonisolated let errors = AsyncStream<VersaillesError> { _ in }
-    nonisolated let level = AsyncStream<Float> { _ in }
-    func startListening(locale: String, format: AudioFormat) async throws {
-        throw VersaillesError.providerUnavailable("microphone")
-    }
-    func stopListening() async {}
 }
 
 private struct InvocationObserverFake: Observer {

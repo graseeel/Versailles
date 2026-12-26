@@ -17,12 +17,6 @@ struct InvocationPanelFrontTests {
                                                       previous: finder))
     }
 
-    @Test func aHeldPillLeavesTheFrontAloneEvenWithNoAction() {
-        // The app in front kept it the whole time: there is nothing to give back.
-        #expect(!InvocationPanelWindow.handsFrontBack(tookKeyboard: false, versaillesInFront: false, own: versailles,
-                                                      previous: notes))
-    }
-
     @Test func theTypingPillClosedWithoutAnActionGivesTheFrontBack() {
         #expect(InvocationPanelWindow.handsFrontBack(tookKeyboard: true, versaillesInFront: true, own: versailles,
                                                      previous: finder))

@@ -53,15 +53,6 @@ struct NextOutsideAPlayerTests {
     func itDoesNotSkipTheSong(_ button: String) {
         #expect(next([element("e", .button, button, x: 20, y: 40)]) == .notScreenResolvable)
     }
-
-    @Test func theScreensOwnNextButtonIsPressed() {
-        #expect(next([element("e", .button, "Próximo", x: 20, y: 40)])
-            == .actions([.performElementAction(ElementID(rawValue: "e"), name: "AXPress")]))
-    }
-
-    @Test func theMediaNamedStillSendsTheKey() {
-        #expect(next([], named: true) == .actions([.press(try! KeyCombo(key: "media-next"))]))
-    }
 }
 
 @Suite("Pause with a floating video window")

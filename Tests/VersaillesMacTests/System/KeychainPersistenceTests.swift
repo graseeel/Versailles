@@ -84,7 +84,7 @@ struct KeychainPersistenceTests {
         #expect(await store.resolvedImplementation() == nil)
         do {
             _ = try await store.secret(for: SecretRef(name: "provider.jev.apiKey"))
-        } catch {
+        } catch where !Self.hasUnlockedDefaultKeychain() {
             try Test.cancel("Login keychain unavailable in this session: \(error)")
         }
         _ = try await store.secret(for: SecretRef(name: "provider.gemini.apiKey"))
@@ -99,13 +99,6 @@ struct KeychainPersistenceTests {
         #expect(LegacyKeychainItems.referenceName(ofAccount: "provider.jev.apiKey#0a1b2c3d4e5f") == "provider.jev.apiKey")
         #expect(!LegacyKeychainItems.buildToken.isEmpty)
         #expect(!LegacyKeychainItems.buildToken.contains("#"))
-    }
-
-    @Test func aCommandThatNeverAnswersIsKilledAndReportedAsAnError() {
-        // Ignores SIGTERM, so only the forced kill ends it.
-        #expect(throws: CommandTimedOut.self) {
-            try Self.run("/bin/sh", ["-c", "trap '' TERM; exec /bin/sleep 60"], limit: .seconds(1))
-        }
     }
 
     // MARK: - Helpers

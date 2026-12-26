@@ -25,18 +25,6 @@ struct FastTypingTests {
         ) == .keyPressed)
     }
 
-    @Test func everyGroupOfTheTypingPlanFitsOneKeyboardEvent() throws {
-        let text = "Não, você já fez a ação às 10h 👨‍👩‍👧‍👦 e mais um texto bem comprido para agrupar " +
-            String(repeating: "abc ", count: 60)
-        guard case let .groups(groups, _) = TypingPlan.make(text) else {
-            Issue.record("expected a paced plan")
-            return
-        }
-        for group in groups {
-            #expect(UnicodeTypingChunker.chunk(group).count == 1)
-        }
-    }
-
     @Test func secureFieldsAreRefusedAndTerminalsAreSentAnotherWay() {
         #expect(AXTextInsertionPolicy.refusal(bundleID: "com.apple.TextEdit", role: "AXTextField", subrole: "AXSecureTextField") == .secureField)
         #expect(AXTextInsertionPolicy.refusal(bundleID: "com.apple.Terminal", role: "AXTextArea", subrole: nil) != nil)

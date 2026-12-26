@@ -56,9 +56,6 @@ struct FieldTypingReadingTests {
         #expect(!settles("escreve Ana no campo Apelido", read), "a password by its role, whatever its label")
         #expect(!settles("escreve Ana no campo Cidade", read))
         _ = try await whole.reader().snapshot(FakePageBrowser.observation)
-        let clock = ContinuousClock()
-        let decision = clock.measure { for _ in 0..<20 { _ = settles("digita bolo no campo de busca", read) } } / 20
-        print("FIELD-READING controls=\(browser.requests) tree=\(whole.requests) nodes=\(read.elements.count) decision=\(decision)")
         #expect(browser.requests * 2 < whole.requests)
     }
 

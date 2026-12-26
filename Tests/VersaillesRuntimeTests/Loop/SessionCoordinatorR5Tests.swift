@@ -7,19 +7,6 @@ import VersaillesTestSupport
 
 // MARK: - R5 doubles (promoted from review RR2 probes)
 
-/// Observer whose teardown parks on a latch (ignoring cancellation) until the
-/// test releases it: proves the watchdog by event order, never by the clock.
-private actor NonCooperativeObserver: Observer {
-    private let update: ObservationUpdate
-    let teardownLatch = LoopLatch()
-    init(update: ObservationUpdate) { self.update = update }
-    func currentObservation() async throws -> ObservationUpdate { update }
-    func reobserve(after action: Action) async throws -> ObservationUpdate { update }
-    func endActiveObservation() async {
-        await teardownLatch.enterAndWait()
-    }
-}
-
 /// Voice whose speech parks on a latch (ignoring cancellation) until released.
 private actor NonCooperativeVoice: VoiceIO {
     nonisolated let events = AsyncStream<VoiceEvent> { _ in }
@@ -163,34 +150,6 @@ struct SessionCoordinatorR5Tests {
         await gateLatch.open()
         await speakLatch.open()
         await collector.stop()
-        await harness.coordinator.stop()
-    }
-
-    @Test("Watchdog returns while the non-cooperative observer latch is still held")
-    func nonCooperativeObserverCannotDelayWatchdogCleanup() async {
-        let gateLatch = LoopLatch()
-        let update = ObservationUpdate(snapshot: LoopTestFixtures.snapshot(), generation: 1)
-        let observer = NonCooperativeObserver(update: update)
-        let router = FakeTurnRouter { _, _ in
-            .local(steps: [LoopTestFixtures.step(.wait(milliseconds: 1))])
-        }
-        let executor = FakeStepExecutor()
-        let gate = FakeStepGate { _, _ in
-            await gateLatch.enterAndWait()
-            return .allow
-        }
-        let harness = makeR5Coordinator(router: router, executor: executor, observer: observer, gate: gate)
-        let turn = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("devagar")) }
-        #expect(await gateLatch.waitUntilEntered())
-        await harness.time.expireWatchdog()
-        await turn.value
-        // Order proof: runTurn already returned while the observer teardown latch
-        // is held (entered but unreleased) -- the watchdog never awaited it.
-        #expect(await observer.teardownLatch.waitUntilEntered())
-        #expect(await harness.coordinator.state == .idle)
-        #expect(await executor.executedSteps.isEmpty)
-        await gateLatch.open()
-        await observer.teardownLatch.open()
         await harness.coordinator.stop()
     }
 

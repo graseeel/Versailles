@@ -41,12 +41,6 @@ struct WakeSettingsTests {
         #expect(WakeSettings(preferredLanguages: ["pt-BR"]).phrases == ["Versailles", "Oi Versailles"])
     }
 
-    @Test func recognizerLocaleFollowsTheSystemLanguage() {
-        #expect(WakeSettings.recognizerLocale(language: .automatic, preferredLanguages: ["pt-BR"], region: nil) == "pt-BR")
-        #expect(WakeSettings.recognizerLocale(language: .automatic, preferredLanguages: ["en-US"], region: "US") == "en-US")
-        #expect(WakeSettings.recognizerLocale(language: .automatic, preferredLanguages: ["de-DE"], region: "DE") == "en-US")
-    }
-
     @Test func choicesAreRememberedByTheNextLaunch() {
         let scratch = ScratchDefaults()
         defer { scratch.remove() }

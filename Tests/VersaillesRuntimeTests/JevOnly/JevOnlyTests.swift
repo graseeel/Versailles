@@ -180,12 +180,13 @@ struct JevOnlyOptionTests {
     }
 
     @Test func longLabelsAreShortenedAndQuotesEscaped() throws {
-        let long = String(repeating: "palavra ", count: 40)
+        let long = "\"início\"\nparte\\texto " + String(repeating: "palavra ", count: 40)
         let snapshot = AccessibilitySnapshot(app: JevOnlyFixtures.browser, elements: [
-            JevOnlyFixtures.element("e1", .link, long + "\"fim\""),
+            JevOnlyFixtures.element("e1", .link, long),
         ], capturedAt: Date())
         let label = try #require(builder.build(clause: "abre", snapshot: snapshot, metadata: nil, typedText: nil, fieldsOnly: false).first).label
         #expect(label.count <= 100)
+        #expect(label.contains(#"\"início\" parte\\texto"#))
         #expect(!label.contains("\n"))
     }
 }

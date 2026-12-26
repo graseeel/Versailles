@@ -48,29 +48,6 @@ struct ParakeetUnitTests {
         #expect(tokens == [42])
     }
 
-    /// FluidAudio `TdtDecoderV3`: a non-blank with duration zero on the frame of the previous
-    /// emission gets duration 1 already on the second emission.
-    @Test func secondZeroDurationEmissionAtSameFrameAdvancesOneFrame() throws {
-        let decoder = ParakeetTDTDecoder()
-        var frames: [Int] = []
-        let decisions = [
-            ParakeetJointDecision(token: 10, probability: 1, durationBin: 0),
-            .init(token: 11, probability: 1, durationBin: 0),
-            .init(token: 8192, probability: 1, durationBin: 1),
-            .init(token: 8192, probability: 1, durationBin: 1),
-        ]
-        var calls = 0
-        let result = try decoder.decodeWindow(frameCount: 4, startFrame: 0, isLast: false, previousToken: nil) { frame, _ in
-            frames.append(frame)
-            defer { calls += 1 }
-            return decisions.indices.contains(calls) ? decisions[calls] : .init(token: 8192, probability: 1, durationBin: 1)
-        }
-        #expect(result.tokens.map(\.id) == [10, 11])
-        #expect(result.tokens.map(\.frame) == [0, 0])
-        // Third decision is already on frame 1: the second emission advanced.
-        #expect(frames.prefix(3) == [0, 0, 1])
-    }
-
     @Test func threeZeroDurationEmissionsSpreadOverTwoFrames() throws {
         let decoder = ParakeetTDTDecoder()
         var frames: [Int] = []

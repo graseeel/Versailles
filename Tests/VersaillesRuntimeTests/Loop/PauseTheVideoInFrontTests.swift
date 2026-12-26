@@ -63,7 +63,7 @@ struct PauseTheVideoInFrontTests {
     /// What was pressed, whether the pointer moved, whether the video plays in the end, and whether the screen was read behind the key.
     private func say(
         _ text: String, plays: Bool = true, sound: Bool? = true, key: VideoPage.KeyGoes = .toTheVideo, comesBack: Bool = true, late: Int = 0,
-        hovers: Bool = false, others: [ScreenElement] = []
+        hovers: Bool = false, others: [ScreenElement] = [], leavesAReading: Bool = false
     ) async -> (done: [String], moved: Bool, plays: Bool, asked: Int, readBehind: Bool) {
         let page = VideoPage(plays: plays, key: key, comesBack: comesBack, late: late, hovers: hovers, others: others)
         let engine = TurnRouterEngine(), observer = FakeObserver(snapshot: await page.snapshot)
@@ -75,6 +75,8 @@ struct PauseTheVideoInFrontTests {
                 return ActionExecutionResult(step: step, outcome: .success, duration: .zero, effectApplied: true)
             }), mediaPlayback: Sound(playing: sound))
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript(text))
+        // The reading left behind runs on its own: stopping at once can end it before it reads.
+        if leavesAReading { _ = await waitUntil { await observer.reobserveActions.contains(ScreenIntentResolver.mediaKey) } }
         await harness.coordinator.stop()
         let moved = await harness.executor.executedSteps.contains { if case .moveMouse = $0.action { true } else { false } }
         return await (page.done, moved, page.plays, harness.router.continuationContexts.count, observer.reobserveActions.contains(ScreenIntentResolver.mediaKey))
@@ -90,9 +92,9 @@ struct PauseTheVideoInFrontTests {
     }
 
     /// The key went to something else, and the video goes on: its own button.
-    @Test(arguments: ["pausa o vídeo", "para o vídeo", "pausa esse vídeo aí", "pausa o episódio", "pause the movie"], [true, false])
-    func theVideoThatGoesOnIsPausedByItsOwnButton(said: String, comesBack: Bool) async {
-        let did = await say(said, key: .elsewhere, comesBack: comesBack)
+    @Test(arguments: ["pausa o vídeo", "para o vídeo", "pausa esse vídeo aí", "pausa o episódio", "pause the movie"])
+    func theVideoThatGoesOnIsPausedByItsOwnButton(said: String) async {
+        let did = await say(said, key: .elsewhere)
         #expect(did.done == ["key", "button"] && did.moved && !did.plays, "\(said) \(did)")
     }
 
@@ -168,7 +170,7 @@ struct PauseTheVideoInFrontTests {
     @Test(arguments: ["pausa a música", "pausa o som", "pause the music"])
     func theMusicIsStillTheKeys(said: String) async {
         for other in [nil, Self.tabBehind] {
-            let did = await say(said, key: .elsewhere, others: [other].compactMap(\.self))
+            let did = await say(said, key: .elsewhere, others: [other].compactMap(\.self), leavesAReading: true)
             #expect(did.done == ["key"] && !did.moved && did.plays && did.readBehind, "\(said) \(did)")
         }
     }

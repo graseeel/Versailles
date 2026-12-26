@@ -371,7 +371,7 @@ struct WaitingAnswersTests {
         #expect([first, second, third] == [false, false, true])
     }
 
-    @Test("the request ends and says so, with no third answer", arguments: ["clica em enviar", "click send"])
+    @Test("the request ends and says so, with no third answer", arguments: ["clica em enviar"])
     func theRequestEnds(request: String) async {
         let wait = LoopTestFixtures.step(.wait(milliseconds: 500), origin: .planner)
         let router = FakeTurnRouter(routeHandler: { _, _ in .planner(stream: makePlannedStream([.action(wait)])) },

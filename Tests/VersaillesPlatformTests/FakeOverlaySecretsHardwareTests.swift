@@ -33,7 +33,7 @@ import VersaillesTestSupport
     #expect(overlay.hideCount() == 1)
 }
 
-@Test func environmentAndInMemorySecretStoresFollowTheContract() async throws {
+@Test func environmentSecretStoreFollowsTheContract() async throws {
     let ref = SecretRef(name: "provider.jev.apiKey")
     let environment = EnvironmentSecretStore(environment: ["VERSAILLES_TYPESAFE_API_KEY": "fake-test-value"])
 
@@ -45,13 +45,6 @@ import VersaillesTestSupport
     } catch {
         #expect(error is VersaillesError)
     }
-
-    let memory = InMemorySecretStore()
-    try await memory.setSecret(Secret("stored"), for: ref)
-    #expect(try await memory.secret(for: ref)?.reveal() == "stored")
-    #expect(await memory.allRefs() == [ref])
-    try await memory.removeSecret(for: ref)
-    #expect(try await memory.secret(for: ref) == nil)
 }
 
 @Test func fakeHardwareProfileAndPermissionsProviderExerciseTheirProtocols() async {

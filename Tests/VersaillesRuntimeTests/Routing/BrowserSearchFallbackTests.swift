@@ -45,8 +45,7 @@ struct BrowserSearchFallbackTests {
             Issue.record("expected open-url, got \(steps[0].action)")
             return
         }
-        #expect(url.absoluteString == "https://www.google.com/search?q=lan%C3%A7amento%20do%20Skydive%20da%20OpenAI"
-            || url.absoluteString.hasPrefix("https://www.google.com/search?q="))
+        #expect(url.absoluteString == "https://www.google.com/search?q=lan%C3%A7amento%20do%20Skydive%20da%20OpenAI")
         #expect(steps[0].rationale == SearchSites.browserSearchRationale)
         #expect(steps[0].origin == .fastPath)
     }

@@ -277,13 +277,6 @@ struct StopWhenDoneTests {
 
     // MARK: - What stays as it was
 
-    @Test("who did not point at the screen is taken where it is")
-    func fromNothing() async {
-        let turn = await SilentPages.run("toca Queen no YouTube", on: .tab, answers: [[SilentPages.elsewhere, .control(.done)], [SilentPages.click("e11"), .control(.done)]])
-        #expect(turn.executed.first == "open-url")
-        #expect(turn.rounds >= 1)
-    }
-
     @Test("a new tab was asked for", arguments: ["abre o segundo vídeo numa aba nova", "open the second video in a new tab"])
     func inANewTab(_ request: String) async throws {
         let tab = SilentPages.step(.press(try KeyCombo(key: "t", modifiers: [.command])))

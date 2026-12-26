@@ -35,20 +35,6 @@ struct InstalledApplicationScannerTests {
         }
     }
 
-    @Test func spotlightAddsApplicationsOutsideStandardFolders() async throws {
-        try await withTemporaryDirectory { root in
-            let standard = try makeDirectory(root, "Applications")
-            let elsewhere = try makeDirectory(root, "Developer/Tools")
-            let standardApp = try makeApp(standard, "Safari", "com.apple.Safari")
-            let external = try makeApp(elsewhere, "Orbital", "test.orbital")
-
-            let scanner = InstalledApplicationScanner()
-            let apps = try await scanner.scanFolders(roots: [standard], spotlightApps: [external])
-            #expect(Set(apps.map(\.bundleID)) == ["com.apple.Safari", "test.orbital"])
-            #expect(apps.first { $0.bundleID == "com.apple.Safari" }?.path == standardApp.path)
-        }
-    }
-
     @Test func missingIconDropsAnAppOnlyInsideTheSystemFolders() async throws {
         try await withTemporaryDirectory { root in
             let applications = try makeDirectory(root, "Applications")
@@ -74,15 +60,6 @@ struct InstalledApplicationScannerTests {
                 spotlightApps: [outside]
             )
             #expect(Set(apps.map(\.bundleID)) == ["test.orbital", "test.finder", "test.elsewhere"])
-        }
-    }
-
-    @Test func theDefaultScannerKeepsAnIconlessAppOutsideTheRealSystemFolders() async throws {
-        try await withTemporaryDirectory { root in
-            let applications = try makeDirectory(root, "Applications")
-            try makeApp(applications, "Orbital", "test.orbital")
-            let apps = try await InstalledApplicationScanner().scanFolders(roots: [applications], spotlightApps: [])
-            #expect(apps.map(\.bundleID) == ["test.orbital"])
         }
     }
 

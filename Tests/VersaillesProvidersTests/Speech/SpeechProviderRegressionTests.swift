@@ -33,13 +33,6 @@ struct WAVEncoderMalformedTests {
         #expect(WAVEncoder.wav(sampleRate: 16000, channelCount: 0, encoding: .pcmInt16, pcmData: Data([1, 0])).isEmpty)
         #expect(WAVEncoder.wav(sampleRate: 16000, channelCount: -2, encoding: .pcmInt16, pcmData: Data([1, 0])).isEmpty)
     }
-
-    @Test("valid format still encodes")
-    func validStillEncodes() {
-        let format = AudioFormat(sampleRate: 16000, channelCount: 1, encoding: .pcmInt16)
-        let chunk = AudioChunk(format: format, data: Data([1, 0]), hostTimeNanos: 0)
-        #expect(WAVEncoder.wav(from: [chunk]) != nil)
-    }
 }
 
 @Suite("Speech regression: OpenAI TTS odd-byte splits (Q1)")

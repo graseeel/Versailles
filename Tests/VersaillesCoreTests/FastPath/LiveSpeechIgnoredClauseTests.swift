@@ -87,9 +87,11 @@ struct LiveSpeechIgnoredClauseTests {
                              into: &coordinator, clock: clock)
         let opened = requests.contains {
             if case let .immediate(spoken) = $0.kind { return spoken.text.hasPrefix("Abre") && $0.clause == .open }
-            if case let .clauseTurn(spoken) = $0.kind { return spoken.text.hasPrefix("Abre") }
             return false
         }
         #expect(opened, "\(requests)")
+        let final = coordinator.ingest(transcript("Abro as notas no meu Mac. Crio uma nova nota.", final: true))
+        guard case let .finalTurn(tail)? = final.first?.kind else { Issue.record("\(final)"); return }
+        #expect(tail.text == "Cria uma nova nota.")
     }
 }

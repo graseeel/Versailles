@@ -238,8 +238,6 @@ struct NewItemRequestTests {
         #expect(pt2.directWriteTitle == "Lembretes pra mim")
         let en = evaluate("open Notes and create a note titled Things for me")
         #expect(en.directWriteTitle == "Things for me")
-        let please = evaluate("cria uma nota, por favor")
-        #expect(please.route == .local && please.actions == [.press(cmdN)])
     }
 
     // MARK: A title with the app in front

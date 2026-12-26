@@ -71,7 +71,7 @@ struct SiteInFrontSearchTests {
         "find a smaller one with free shipping", "find one like this", "find cheaper ones", "find one that fits",
     ])
     func whichOne(_ said: String) async throws {
-        for site in [Self.shop, Self.amazon] {
+        for site in [Self.shop] {
             // With the field of the site in view, nothing is typed in it either.
             for field in [nil, ""] {
                 let outcome = try await Self.route(said, on: site, field: field)

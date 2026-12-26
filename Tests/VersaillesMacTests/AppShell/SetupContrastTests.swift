@@ -93,6 +93,7 @@ struct SetupContrastTests {
             let pixels = Pixels(image: try draw(host, size: size, scale: 1))
             var worst = Double.infinity
             for row in 4..<Int(size.height / step) - 4 {
+                var left: Double?
                 for column in 4..<Int(size.width / step) - 5 {
                     // The mean light of each square: a letter is read against what surrounds it, not against one dot.
                     func mean(_ column: Int) -> Double {
@@ -100,7 +101,10 @@ struct SetupContrastTests {
                         for y in 1..<7 { for x in 1..<7 { sum += pixels.luminance(column * 8 + x, row * 8 + y) } }
                         return sum / 36
                     }
-                    worst = min(worst, Pixels.contrast(mean(column), mean(column + 1)))
+                    // The square on the right is the one on the left of the next pair.
+                    let right = mean(column + 1)
+                    worst = min(worst, Pixels.contrast(left ?? mean(column), right))
+                    left = right
                 }
             }
             print("CONTRASTE fundo=\(backdrop.rawValue) modo=\(scheme == .dark ? "escuro" : "claro") \(name)=\(String(format: "%.2f", worst))")

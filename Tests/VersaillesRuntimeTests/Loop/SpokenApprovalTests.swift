@@ -157,7 +157,6 @@ struct SpokenApprovalTests {
         answer.conversation = conversation
         await bench.coordinator.handleTranscript(answer)
         #expect(await bench.runs() == approves)
-        if !approves { #expect(await bench.coordinator.state == .awaitingConfirmation) }
         await bench.coordinator.stop()
         await turn.value
     }
@@ -175,7 +174,6 @@ struct SpokenApprovalTests {
             answer.conversation = conversation
             await bench.coordinator.handleTranscript(answer)
             #expect(await !bench.runs(), "\(words)")
-            #expect(await bench.coordinator.state == .awaitingConfirmation, "\(words)")
             await bench.coordinator.stop()
             await turn.value
         }

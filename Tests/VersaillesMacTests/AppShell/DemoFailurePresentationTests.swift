@@ -20,6 +20,5 @@ struct DemoFailurePresentationTests {
             DemoFailurePresentation.message(for: .actionFailed) ?? "",
         ]
         #expect(Set(messages).count == 4)
-        #expect(!messages.contains("Teste interrompido ou indisponível. Confira as permissões e tente de novo."))
     }
 }

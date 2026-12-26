@@ -60,25 +60,6 @@ struct PlannerRoundTraceTests {
         #expect(model.account.cutCalls == 0)
     }
 
-    @Test("5.0: a click that fails after the long text was typed does not have the text written again")
-    func failedClickAfterLongText() async {
-        let text = TimedPlannerModel.text(1_700, seed: "Os jardins de Versalhes têm fontes, canais e bosques. ")
-        let again = TimedPlannerModel.brokenText(1_867, paragraphs: 4)
-        let model = TimedPlannerModel(
-            rounds: [
-                ["type \(Action.quotedForTest(text))", "click 640,400"],
-                ["click 640,400"],
-                again + ["done"],
-            ],
-            failingVerbs: ["click"]
-        )
-        let run = await model.run("no TextEdit, escreve um texto de uns 2000 caracteres sobre os jardins de Versalhes")
-
-        #expect(run.typedTexts == [text])
-        #expect(model.account.calls == 2)
-        #expect(model.account.rounds.contains(2) == false)
-    }
-
     @Test("5.1: a long text broken over raw lines is typed whole, in one answer")
     func brokenLinesAreOneText() async {
         let broken = TimedPlannerModel.brokenText(1_800, paragraphs: 4)

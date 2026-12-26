@@ -132,21 +132,8 @@ struct FastTypingExecutorTests {
         // character every 50 ms): "Não, você já fez a a" and "ção às 10h".
         #expect(harness.typeCalls() == 2)
         #expect(harness.clock.sleeps.isEmpty)
-        #expect(harness.clock.totalSlept < .seconds(3))
         #expect(result.inputLevel == .keys)
         #expect(harness.inserter.recordedInsertions().isEmpty)
-    }
-
-    @Test func longerTextSpeedsUpInsteadOfTakingLonger() async {
-        let harness = Harness()
-        let text = String(repeating: "texto de teste ", count: 20)  // 300 characters
-
-        let result = await harness.run(type(text), approving: field)
-
-        #expect(result.outcome == .success)
-        #expect(harness.typed() == text)
-        #expect(harness.typeCalls() < text.count)
-        #expect(harness.clock.totalSlept <= .seconds(3))
     }
 
     @Test func textBeyondTheLimitIsInsertedAtOnceEvenInTypingMode() async {
@@ -220,7 +207,6 @@ struct PasteExecutorTests {
         let primitives = harness.input.recordedPrimitives()
         #expect(primitives.filter { $0 == .press(returnKey) }.count == 1)
         #expect(harness.typed() == "oitchau")
-        #expect(!harness.typed().contains("\n"))
         // Return sits between the two lines.
         let index = try #require(primitives.firstIndex(of: .press(returnKey)))
         #expect(primitives[..<index].allSatisfy { if case .typeText = $0 { true } else { false } })

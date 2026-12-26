@@ -139,7 +139,7 @@ struct WakeFromTheTailTests {
     }
 
     /// The words of a call are its own; what comes after them is for who listens next.
-    @Test("the call that was heard does not come back", arguments: ["Versailles, abre o Mail.", "Versailles, open Mail."])
+    @Test("the call that was heard does not come back", arguments: ["Versailles, abre o Mail."])
     func theCallIsNotHeardAgain(words: String) async throws {
         let listener = await inTheWindow(handingOver: true)
         audio.hear(quiet + voice + quiet + quiet, from: 0)

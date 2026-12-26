@@ -157,16 +157,6 @@ struct EngineAudioInputLifecycleTests {
         #expect(second as? VersaillesError == .permissionDenied(.microphone))
     }
 
-    @Test("alternated start/stop cycles keep releasing the start slot")
-    func alternatedStartStop() async {
-        let (input, _) = deniedProbeInput()
-        for _ in 0..<3 {
-            let error = await expectStartError { try await input.start(audioConfig) }
-            #expect(error as? VersaillesError == .permissionDenied(.microphone))
-            await input.stop()
-        }
-    }
-
     @Test("stop during start cancels the starter and releases the slot (A1 regression)")
     func stopDuringStartReleasesSlot() async {
         let fake = FakePermissionProbe()

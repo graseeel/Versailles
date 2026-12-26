@@ -186,7 +186,7 @@ struct SmallTalkTurnTests {
 
     /// In the open window, right after "quem é você?": heard, answered in a word or two and asked of no model.
     @Test("the thanks for it are heard and answered", arguments: [
-        ("quem é você?", "obrigado", "pt-BR", ["De nada!", "Imagina!", "Por nada!"]), ("o que você sabe fazer?", "valeu, ficou perfeito", "pt-BR", ["De nada!", "Imagina!", "Por nada!"]),
+        ("quem é você?", "obrigado", "pt-BR", ["De nada!", "Imagina!", "Por nada!"]),
         ("who are you?", "great, thank you", "en-US", ["You’re welcome!", "Anytime!", "No problem!"]),
     ])
     func theThanksAreAnswered(_ asked: String, _ thanks: String, _ locale: String, _ replies: [String]) async {

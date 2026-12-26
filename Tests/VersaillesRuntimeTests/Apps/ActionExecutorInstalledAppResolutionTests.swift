@@ -30,7 +30,8 @@ struct ActionExecutorInstalledAppResolutionTests {
             input: input,
             applications: applications,
             accessibility: accessibility,
-            applicationResolver: catalog
+            applicationResolver: catalog,
+            clock: RecordingClock()
         )
         let step = ActionStep(
             id: UUID(),
@@ -55,7 +56,8 @@ struct ActionExecutorInstalledAppResolutionTests {
             input: input,
             applications: applications,
             accessibility: accessibility,
-            applicationResolver: catalog
+            applicationResolver: catalog,
+            clock: RecordingClock()
         )
         let step = ActionStep(
             id: UUID(),
@@ -92,7 +94,8 @@ struct ActionExecutorInstalledAppResolutionTests {
             input: input,
             applications: applications,
             accessibility: accessibility,
-            applicationResolver: catalog
+            applicationResolver: catalog,
+            clock: RecordingClock()
         )
         // product decision (20/12/2026): no refusal, no question; the likeliest opens and the name says which.
         let named = catalog.resolveExactApplication(named: "Duplicate")
@@ -126,7 +129,8 @@ struct ActionExecutorInstalledAppResolutionTests {
             input: input,
             applications: applications,
             accessibility: accessibility,
-            applicationResolver: resolver
+            applicationResolver: resolver,
+            clock: RecordingClock()
         )
         let step = ActionStep(
             id: UUID(),
@@ -149,7 +153,8 @@ struct ActionExecutorInstalledAppResolutionTests {
         let executor = ActionExecutor(
             input: input,
             applications: applications,
-            accessibility: accessibility
+            accessibility: accessibility,
+            clock: RecordingClock()
         )
         let step = ActionStep(
             id: UUID(),

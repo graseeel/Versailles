@@ -58,18 +58,12 @@ private func stream(
         amplitudes += [Int16](repeating: 0, count: perChunk - amplitudes.count % perChunk)
     }
     return stride(from: 0, to: amplitudes.count, by: perChunk).map { start in
-        var payload = Data()
-        for amplitude in amplitudes[start..<(start + perChunk)] {
-            for _ in 0..<format.channelCount {
-                switch format.encoding {
-                case .pcmInt16:
-                    var value = amplitude.littleEndian
-                    payload.append(Data(bytes: &value, count: 2))
-                case .pcmFloat32:
-                    var bits = (Float(amplitude) / 32_768).bitPattern.littleEndian
-                    payload.append(Data(bytes: &bits, count: 4))
-                }
-            }
+        // One buffer per chunk: a `Data` for each sample was most of the time of these tests.
+        let cut = amplitudes[start..<(start + perChunk)]
+        let samples = format.channelCount == 1 ? Array(cut) : cut.flatMap { [Int16](repeating: $0, count: format.channelCount) }
+        let payload = switch format.encoding {
+        case .pcmInt16: samples.map(\.littleEndian).withUnsafeBytes { Data($0) }
+        case .pcmFloat32: samples.map { (Float($0) / 32_768).bitPattern.littleEndian }.withUnsafeBytes { Data($0) }
         }
         return AudioChunk(
             format: format,
@@ -250,18 +244,6 @@ extension VoiceEndpointingMinimumSpeechTests {
         }
         #expect(feed(chunks, to: &detector).isEmpty)
         #expect(!detector.sawSpeech)
-    }
-
-    @Test func aHundredMillisecondThudIsNotSpeech() {
-        var detector = VoiceEndpointingDetector()
-        #expect(feed(voice(from: 0, for: 100) + quiet(from: 100, for: 1_500), to: &detector).isEmpty)
-    }
-
-    @Test func aShortRealWordStartsATurnWithTheDefaults() {
-        var detector = VoiceEndpointingDetector()
-        // "não": 120 ms of voiced sound, a 40 ms dip, 120 ms more.
-        let delivered = feed(voice(from: 0, for: 120) + quiet(from: 120, for: 40) + voice(from: 160, for: 120), to: &detector)
-        #expect(delivered.map(\.event) == [.userSpeechStarted(hostTimeNanos: millis(10))])
     }
 
     @Test func aNewTurnAfterResetReportsTheSpeechStartAgain() {

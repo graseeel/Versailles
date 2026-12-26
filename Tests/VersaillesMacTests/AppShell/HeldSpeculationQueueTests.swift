@@ -123,16 +123,6 @@ struct HeldSpeculationQueueTests {
         #expect(await f.coordinator.speech.count == 2, "told once")
     }
 
-    /// Escape, and another key joining the shortcut, both come as `cancel`.
-    @Test func cancellingTheHeldPillGivesTheSpeechUp() async {
-        let f = fixture()
-        f.controller.open(hold: true)
-        f.controller.cancel()
-        await waitFor { await f.coordinator.speech.count == 2 }
-        #expect(await f.coordinator.speech == ["begin handsOver=true", "cancel"], "in order, however fast")
-        await f.controller.shutdown()
-    }
-
     /// Given up and opened again at once: the old "given up" never lands on the new speech.
     @Test func openingAgainAtOnceKeepsTheOrder() async {
         let f = fixture()

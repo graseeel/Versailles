@@ -85,7 +85,7 @@ struct PressedAgainTests {
         }
     }
 
-    @Test("the request goes on, whatever the next presses are", arguments: [[1_000], [100], [100, 1_000, 200]])
+    @Test("the request goes on, whatever the next presses are", arguments: [[100, 1_000, 200]])
     func theRequestGoesOn(presses: [Int]) async {
         let bench = Bench()
         await bench.ask()

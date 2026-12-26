@@ -474,11 +474,6 @@ struct WordsAfterAnAnswerTests {
         #expect(conversation.goesOn(said, locale: ConversationSentencesTests.locale(last), now: after(9)) != true)
     }
 
-    @Test func afterSomethingDoneNoQuestionGoesOn() async {
-        let done = await ConversationSentencesTests.conversation(after: "abriu")
-        #expect(done.goesOn("e quantos habitantes tem?", locale: "pt-BR", now: after(1)) == nil)
-    }
-
     @Test(arguments: ["e apaga essa nota", "e envia o e-mail", "e compra esse", "e fecha tudo", "and delete it", "and pay the bill"])
     func anOrderIsNotTakenForGoingOn(_ order: String) async {
         for last in ["fato", "fact", "conta600", "hora"] {

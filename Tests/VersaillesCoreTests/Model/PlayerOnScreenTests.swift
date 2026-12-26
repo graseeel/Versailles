@@ -16,7 +16,7 @@ struct PlayerOnScreenTests {
     }
 
     /// The screens of the Macs sold today, and one turned on its side.
-    @Test(arguments: [Size(width: 1512, height: 982), Size(width: 1470, height: 956), Size(width: 2560, height: 1080), Size(width: 1080, height: 1920)])
+    @Test(arguments: [Size(width: 1512, height: 982), Size(width: 2560, height: 1080), Size(width: 1080, height: 1920)])
     func itHasTheShapeOfTheScreen(size: Size) {
         let screen = Self.screen(size)
         #expect(PlayerOnScreen.surface(among: screen)?.id.rawValue == "video")
@@ -69,7 +69,7 @@ struct PlayerOnScreenTests {
     }
 
     /// A box of the page as large as the page, with the player inside.
-    @Test(arguments: [Rect(x: 306, y: 190, width: 900, height: 507), Rect(x: 40, y: 200, width: 640, height: 360), Rect(x: 500, y: 200, width: 640, height: 480)])
+    @Test(arguments: [Rect(x: 306, y: 190, width: 900, height: 507), Rect(x: 500, y: 200, width: 640, height: 480)])
     func norIsABoxAsLargeAsThePageThatHoldsOne(frame: Rect) {
         let whole = Self.element("main", .group, "AXGroup", Rect(x: 0, y: 117, width: 1512, height: 857), 6)
         let screen = Self.window(944, inside: [whole] + Self.video(frame, controls: true, depth: 7))

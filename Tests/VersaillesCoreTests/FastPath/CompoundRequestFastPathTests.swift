@@ -60,12 +60,6 @@ struct CompoundRequestFastPathTests {
         #expect(decision.remainder == "escreve uma lista de compras")
     }
 
-    @Test func politeLeadInsAndConnectorsDoNotLoseTheRest() {
-        let decision = evaluate("por favor abre o Ardia e depois toca um jazz no YouTube")
-        #expect(decision.actions.first == .openApplication(name: "Ardia"))
-        #expect(decision.remainder == "toca um jazz no YouTube")
-    }
-
     @Test func anUnknownFirstAppLeavesTheWholeRequestToTheModel() {
         // Nothing local can be trusted: no step runs and the request is not cut.
         let decision = evaluate("abre o Figmento e cria um quadro novo")

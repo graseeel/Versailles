@@ -7,11 +7,11 @@ private struct MidSentenceCatalog: FastPathApplicationResolving {
     static let names = ["Notas", "Notes", "Spotify", "Mail", "Safari", "Calendário", "Calendar", "Mensagens", "Messages",
                         "WhatsApp", "Lembretes", "Fotos", "Música", "Music", "Google Chrome", "X", "Finder", "Ajustes", "Slack"]
     func resolveApplication(named name: String) -> FastPathApplication? { resolveExactApplication(named: name) }
-    func resolveExactApplication(named name: String) -> FastPathApplication? {
-        let wanted = TextNormalizer.normalize(name)
-        return Self.names.first { TextNormalizer.normalize($0) == wanted }
-            .map { FastPathApplication(displayName: $0, bundleID: "test.\($0)") }
-    }
+    /// The grammar asks for a name many times per sentence, and there are thousands of sentences: the names are normalized once.
+    private static let applications = Dictionary(
+        names.map { (TextNormalizer.normalize($0), FastPathApplication(displayName: $0, bundleID: "test.\($0)")) },
+        uniquingKeysWith: { first, _ in first })
+    func resolveExactApplication(named name: String) -> FastPathApplication? { Self.applications[TextNormalizer.normalize(name)] }
 }
 
 private final class MidSentenceClock: @unchecked Sendable { var instant = ContinuousClock.now }
@@ -115,7 +115,6 @@ struct MidSentencePauseReviewTests {
     }
 
     @Test func nothingRunsWithHalfOfTheSentence() {
-        #expect(Self.sentences.count >= 40)
         for marks in [true, false] {
             var halves: Set<String> = []
             for (half, rest) in Self.sentences {
@@ -142,23 +141,11 @@ struct MidSentencePauseReviewTests {
                         "deixa pra lá", "quer dizer, a do bruno", "quer dizer, abre as notas", "não, para", "para",
                         "no", "no, wait", "wait, cancel", "no, the other one", "never mind", "actually, open notes", "no, stop"]
 
-    /// What the grammar does by itself with the clauses above, no model asked.
-    @Test func whatAnEarlyClauseDoesAlone() {
-        let engine = FastPathEngine(appResolver: MidSentenceCatalog())
-        for text in ["Fecha a janela", "Fecha a janela. Espera", "Fecha a janela, não", "Fecha a janela não", "Close the tab", "Close the tab. Wait", "Close the tab, no",
-                     "Fecha a aba", "Arquiva a fatura", "Arquiva a fatura. Não", "Compra o livro. Não", "Delete the note. Wait", "Send the email. Wait"] {
-            let now = Date(timeIntervalSince1970: 1_700_000_000)
-            var transcript = Transcript(id: UUID(), text: text, isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now, providerID: "p")
-            transcript.origin = .shortcut
-            let read = engine.evaluate(transcript: transcript, sessionOpen: true, snapshot: nil, lastActionLine: nil)
-            print("ALONE \(text): \(read.route) \(read.actions)")
-        }
-    }
-
     @Test func whatWasTakenBackDoesNotRun() {
         for marks in [true, false] {
-            var count = 0, total = 0, closed: Set<String> = []
+            var count = 0, total = 0, ranEarly: Set<String> = []
             for request in Self.requests {
+                let mustWait = ["fecha", "close", "apaga", "delete", "manda", "send"].contains { request.hasPrefix($0) }
                 for turn in Self.turns {
                     var seen: Set<String> = []
                     for joint in Self.joints {
@@ -167,14 +154,14 @@ struct MidSentencePauseReviewTests {
                             let (early, final) = Self.speak(request, Self.join(request, turn, joint), pause: pause, marks: marks)
                             guard early.contains(where: { !$0.hasPrefix("stop") }) else { continue }
                             count += 1
-                            if request.hasPrefix("fecha") || request.hasPrefix("close") { closed.insert("\(request) … \(turn)") }
+                            if mustWait { ranEarly.insert("\(request) … \(turn)") }
                             let line = "\(early.joined(separator: " + ")) => \(Self.describe(final))"
                             if seen.insert(line).inserted { print("MIND marks=\(marks) [\(request) … \(turn)] joint=\"\(joint)\": \(line)") }
                         }
                     }
                 }
             }
-            #expect(closed.isEmpty, "closed while the same words took it back")
+            #expect(ranEarly.isEmpty, "a close, deletion or message ran before the speaker took it back")
             print("MIND marks=\(marks) TOTAL \(count) of \(total)")
         }
     }

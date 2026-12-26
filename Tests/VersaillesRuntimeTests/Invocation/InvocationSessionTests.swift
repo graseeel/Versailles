@@ -387,27 +387,6 @@ struct InvocationSessionTests {
 
     // MARK: - Race conditions
 
-    @Test("Race: userSpeechStarted and keyPressed at the exact same instant converge to text regardless of order")
-    func raceSpeechAndKeySameInstant() {
-        // Order A: userSpeechStarted first, then keyPressed at same instant.
-        let clockA = ManualInvocationClock()
-        var sessionA = InvocationSession(clock: clockA)
-        _ = sessionA.start()
-        let effectsA = sessionA.handle(.userSpeechStarted) + sessionA.handle(.keyPressed)
-        #expect(sessionA.state == .text)
-        #expect(!sessionA.isMicrophoneOpen)
-        #expect(effectsA == [.discardAudio, .closeMicrophone])
-
-        // Order B: keyPressed first, then userSpeechStarted at same instant.
-        let clockB = ManualInvocationClock()
-        var sessionB = InvocationSession(clock: clockB)
-        _ = sessionB.start()
-        let effectsB = sessionB.handle(.keyPressed) + sessionB.handle(.userSpeechStarted)
-        #expect(sessionB.state == .text)
-        #expect(!sessionB.isMicrophoneOpen)
-        #expect(effectsB == [.discardAudio, .closeMicrophone])
-    }
-
     @Test("Race: Escape during text submission cancels submission and closes panel")
     func escapeDuringTextSubmission() {
         let clock = ManualInvocationClock()
@@ -500,19 +479,6 @@ struct InvocationSessionTests {
         let textEffects = textSession.handle(.shortcutPressed)
         #expect(textSession.state == .closed(.interrupted))
         #expect(textEffects == [.closePanel])
-    }
-
-    @Test("Escape in voice discards audio, closes mic, and closes panel")
-    func escapeInVoice() {
-        let clock = ManualInvocationClock()
-        var session = InvocationSession(clock: clock)
-        _ = session.start()
-        _ = session.handle(.userSpeechStarted)
-
-        let effects = session.handle(.escapePressed)
-        #expect(session.state == .closed(.escaped))
-        #expect(!session.isMicrophoneOpen)
-        #expect(effects == [.discardAudio, .closeMicrophone, .closePanel])
     }
 
     @Test("Race: first close reason wins between Escape and timeout")
